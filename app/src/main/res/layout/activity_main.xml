@@ -5,22 +5,24 @@
   category chips (selected = BLACK pill) -> round app shortcuts
   (icon + one-line label below, no boxes) -> suggestions (when
   typing) -> results / home-feed video cards -> player (hidden until
-  a video loads) -> download popup with quality selector (when a video
-  plays) -> related videos -> floating rounded bottom navigation
-  (HOME / SHORTS / GAME / MY FILES / ME, selected tab red).
-  NO bottom download row anymore (v1.6.0): download lives only in the
-  popup below the playing video and in each card's download icon / ⋮
-  menu. No ads, no sponsored cards.
+  a video loads) -> title + uploader meta only (v1.12.0: the download
+  popup, the status line and the related list are gone from the
+  player screen; download opens a tap-to-open quality sheet) ->
+  slim button-only bottom navigation (HOME / SHORTS / GAME /
+  MY FILES / ME, selected tab red).
+  NO bottom download row anymore (v1.6.0): download lives in the
+  quality sheet opened from the player's download arrow and from
+  each card's download icon / ⋮ menu. No ads, no sponsored cards.
   D-Pad rules applied here:
   - Only actionable controls are focusable: search field, mic button,
     gear button, chips, shortcut buttons, result cards (+ their
-    download / ⋮ buttons), popup controls, bottom-nav tabs.
+    download / ⋮ buttons), bottom-nav tabs.
   - PlayerView, text views and icons are focusable="false" so D-Pad
     focus can NEVER get trapped inside a non-actionable element.
   - nextFocusDown chains the focus order top-to-bottom so a remote
-    user always has an escape route. GONE views (suggestions, popup,
-    related, player) are skipped by D-Pad focus search, so the chain
-    still works when parts hide.
+    user always has an escape route. GONE views (suggestions, player)
+    are skipped by D-Pad focus search, so the chain still works when
+    parts hide.
   - The mic button is GONE on devices with no speech recognizer
     (MainActivity hides it); GONE views are skipped by D-Pad focus
     search, so the chain still works there.
@@ -483,23 +485,29 @@
 
         <!-- Search results (and, on launch, the home feed). Each video is a
              card; the list itself is the D-Pad step between the shortcuts
-             row and the download popup / related list. -->
+             row and the bottom nav. Bottom padding (with clipToPadding
+             off, v1.12.0) so the last card never sits flush against the
+             nav. -->
         <androidx.recyclerview.widget.RecyclerView
             android:id="@+id/resultsList"
             android:layout_width="match_parent"
             android:layout_height="0dp"
             android:layout_weight="1"
+            android:clipToPadding="false"
             android:focusable="true"
             android:focusableInTouchMode="true"
-            android:nextFocusDown="@+id/downloadPopupButton"
-            android:nextFocusUp="@+id/shortcutYouTube" />
+            android:nextFocusDown="@+id/bottomHome"
+            android:nextFocusUp="@+id/shortcutYouTube"
+            android:paddingBottom="16dp" />
     </LinearLayout>
 
     <!-- Player state (v1.11.0, P0-1): dedicated player state, visible
          only while a video is loaded. Scrollable so every child (player,
-         popup, title, meta, related list) is reachable on any screen
-         height; the bottom nav stays pinned outside it and is always
-         visible. -->
+         title, meta) is reachable on any screen height; the bottom nav
+         stays pinned outside it and is always visible. Below the video
+         there is ONLY the title + uploader meta (v1.12.0): the download
+         popup, the status line and the related list are gone — download
+         opens a tap-to-open quality sheet instead. -->
     <androidx.core.widget.NestedScrollView
         android:id="@+id/playerSection"
         android:layout_width="match_parent"
@@ -559,116 +567,11 @@
                     android:tint="@color/lt_surface" />
             </FrameLayout>
 
-            <!-- Download progress/status while playing (P0-1 side effect:
-                 the feed's statusText is hidden in player state, so the
-                 downloader reports here instead). GONE when empty. -->
-            <TextView
-                android:id="@+id/playerStatusText"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:focusable="false"
-                android:paddingTop="4dp"
-                android:textColor="@color/lt_text_secondary"
-                android:textSize="14sp"
-                android:visibility="gone" />
-
-            <!-- Download popup (v1.4.0, quality selector added in v1.6.0):
-                 appears directly below the playing video when playback starts,
-                 never covering it. Row 1: the video's title + × to dismiss.
-                 Row 2: the quality selector (Settings default pre-selected,
-                 user can change it per download) + the Download button, which
-                 runs the same flow as a card's download icon and the ⋮ menu.
-                 The popup hides on dismiss until the next video starts. All
-                 three controls are focusable and sit in the chain player
-                 close -> popup -> related list. -->
-            <LinearLayout
-                android:id="@+id/downloadPopup"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                android:background="@drawable/focus_border"
-                android:orientation="vertical"
-                android:padding="10dp"
-                android:visibility="gone">
-
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal">
-
-                    <TextView
-                        android:id="@+id/downloadPopupTitle"
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:ellipsize="end"
-                        android:focusable="false"
-                        android:maxLines="1"
-                        android:textColor="@color/lt_text_primary"
-                        android:textSize="14sp"
-                        android:textStyle="bold" />
-
-                    <Button
-                        android:id="@+id/downloadPopupDismiss"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginStart="8dp"
-                        android:background="@drawable/focus_border"
-                        android:contentDescription="@string/dismiss_popup"
-                        android:focusable="true"
-                        android:focusableInTouchMode="true"
-                        android:nextFocusDown="@+id/relatedList"
-                        android:nextFocusLeft="@+id/downloadPopupButton"
-                        android:nextFocusUp="@+id/playerCloseButton"
-                        android:padding="10dp"
-                        android:text="×"
-                        android:textColor="@color/lt_text_secondary"
-                        android:textSize="16sp"
-                        android:textStyle="bold" />
-                </LinearLayout>
-
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="8dp"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal">
-
-                    <Spinner
-                        android:id="@+id/popupQualitySpinner"
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:background="@drawable/focus_border"
-                        android:focusable="true"
-                        android:focusableInTouchMode="true"
-                        android:nextFocusDown="@+id/relatedList"
-                        android:nextFocusRight="@+id/downloadPopupButton"
-                        android:nextFocusUp="@+id/playerCloseButton"
-                        android:padding="8dp" />
-
-                    <Button
-                        android:id="@+id/downloadPopupButton"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginStart="8dp"
-                        android:background="@drawable/focus_border"
-                        android:focusable="true"
-                        android:focusableInTouchMode="true"
-                        android:nextFocusDown="@+id/relatedList"
-                        android:nextFocusLeft="@+id/popupQualitySpinner"
-                        android:nextFocusRight="@+id/downloadPopupDismiss"
-                        android:nextFocusUp="@+id/playerCloseButton"
-                        android:padding="10dp"
-                        android:text="@string/download"
-                        android:textColor="@color/lt_red"
-                        android:textSize="14sp"
-                        android:textStyle="bold" />
-                </LinearLayout>
-            </LinearLayout>
-
-            <!-- Title + metadata (not focusable). -->
+            <!-- Title + metadata (not focusable). Below the video there
+                 is ONLY this (v1.12.0): the download popup, the status
+                 line and the related list were removed — download opens
+                 a tap-to-open quality sheet, progress/completion are
+                 toasts, and the feed already shows videos. -->
             <TextView
                 android:id="@+id/videoTitle"
                 android:layout_width="match_parent"
@@ -686,59 +589,28 @@
                 android:focusable="false"
                 android:textColor="@color/lt_text_secondary"
                 android:textSize="14sp" />
-
-            <!-- Related videos for the loaded video. GONE until a video with
-                 related items loads; cards reuse the results adapter and focus
-                 rules. Height 160dp (v1.11.0, P0-1: it does not need to be
-                 220dp tall while the player is only 220dp). D-Pad:
-                 popup -> related -> bottom nav. -->
-            <TextView
-                android:id="@+id/relatedHeader"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:focusable="false"
-                android:paddingTop="8dp"
-                android:text="@string/related_header"
-                android:textColor="@color/lt_text_primary"
-                android:textSize="15sp"
-                android:textStyle="bold"
-                android:visibility="gone" />
-
-            <androidx.recyclerview.widget.RecyclerView
-                android:id="@+id/relatedList"
-                android:layout_width="match_parent"
-                android:layout_height="160dp"
-                android:layout_marginTop="4dp"
-                android:focusable="true"
-                android:focusableInTouchMode="true"
-                android:nextFocusDown="@+id/bottomHome"
-                android:nextFocusUp="@+id/downloadPopupButton"
-                android:visibility="gone" />
         </LinearLayout>
     </androidx.core.widget.NestedScrollView>
 
-    <!-- Bottom navigation (v1.8.0, LittleTube brand): a FLOATING dark
-         navy bar (#0a1628), lifted with elevation, always visible at
-         the bottom. The five tabs inside have no boxes of their own
+    <!-- Bottom navigation (v1.12.0, slim button-only): NO pill, NO
+         background, NO elevation — just the five tab buttons on the
+         feed background, so it never reads as a banner and costs only
+         the tabs' own height. The five tabs have no boxes of their own
          (transparent tab background, lighter-navy on focus); idle
          labels/icons are white, the selected tab turns red in code.
-         D-Pad LEFT/RIGHT between tabs, UP back to the related list.
-         No Material dependency. HOME restores the home feed, SHORTS /
-         GAME load feeds, MY FILES opens the Downloads folder, ME shows
-         the about / check-for-updates panel. -->
+         D-Pad LEFT/RIGHT between tabs, UP back to the player bar.
+         HOME restores the home feed, SHORTS / GAME load feeds,
+         MY FILES opens the Downloads folder, ME shows the about /
+         check-for-updates panel. -->
     <LinearLayout
         android:id="@+id/bottomNav"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginLeft="12dp"
-        android:layout_marginTop="12dp"
-        android:layout_marginRight="12dp"
-        android:layout_marginBottom="4dp"
-        android:background="@drawable/bottom_nav_bg"
-        android:elevation="4dp"
+        android:layout_marginTop="4dp"
+        android:background="@android:color/transparent"
         android:orientation="horizontal"
-        android:paddingBottom="4dp"
-        android:paddingTop="4dp">
+        android:paddingBottom="2dp"
+        android:paddingTop="2dp">
 
         <LinearLayout
             android:id="@+id/bottomHome"
@@ -750,10 +622,10 @@
             android:focusable="true"
             android:focusableInTouchMode="true"
             android:gravity="center_horizontal"
-            android:nextFocusUp="@+id/relatedList"
+            android:nextFocusUp="@+id/playerDownloadButton"
             android:orientation="vertical"
-            android:paddingBottom="6dp"
-            android:paddingTop="8dp">
+            android:paddingBottom="2dp"
+            android:paddingTop="4dp">
 
             <ImageView
                 android:id="@+id/bottomHomeIcon"
@@ -786,10 +658,10 @@
             android:focusable="true"
             android:focusableInTouchMode="true"
             android:gravity="center_horizontal"
-            android:nextFocusUp="@+id/relatedList"
+            android:nextFocusUp="@+id/playerDownloadButton"
             android:orientation="vertical"
-            android:paddingBottom="6dp"
-            android:paddingTop="8dp">
+            android:paddingBottom="2dp"
+            android:paddingTop="4dp">
 
             <ImageView
                 android:id="@+id/bottomShortsIcon"
@@ -822,10 +694,10 @@
             android:focusable="true"
             android:focusableInTouchMode="true"
             android:gravity="center_horizontal"
-            android:nextFocusUp="@+id/relatedList"
+            android:nextFocusUp="@+id/playerDownloadButton"
             android:orientation="vertical"
-            android:paddingBottom="6dp"
-            android:paddingTop="8dp">
+            android:paddingBottom="2dp"
+            android:paddingTop="4dp">
 
             <ImageView
                 android:id="@+id/bottomGameIcon"
@@ -858,10 +730,10 @@
             android:focusable="true"
             android:focusableInTouchMode="true"
             android:gravity="center_horizontal"
-            android:nextFocusUp="@+id/relatedList"
+            android:nextFocusUp="@+id/playerDownloadButton"
             android:orientation="vertical"
-            android:paddingBottom="6dp"
-            android:paddingTop="8dp">
+            android:paddingBottom="2dp"
+            android:paddingTop="4dp">
 
             <ImageView
                 android:id="@+id/bottomFilesIcon"
@@ -894,10 +766,10 @@
             android:focusable="true"
             android:focusableInTouchMode="true"
             android:gravity="center_horizontal"
-            android:nextFocusUp="@+id/relatedList"
+            android:nextFocusUp="@+id/playerDownloadButton"
             android:orientation="vertical"
-            android:paddingBottom="6dp"
-            android:paddingTop="8dp">
+            android:paddingBottom="2dp"
+            android:paddingTop="4dp">
 
             <ImageView
                 android:id="@+id/bottomMeIcon"

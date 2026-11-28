@@ -3,6 +3,7 @@ package com.litetube.app
 import android.Manifest
 import android.app.DownloadManager
 import android.content.ActivityNotFoundException
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
@@ -14,17 +15,19 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.text.Editable
 import android.text.TextWatcher
+import android.transition.AutoTransition
+import android.transition.TransitionManager
 import android.view.GestureDetector
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.inputmethod.EditorInfo
-import android.widget.AdapterView
-import android.widget.ArrayAdapter
+import android.view.inputmethod.InputMethodManager
 import android.widget.Button
 import android.widget.EditText
 import android.widget.ImageButton
 import android.widget.ImageView
+import android.widget.LinearLayout
 import android.widget.PopupMenu
 import android.widget.ProgressBar
 import android.widget.Spinner
@@ -41,6 +44,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.media3.ui.PlayerView
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
+import com.google.android.material.bottomsheet.BottomSheetDialog
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -54,7 +58,8 @@ import java.util.Locale
  *
  * Search extras (v1.1.0): while typing, YouTube suggestions merged with
  * the user's own recent searches show under the search bar; after a video
- * loads, its related videos show in a second list under the player.
+ * loads, only its title and uploader show below the player (v1.12.0:
+ * the related list is gone — the feed already shows videos).
  *
  * Voice search (v1.2.0): the mic button in the search bar listens with
  * SpeechRecognizer and searches what was heard, exactly like typed text.
@@ -69,9 +74,9 @@ import java.util.Locale
  * the home is never empty. A search replaces the feed; clearing the
  * field restores the cached feed. Tapping any video auto-plays it
  * (playBestStream runs on every load). Every video row has a ⋮ button
- * opening a Download-only menu that downloads that video to the Gallery
- * via the same path as the player's Download button, and a small
- * thumbnail on the left (ThumbnailLoader, one 4 MB cache for both lists).
+ * opening a Download-only menu that opens the download quality sheet
+ * for that video, and a small thumbnail on the left (ThumbnailLoader,
+ * one 4 MB cache for both lists).
  *
  * Landing page (v1.4.0, VidMate-style): category chips under the search
  * bar (All restores the home feed, the others load a feed for that
@@ -81,25 +86,26 @@ import java.util.Locale
  * player stays hidden until the first video loads, so the landing page
  * is the feed, not an empty black player. No ads, no sponsored cards.
  *
- * Download popup (v1.4.0): when a video starts playing, a card appears
- * directly below the player with a Download button (same download flow)
- * and a × to dismiss it until the next video.
+ * Download quality sheet (v1.12.0, VidMate-style): tapping any Download
+ * control (the player's red arrow, a card's download icon, a row's ⋮
+ * menu) opens a bottom sheet listing the qualities that actually exist
+ * for that video; picking one starts the download. The old auto-shown
+ * download popup and its quality spinner are gone.
  *
  * Settings (v1.5.0): the gear button opens SettingsActivity. The
- * quality spinner defaults to the Settings default quality on every
- * video load; the user can still override it per download. Every
- * download runs through the Settings gate first (WiFi-only, size
- * limits) — see downloadStreams().
+ * Settings default quality pre-highlights its row in the download
+ * quality sheet. Every download runs through the Settings gate first
+ * (WiFi-only, size limits) — see downloadStreams().
  *
  * Home restyle (v1.6.0, VidMate reference, exact): grey search pill
  * (no red border, no separate SEARCH button — Enter searches), black
  * selected chip, round shortcut icons with one-line labels below and
  * no boxes, large 16:9 video cards with a download icon + ⋮ on the
  * meta line, floating rounded bottom nav (selected tab red). The
- * bottom quality + DOWNLOAD row is GONE: download lives only in the
- * popup below the playing video (which now carries the quality
- * selector, Settings default pre-selected) and in each card's
- * download icon / ⋮ menu. The home feed fallback is fixed too:
+ * bottom quality + DOWNLOAD row is GONE: download lives in the
+ * quality sheet (v1.12.0) opened from the player's download arrow and
+ * from each card's download icon / ⋮ menu. The home feed fallback is
+ * fixed too:
  * personalized feed -> live kiosk feed -> idle text, so a failed
  * personalized fetch can never leave the home blank.
  *
@@ -115,18 +121,10 @@ class MainActivity : AppCompatActivity() {
     private lateinit var playerManager: PlayerManager
     private lateinit var downloader: GalleryDownloader
     private lateinit var resultsAdapter: SearchResultsAdapter
-    private lateinit var relatedAdapter: SearchResultsAdapter
     private lateinit var suggestionsAdapter: SuggestionAdapter
     private lateinit var searchHistory: SearchHistory
     /** User settings (v1.5.0): default quality, WiFi-only, size limits. */
     private lateinit var settings: AppSettings
-    /** True once the user has picked a quality in the spinner for the
-     *  current video: the spinner then overrides the Settings default.
-     *  Reset on every video load (see applyDefaultQuality). */
-    private var spinnerTouchedByUser = false
-    /** True while the code sets the spinner position: the listener must
-     *  not treat the programmatic selection as a user override. */
-    private var suppressSpinnerCallback = false
 
     private var currentStreams: StreamSet? = null
     private var suggestionJob: Job? = null
@@ -149,9 +147,6 @@ class MainActivity : AppCompatActivity() {
     private lateinit var playerView: PlayerView
     private lateinit var videoTitle: TextView
     private lateinit var videoMeta: TextView
-    /** Quality selector inside the download popup (v1.6.0): the old
-     *  bottom-row spinner is gone; the popup carries the choice now. */
-    private lateinit var popupQualitySpinner: Spinner
     /** True while the home feed is loading (v1.6.0): the Idle state
      *  must not hide the loading bar mid-load (see observeStates). */
     private var feedLoading = false
@@ -159,15 +154,11 @@ class MainActivity : AppCompatActivity() {
     private lateinit var suggestionsHeader: TextView
     private lateinit var clearHistory: TextView
     private lateinit var suggestionsList: RecyclerView
-    private lateinit var relatedHeader: TextView
-    private lateinit var relatedList: RecyclerView
-    /** One shared thumbnail loader (one 4 MB cache) for both lists. */
+    /** One shared thumbnail loader (one 4 MB cache). */
     private lateinit var thumbnailLoader: ThumbnailLoader
-    /** Download popup below the player (v1.4.0). */
-    private lateinit var downloadPopup: View
-    private lateinit var downloadPopupTitle: TextView
-    private lateinit var downloadPopupButton: Button
-    private lateinit var downloadPopupDismiss: Button
+    /** Download quality sheet (v1.12.0): the BottomSheetDialog opened by
+     *  any Download control; null while closed. */
+    private var qualitySheetDialog: BottomSheetDialog? = null
     /** Category chips (v1.4.0). */
     private lateinit var chipAll: TextView
     private lateinit var chipShorts: TextView
@@ -186,12 +177,16 @@ class MainActivity : AppCompatActivity() {
     private var topSectionHidden = false
 
     /** Natural player controls (v1.9.0): double-tap seek feedback pills
-     *  inside the controller layout. */
+     *  inside the controller layout, plus the centre play/pause icon
+     *  (v1.12.0) that flashes after a tap toggle. One shared hide timer
+     *  (~700ms) covers pills and icon. */
     private lateinit var seekBackLabel: TextView
     private lateinit var seekForwardLabel: TextView
+    private lateinit var centerPlayPauseIcon: ImageView
     private val hideSeekFeedbackRunnable = Runnable {
         seekBackLabel.visibility = View.GONE
         seekForwardLabel.visibility = View.GONE
+        if (::centerPlayPauseIcon.isInitialized) centerPlayPauseIcon.visibility = View.GONE
     }
 
     /** Player state (v1.11.0, P0-1/P0-2/P0-3). */
@@ -200,11 +195,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var playerFrame: View
     private lateinit var bottomNav: View
     private lateinit var playerCloseButton: ImageButton
-    private lateinit var playerStatusText: TextView
     private lateinit var playerSpeedButton: Button
     private lateinit var playerFullscreenButton: ImageButton
     private var isFullscreen = false
-    private var popupVisibleBeforeFullscreen = false
     /** Index into PLAYBACK_SPEEDS; 2 = 1.0x. */
     private var currentSpeedIndex = 2
 
@@ -278,7 +271,6 @@ class MainActivity : AppCompatActivity() {
         feedSection = findViewById(R.id.feedSection)
         playerSection = findViewById(R.id.playerSection)
         playerFrame = findViewById(R.id.playerFrame)
-        playerStatusText = findViewById(R.id.playerStatusText)
 
         val resultsList = findViewById<RecyclerView>(R.id.resultsList)
         resultsList.layoutManager = LinearLayoutManager(this)
@@ -304,7 +296,19 @@ class MainActivity : AppCompatActivity() {
                 if (dy > 0) {
                     // Only hide when there is more content below to
                     // scroll into; a short list never hides the top.
-                    if (recyclerView.canScrollVertically(1)) setTopSectionHidden(true)
+                    if (recyclerView.canScrollVertically(1)) {
+                        // Scrolling is an explicit "I'm done typing"
+                        // signal (v1.12.0 fix): clear the search focus
+                        // and hide the suggestions so the top section
+                        // CAN hide — unless the keyboard is actually
+                        // open, in which case the user is still typing
+                        // and setTopSectionHidden keeps its guard.
+                        if (!isKeyboardOpen()) {
+                            searchInput.clearFocus()
+                            hideSuggestions()
+                        }
+                        setTopSectionHidden(true)
+                    }
                 } else if (dy < 0 || !recyclerView.canScrollVertically(-1)) {
                     setTopSectionHidden(false)
                 }
@@ -318,19 +322,6 @@ class MainActivity : AppCompatActivity() {
         suggestionsList.layoutManager = LinearLayoutManager(this)
         suggestionsAdapter = SuggestionAdapter { keyword -> pickSuggestion(keyword) }
         suggestionsList.adapter = suggestionsAdapter
-
-        relatedHeader = findViewById(R.id.relatedHeader)
-        relatedList = findViewById(R.id.relatedList)
-        relatedList.layoutManager = LinearLayoutManager(this)
-        relatedAdapter = SearchResultsAdapter(
-            onItemClick = { item ->
-                lifecycleScope.launch { repository.loadStream(item.url) }
-            },
-            onMenuClick = { item, anchor -> showRowMenu(item, anchor) },
-            onDownloadClick = { item -> downloadRowVideo(item) },
-            thumbnailLoader = thumbnailLoader
-        )
-        relatedList.adapter = relatedAdapter
 
         clearHistory.setOnClickListener {
             searchHistory.clear()
@@ -589,22 +580,12 @@ class MainActivity : AppCompatActivity() {
             showSitesDialog()
         }
 
-        downloadPopup = findViewById(R.id.downloadPopup)
-        downloadPopupTitle = findViewById(R.id.downloadPopupTitle)
-        downloadPopupButton = findViewById(R.id.downloadPopupButton)
-        downloadPopupDismiss = findViewById(R.id.downloadPopupDismiss)
-        downloadPopupButton.setOnClickListener {
-            doDownload()
-            hideDownloadPopup()
-        }
-        downloadPopupDismiss.setOnClickListener { hideDownloadPopup() }
-
-        // Player download arrow (v1.7.0): the big red arrow on the playing
-        // video itself — same download as the popup button, so the user
-        // never has to hunt for it. The popup stays for the per-video
-        // quality choice; the arrow uses the effective quality.
+        // Player download arrow (v1.7.0, sheet since v1.12.0): the big red
+        // arrow on the playing video itself. It NO LONGER downloads
+        // silently — it opens the download quality sheet, so the user
+        // always picks a quality that actually exists for this video.
         findViewById<ImageButton>(R.id.playerDownloadButton).setOnClickListener {
-            doDownload()
+            showDownloadQualitySheet()
         }
 
         // Player share button (v1.9.0): shares the playing video's title
@@ -636,19 +617,24 @@ class MainActivity : AppCompatActivity() {
         // Natural player gestures (v1.9.0, YouTube/VidMate style): single
         // tap on the video toggles play/pause; double-tap left seeks
         // -10s, double-tap right seeks +10s, double-tap middle toggles
-        // play/pause. The controller bar (play/pause, seek bar, download,
-        // share) is the only place buttons live — nothing big floats over
-        // the video anymore. Touches on the bar's own buttons never reach
-        // this listener (Android dispatches them to the button first), so
-        // tapping Download or Share can never pause the video by accident.
+        // play/pause. Every toggle also flashes the centre play/pause
+        // icon (v1.12.0) so the user sees what just happened. The
+        // controller bar (play/pause, seek bar, download, share) is the
+        // only place buttons live; the centre icon and the seek pills
+        // are feedback-only overlays, never focusable, never clickable.
+        // Touches on the bar's own buttons never reach this listener
+        // (Android dispatches them to the button first), so tapping
+        // Download or Share can never pause the video by accident.
         // controller_hide_on_touch is false in the layout, so this
         // listener owns showing the controller after every tap.
         seekBackLabel = findViewById(R.id.seekBackLabel)
         seekForwardLabel = findViewById(R.id.seekForwardLabel)
+        centerPlayPauseIcon = findViewById(R.id.centerPlayPauseIcon)
         val playerGestures = GestureDetector(this,
             object : GestureDetector.SimpleOnGestureListener() {
                 override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
-                    togglePlayPause()
+                    val willPlay = togglePlayPause()
+                    showCenterPlayPauseIcon(willPlay)
                     playerView.showController()
                     return true
                 }
@@ -658,53 +644,16 @@ class MainActivity : AppCompatActivity() {
                     when {
                         e.x < width / 3f -> seekBy(-10_000, seekBackLabel)
                         e.x > width * 2f / 3f -> seekBy(10_000, seekForwardLabel)
-                        else -> togglePlayPause()
+                        else -> {
+                            val willPlay = togglePlayPause()
+                            showCenterPlayPauseIcon(willPlay)
+                        }
                     }
                     playerView.showController()
                     return true
                 }
             })
         playerView.setOnTouchListener { _, event -> playerGestures.onTouchEvent(event) }
-
-        // Quality selector, now INSIDE the download popup (v1.6.0 — the
-        // bottom quality + download row is gone). The spinner offers
-        // every quality including Best (the old bottom spinner had no
-        // Best entry); the Settings default is pre-selected by
-        // applyDefaultQuality(). A user tap overrides the default for
-        // this video (see effectiveDownloadQuality). Programmatic
-        // selections are suppressed so they never count as an override.
-        // The listener is attached BEFORE the first programmatic
-        // selection, so the attach-time callback is suppressed too.
-        popupQualitySpinner = findViewById(R.id.popupQualitySpinner)
-        val qualityLabels = listOf(
-            getString(R.string.settings_quality_best),
-            getString(R.string.quality_1080),
-            getString(R.string.quality_720),
-            getString(R.string.quality_480),
-            getString(R.string.quality_360),
-            getString(R.string.quality_audio)
-        )
-        popupQualitySpinner.adapter = ArrayAdapter(
-            this,
-            android.R.layout.simple_spinner_item,
-            qualityLabels
-        ).apply {
-            setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
-        }
-        popupQualitySpinner.onItemSelectedListener =
-            object : AdapterView.OnItemSelectedListener {
-                override fun onItemSelected(
-                    parent: AdapterView<*>?,
-                    view: View?,
-                    position: Int,
-                    id: Long
-                ) {
-                    if (!suppressSpinnerCallback) spinnerTouchedByUser = true
-                }
-
-                override fun onNothingSelected(parent: AdapterView<*>?) = Unit
-            }
-        applyDefaultQuality()
 
         bottomTabLabels = listOf(
             findViewById(R.id.bottomHomeLabel),
@@ -807,13 +756,12 @@ class MainActivity : AppCompatActivity() {
     private fun setFullscreen(fullscreen: Boolean) {
         isFullscreen = fullscreen
         if (fullscreen) {
-            popupVisibleBeforeFullscreen = downloadPopup.visibility == View.VISIBLE
-            downloadPopup.visibility = View.GONE
+            // A sheet open over the player would float above fullscreen:
+            // close it (it is transient — the user re-opens it with one
+            // tap on the download arrow). No restore on exit.
+            dismissQualitySheet()
             videoTitle.visibility = View.GONE
             videoMeta.visibility = View.GONE
-            playerStatusText.visibility = View.GONE
-            relatedHeader.visibility = View.GONE
-            relatedList.visibility = View.GONE
             bottomNav.visibility = View.GONE
             val metrics = resources.displayMetrics
             val screenHeightDp = (metrics.heightPixels / metrics.density).toInt()
@@ -825,16 +773,8 @@ class MainActivity : AppCompatActivity() {
         } else {
             playerFrame.layoutParams.height = dpToPx(PLAYER_HEIGHT_DP)
             playerFrame.requestLayout()
-            downloadPopup.visibility =
-                if (popupVisibleBeforeFullscreen) View.VISIBLE else View.GONE
             videoTitle.visibility = View.VISIBLE
             videoMeta.visibility = View.VISIBLE
-            playerStatusText.visibility =
-                if (playerStatusText.text.isNullOrEmpty()) View.GONE else View.VISIBLE
-            if (relatedAdapter.itemCount > 0) {
-                relatedHeader.visibility = View.VISIBLE
-                relatedList.visibility = View.VISIBLE
-            }
             bottomNav.visibility = View.VISIBLE
             playerFullscreenButton.setImageResource(R.drawable.ic_fullscreen)
             showSystemBars()
@@ -879,17 +819,12 @@ class MainActivity : AppCompatActivity() {
      */
     private fun closePlayer() {
         if (isFullscreen) setFullscreen(false)
+        dismissQualitySheet()
         playerManager.stopPlayback()
         currentStreams = null
         playerView.visibility = View.GONE
-        hideDownloadPopup()
         videoTitle.text = ""
         videoMeta.text = ""
-        playerStatusText.text = ""
-        playerStatusText.visibility = View.GONE
-        relatedAdapter.submit(emptyList())
-        relatedHeader.visibility = View.GONE
-        relatedList.visibility = View.GONE
         playerSection.visibility = View.GONE
         setTopSectionHidden(false)
         feedSection.visibility = View.VISIBLE
@@ -1055,22 +990,37 @@ class MainActivity : AppCompatActivity() {
 
     /** Highlights bottom tab [index] (red icon + label) and greys the rest. */
     /**
-     * VidMate-style scroll hide (v1.8.0): hides or shows the top section
-     * (search row + category chips + social shortcuts) as one block.
-     * The results list has weight 1, so hiding the top gives the videos
-     * the freed space. Never hides while the search suggestions are
-     * showing or the search field has focus — the user is typing then.
-     * A new feed/search always brings the top back (see showHome,
-     * doSearch, loadCategory), so a short list can never trap it hidden.
+     * VidMate-style scroll hide (v1.8.0, fixed v1.12.0): hides or shows
+     * the top section (search row + category chips + social shortcuts)
+     * as one block. The results list has weight 1, so hiding the top
+     * gives the videos the freed space. Never hides while the keyboard
+     * is actually open — the user is typing then. (The old guard blocked
+     * on raw search focus / visible suggestions, which are true from
+     * launch because of the TV first-focus — so the collapse could
+     * never fire for a user who just opened the app and scrolled. The
+     * scroll listener now clears focus and hides suggestions first.)
+     * The change is animated (AutoTransition) so it reads as a gradual
+     * collapse, not an instant jump. A new feed/search always brings
+     * the top back (see showHome, doSearch, loadCategory), so a short
+     * list can never trap it hidden.
      */
     private fun setTopSectionHidden(hidden: Boolean) {
         if (hidden == topSectionHidden) return
-        if (hidden && (suggestionsList.visibility == View.VISIBLE || searchInput.hasFocus())) return
+        if (hidden && isKeyboardOpen()) return
         topSectionHidden = hidden
         val visibility = if (hidden) View.GONE else View.VISIBLE
+        TransitionManager.beginDelayedTransition(feedSection, AutoTransition())
         topSearchRow.visibility = visibility
         chipsScroll.visibility = visibility
         shortcutsRow.visibility = visibility
+    }
+
+    /** True while the soft keyboard is actually open (the input method
+     *  is accepting text). Raw search focus alone does NOT count: the
+     *  field holds focus from launch for the TV remote. */
+    private fun isKeyboardOpen(): Boolean {
+        val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+        return imm?.isAcceptingText == true
     }
 
     private fun selectBottomTab(index: Int) {
@@ -1084,21 +1034,130 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    // ---- Download popup (v1.4.0) ----
+    // ---- Download quality sheet (v1.12.0, VidMate-style) ----
 
-    /**
-     * Shows the download card below the player when a video starts
-     * playing, with the video's title and the quality selector. The
-     * Download button runs the shared download flow; × hides the card
-     * until the next video starts.
-     */
-    private fun showDownloadPopup(title: String) {
-        downloadPopupTitle.text = title
-        downloadPopup.visibility = View.VISIBLE
+    /** Human size for an estimated byte count ("~52 MB", "~800 KB");
+     *  empty when the size is unknown (never blocks, never lies). */
+    private fun formatEstimatedSize(sizeBytes: Long): String = when {
+        sizeBytes <= 0 -> ""
+        sizeBytes >= 1024L * 1024L -> getString(R.string.download_size_mb, sizeBytes / (1024L * 1024L))
+        else -> getString(R.string.download_size_kb, sizeBytes / 1024L)
     }
 
-    private fun hideDownloadPopup() {
-        downloadPopup.visibility = View.GONE
+    /**
+     * Opens the download quality sheet for the currently playing video
+     * (player arrow). Lists ONLY the qualities that actually exist for
+     * this video — Best + each distinct progressive height present +
+     * Audio — each row labelled with the ACTUAL quality that will
+     * download (a 1080p row never appears when the tallest progressive
+     * stream is 720p). The row matching the Settings default quality
+     * is pre-highlighted with a check. Tapping a row starts the
+     * download with that quality, explicitly — no spinner is read.
+     */
+    private fun showDownloadQualitySheet() {
+        val streams = currentStreams ?: return
+        showDownloadQualitySheet(streams)
+    }
+
+    /** Same sheet for a resolved stream set (card download icon / ⋮
+     *  menu): the streams were resolved first, so no playback and no
+     *  state change — the sheet just needs them to list qualities. */
+    private fun showDownloadQualitySheet(streams: StreamSet) {
+        val options = qualitySheetOptions(streams)
+        if (options.isEmpty()) {
+            Toast.makeText(this, R.string.status_download_failed, Toast.LENGTH_SHORT).show()
+            return
+        }
+        dismissQualitySheet()
+        val dialog = BottomSheetDialog(this)
+        val sheetView = layoutInflater.inflate(R.layout.download_quality_sheet, null)
+        val container = sheetView.findViewById<LinearLayout>(R.id.qualitySheetOptions)
+        val defaultQuality = settings.defaultQuality
+        // The default's selection: the row that downloads the same
+        // stream gets the check (BEST and P1080 usually pick the same
+        // file, so the check follows the stream, not the label).
+        val defaultSelected = QualitySelector.selectVideo(streams.videoStreams, defaultQuality)
+        for (option in options) {
+            val row = layoutInflater.inflate(R.layout.download_quality_row, container, false)
+            val label = row.findViewById<TextView>(R.id.qualityRowLabel)
+            val sublabel = row.findViewById<TextView>(R.id.qualityRowSublabel)
+            val check = row.findViewById<ImageView>(R.id.qualityRowCheck)
+            label.text = option.label
+            sublabel.text = option.sublabel
+            sublabel.visibility = if (option.sublabel.isEmpty()) View.GONE else View.VISIBLE
+            val isDefault = option.quality != DownloadQuality.AUDIO &&
+                defaultSelected?.stream?.url == option.streamUrl
+            check.visibility = if (isDefault) View.VISIBLE else View.GONE
+            row.setOnClickListener {
+                dialog.dismiss()
+                downloadStreams(streams, option.quality)
+            }
+            container.addView(row)
+        }
+        dialog.setContentView(sheetView)
+        dialog.setOnDismissListener { if (qualitySheetDialog === dialog) qualitySheetDialog = null }
+        qualitySheetDialog = dialog
+        dialog.show()
+    }
+
+    /** One sheet row: the quality to download, its honest label, its
+     *  sublabel (actual quality + estimated size) and the stream URL
+     *  (used only to match the Settings default row). */
+    private data class QualityOption(
+        val quality: DownloadQuality,
+        val label: String,
+        val sublabel: String,
+        val streamUrl: String?
+    )
+
+    /**
+     * Builds the sheet rows for [streams]: Best + each distinct
+     * progressive height present + Audio, de-duplicated by the actual
+     * stream they download (BEST and P1080 are usually the same file).
+     * Rows are ordered best-first. Returns empty when there is nothing
+     * downloadable at all.
+     */
+    private fun qualitySheetOptions(streams: StreamSet): List<QualityOption> {
+        val options = mutableListOf<QualityOption>()
+        val seenUrls = mutableSetOf<String>()
+        for (quality in listOf(
+            DownloadQuality.BEST, DownloadQuality.P1080, DownloadQuality.P720,
+            DownloadQuality.P480, DownloadQuality.P360
+        )) {
+            val selected = QualitySelector.selectVideo(streams.videoStreams, quality) ?: continue
+            val url = selected.stream.url
+            if (!seenUrls.add(url)) continue
+            val size = QualitySelector.estimateVideoSizeBytes(selected.stream, streams.durationSeconds)
+            val label = if (quality == DownloadQuality.BEST) {
+                getString(R.string.settings_quality_best)
+            } else {
+                selected.actualLabel
+            }
+            val actual = if (quality == DownloadQuality.BEST) selected.actualLabel else ""
+            val sizeText = formatEstimatedSize(size)
+            val sublabel = listOf(actual, sizeText).filter { it.isNotEmpty() }.joinToString(" • ")
+            options.add(QualityOption(quality, label, sublabel, url))
+        }
+        val audio = QualitySelector.selectAudio(streams.audioStreams)
+        if (audio != null) {
+            val bitrate = if (audio.averageBitrate > 0) {
+                getString(R.string.download_audio_bitrate, audio.averageBitrate / 1000)
+            } else {
+                ""
+            }
+            val size = QualitySelector.estimateAudioSizeBytes(audio, streams.durationSeconds)
+            val sizeText = formatEstimatedSize(size)
+            val sublabel = listOf(bitrate, sizeText).filter { it.isNotEmpty() }.joinToString(" • ")
+            options.add(
+                QualityOption(DownloadQuality.AUDIO, getString(R.string.quality_audio), sublabel, audio.url)
+            )
+        }
+        return options
+    }
+
+    private fun dismissQualitySheet() {
+        qualitySheetDialog?.dismiss()
+        qualitySheetDialog = null
     }
 
     private fun observeStates() {
@@ -1115,11 +1174,9 @@ class MainActivity : AppCompatActivity() {
                     is VideoState.Loading -> {
                         loadingBar.visibility = View.VISIBLE
                         statusText.text = getString(R.string.status_loading)
-                        hideDownloadPopup()
                     }
                     is VideoState.Results -> {
                         loadingBar.visibility = View.GONE
-                        hideDownloadPopup()
                         resultsAdapter.submit(state.items)
                         statusText.text = if (state.items.isEmpty()) {
                             getString(R.string.status_no_results)
@@ -1128,44 +1185,27 @@ class MainActivity : AppCompatActivity() {
                         }
                         // A search replaces the home feed.
                         showingHomeFeed = false
-                        // A fresh search makes the previous video's related
-                        // list stale: hide it until a video loads again.
-                        relatedAdapter.submit(emptyList())
-                        relatedHeader.visibility = View.GONE
-                        relatedList.visibility = View.GONE
                     }
                     is VideoState.Ready -> {
                         loadingBar.visibility = View.GONE
                         currentStreams = state.streams
                         videoTitle.text = state.streams.title
                         videoMeta.text = state.streams.uploader
-                        // New video: the quality spinner goes back to the
-                        // Settings default (v1.5.0) — any override the user
-                        // made for the previous video does not carry over.
-                        applyDefaultQuality()
                         statusText.text = ""
                         hideSuggestions()
                         // First video: reveal the player (GONE on the
-                        // landing page) and the download popup below it.
+                        // landing page). Below it only title + meta
+                        // show (v1.12.0) — download opens the quality
+                        // sheet from the player's download arrow.
                         playerView.visibility = View.VISIBLE
                         // Player state (v1.11.0, P0-1): hide the feed, show the player
                         // section; the bottom nav stays visible outside it.
                         feedSection.visibility = View.GONE
                         playerSection.visibility = View.VISIBLE
-                        showDownloadPopup(state.streams.title)
-                        if (state.streams.relatedItems.isEmpty()) {
-                            relatedHeader.visibility = View.GONE
-                            relatedList.visibility = View.GONE
-                        } else {
-                            relatedAdapter.submit(state.streams.relatedItems)
-                            relatedHeader.visibility = View.VISIBLE
-                            relatedList.visibility = View.VISIBLE
-                        }
                         playBestStream(state.streams)
                     }
                     is VideoState.Error -> {
                         loadingBar.visibility = View.GONE
-                        hideDownloadPopup()
                         statusText.text = getString(R.string.status_error)
                     }
                 }
@@ -1176,22 +1216,22 @@ class MainActivity : AppCompatActivity() {
                 when (state) {
                     is DownloadState.Idle -> Unit
                     is DownloadState.Running -> {
-                        val text = "${getString(R.string.status_downloading)} ${state.percent}%"
-                        statusText.text = text
-                        playerStatusText.text = text
-                        playerStatusText.visibility = View.VISIBLE
+                        // The feed's status line only: in player state
+                        // the feed is hidden, so a "Downloading…" toast
+                        // at download start (see downloadStreams) is the
+                        // visible progress signal there.
+                        statusText.text =
+                            "${getString(R.string.status_downloading)} ${state.percent}%"
                     }
                     is DownloadState.Done -> {
                         val text = "${getString(R.string.status_download_done)} ${state.fileName} (${state.actualQuality})"
                         statusText.text = text
-                        playerStatusText.text = text
-                        playerStatusText.visibility = View.VISIBLE
+                        Toast.makeText(this@MainActivity, text, Toast.LENGTH_LONG).show()
                     }
                     is DownloadState.Failed -> {
                         val text = "${getString(R.string.status_download_failed)} ${state.reason}"
                         statusText.text = text
-                        playerStatusText.text = text
-                        playerStatusText.visibility = View.VISIBLE
+                        Toast.makeText(this@MainActivity, text, Toast.LENGTH_LONG).show()
                     }
                 }
             }
@@ -1409,11 +1449,6 @@ class MainActivity : AppCompatActivity() {
         // design — it was fire-and-forget before this change and stays so.
     }
 
-    private fun doDownload() {
-        val streams = currentStreams ?: return
-        downloadStreams(streams)
-    }
-
     /** Single tap on the video (v1.9.0): toggles play/pause. No-op when
      *  nothing is loaded yet. Returns the new intended state (true =
      *  playing) so the remote handler can focus the right button. */
@@ -1442,6 +1477,20 @@ class MainActivity : AppCompatActivity() {
         playerView.postDelayed(hideSeekFeedbackRunnable, 700)
     }
 
+    /** Flashes the centre play/pause icon for ~700ms after a tap toggle
+     *  (v1.12.0): the pause icon when playback just started, the play
+     *  icon when it just paused. Shares the seek pills' hide timer, so
+     *  a seek pill and the icon never stack. Remote toggles do NOT show
+     *  it — the remote path focuses the bottom-bar button instead. */
+    private fun showCenterPlayPauseIcon(willPlay: Boolean) {
+        centerPlayPauseIcon.setImageResource(
+            if (willPlay) R.drawable.ic_pause else R.drawable.ic_play
+        )
+        centerPlayPauseIcon.visibility = View.VISIBLE
+        playerView.removeCallbacks(hideSeekFeedbackRunnable)
+        playerView.postDelayed(hideSeekFeedbackRunnable, 700)
+    }
+
     /** Shares the playing video's title + watch link (v1.9.0). */
     private fun shareCurrentVideo() {
         val streams = currentStreams ?: return
@@ -1454,75 +1503,36 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * Sets the popup quality spinner to the Settings default (v1.5.0)
-     * and clears the per-video override: called once at launch (from
-     * setupLandingPage) and on every video load. The programmatic
-     * selection is suppressed so the spinner listener does not mistake
-     * it for a user tap. The popup spinner offers Best as its first
-     * entry (v1.6.0), so the display now matches the default exactly —
-     * including AUDIO, which the old bottom spinner showed as 1080p.
-     */
-    private fun applyDefaultQuality() {
-        val position = when (settings.defaultQuality) {
-            DownloadQuality.BEST -> 0
-            DownloadQuality.P1080 -> 1
-            DownloadQuality.P720 -> 2
-            DownloadQuality.P480 -> 3
-            DownloadQuality.P360 -> 4
-            DownloadQuality.AUDIO -> 5
-        }
-        suppressSpinnerCallback = true
-        popupQualitySpinner.setSelection(position)
-        suppressSpinnerCallback = false
-        spinnerTouchedByUser = false
-    }
-
-    /**
-     * The quality a download actually uses: the popup spinner's
-     * selection when the user picked one for this video, otherwise the
-     * Settings default (v1.5.0).
-     */
-    private fun effectiveDownloadQuality(): DownloadQuality {
-        if (spinnerTouchedByUser) {
-            return when (popupQualitySpinner.selectedItemPosition) {
-                0 -> DownloadQuality.BEST
-                1 -> DownloadQuality.P1080
-                2 -> DownloadQuality.P720
-                3 -> DownloadQuality.P480
-                4 -> DownloadQuality.P360
-                else -> DownloadQuality.AUDIO
-            }
-        }
-        return settings.defaultQuality
-    }
-
-    /**
-     * The one download path, shared by the download popup, a card's
-     * download icon and a row's ⋮ menu: legacy-storage permission
-     * first, then the effective quality, then the Settings gate
-     * (v1.5.0) — WiFi-only and the size limit for the current network —
-     * and only then the Gallery download. Status messages come from the
-     * downloader's state observer; a blocked download reports itself in
-     * the same status line.
+     * The one download path, shared by the quality sheet (player arrow,
+     * card download icon, row ⋮ menu): legacy-storage permission first,
+     * then the Settings gate (v1.5.0) — WiFi-only and the size limit for
+     * the current network — and only then the Gallery download. The
+     * quality is passed in explicitly by the sheet row the user picked
+     * — no spinner is read. Completion/failure reach the user as toasts
+     * (the player screen has no status line anymore, v1.12.0); a blocked
+     * download reports itself the same way.
      *
      * The size used by the gate is an ESTIMATE (bitrate × duration —
      * the extractor reports no content length in v0.26.5, see
      * QualitySelector). An unknown size never blocks: the download goes
      * through, exactly as the spec requires.
      */
-    private fun downloadStreams(streams: StreamSet) {
+    private fun downloadStreams(streams: StreamSet, quality: DownloadQuality) {
         if (!hasLegacyStoragePermission()) {
             requestLegacyStoragePermission()
-            statusText.text = getString(R.string.status_error)
+            val text = getString(R.string.status_error)
+            statusText.text = text
+            Toast.makeText(this, text, Toast.LENGTH_SHORT).show()
             return
         }
-        val quality = effectiveDownloadQuality()
         lifecycleScope.launch {
             if (quality == DownloadQuality.AUDIO) {
                 val audio = QualitySelector.selectAudio(streams.audioStreams)
                 val audioUrl = audio?.url
                 if (audioUrl == null) {
-                    statusText.text = getString(R.string.status_download_failed)
+                    val text = getString(R.string.status_download_failed)
+                    statusText.text = text
+                    Toast.makeText(this@MainActivity, text, Toast.LENGTH_SHORT).show()
                     return@launch
                 }
                 if (!checkDownloadGate(
@@ -1531,6 +1541,7 @@ class MainActivity : AppCompatActivity() {
                 ) {
                     return@launch
                 }
+                Toast.makeText(this@MainActivity, R.string.status_downloading, Toast.LENGTH_SHORT).show()
                 downloader.downloadAudio(
                     title = streams.title,
                     streamUrl = audioUrl,
@@ -1540,7 +1551,9 @@ class MainActivity : AppCompatActivity() {
                 val selected = QualitySelector.selectVideo(streams.videoStreams, quality)
                 val videoUrl = selected?.stream?.url
                 if (videoUrl == null) {
-                    statusText.text = getString(R.string.status_download_failed)
+                    val text = getString(R.string.status_download_failed)
+                    statusText.text = text
+                    Toast.makeText(this@MainActivity, text, Toast.LENGTH_SHORT).show()
                     return@launch
                 }
                 if (!checkDownloadGate(
@@ -1552,6 +1565,7 @@ class MainActivity : AppCompatActivity() {
                 ) {
                     return@launch
                 }
+                Toast.makeText(this@MainActivity, R.string.status_downloading, Toast.LENGTH_SHORT).show()
                 downloader.downloadVideo(
                     title = streams.title,
                     streamUrl = videoUrl,
@@ -1565,20 +1579,25 @@ class MainActivity : AppCompatActivity() {
     /**
      * Runs the Settings download gate for an (estimated) file size.
      * Returns true when the download may proceed; on a block it writes
-     * the reason to the status line and returns false.
+     * the reason to the status line AND a toast (the player screen has
+     * no status line anymore, v1.12.0) and returns false.
      */
     private fun checkDownloadGate(sizeBytes: Long): Boolean {
         return when (val gate = settings.checkDownload(sizeBytes, settings.currentNetworkType())) {
             DownloadGate.Allowed -> true
             DownloadGate.BlockedWifiOnly -> {
-                statusText.text = getString(R.string.settings_download_blocked_wifi)
+                val text = getString(R.string.settings_download_blocked_wifi)
+                statusText.text = text
+                Toast.makeText(this, text, Toast.LENGTH_LONG).show()
                 false
             }
             is DownloadGate.BlockedSizeLimit -> {
-                statusText.text = getString(
+                val text = getString(
                     R.string.settings_download_blocked_limit,
                     gate.limitBytes / (1024L * 1024L)
                 )
+                statusText.text = text
+                Toast.makeText(this, text, Toast.LENGTH_LONG).show()
                 false
             }
         }
@@ -1588,7 +1607,7 @@ class MainActivity : AppCompatActivity() {
      * Row ⋮ menu / card download icon -> Download: the list item has no
      * resolved streams yet, so resolve them first (one network call, no
      * playback and no state change — resolveStream never touches the
-     * shared state flow), then download through the shared path.
+     * shared state flow), then open the quality sheet for them (v1.12.0).
      */
     private fun downloadRowVideo(item: VideoItem) {
         lifecycleScope.launch {
@@ -1598,7 +1617,8 @@ class MainActivity : AppCompatActivity() {
                 statusText.text = getString(R.string.status_error)
                 return@launch
             }
-            downloadStreams(streams)
+            statusText.text = ""
+            showDownloadQualitySheet(streams)
         }
     }
 

@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- One row of the download quality sheet (v1.12.0): the quality label
+     (the ACTUAL height that will download, never a taller promise),
+     a sublabel (actual quality + estimated size), and a check mark
+     that appears only on the row matching the Settings default quality.
+     The whole row is the tap target; MainActivity wires the click. -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:background="?attr/selectableItemBackground"
+    android:clickable="true"
+    android:focusable="true"
+    android:gravity="center_vertical"
+    android:orientation="horizontal"
+    android:paddingBottom="12dp"
+    android:paddingTop="12dp">
+
+    <LinearLayout
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_weight="1"
+        android:orientation="vertical">
+
+        <TextView
+            android:id="@+id/qualityRowLabel"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:textColor="@color/lt_text_primary"
+            android:textSize="16sp" />
+
+        <TextView
+            android:id="@+id/qualityRowSublabel"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:textColor="@color/lt_text_secondary"
+            android:textSize="13sp" />
+    </LinearLayout>
+
+    <ImageView
+        android:id="@+id/qualityRowCheck"
+        android:layout_width="24dp"
+        android:layout_height="24dp"
+        android:focusable="false"
+        android:src="@drawable/ic_check"
+        android:tint="@color/lt_red"
+        android:visibility="gone" />
+</LinearLayout>

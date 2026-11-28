@@ -1,16 +1,20 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Natural player controls (v1.9.0, YouTube/VidMate style): the whole
-     controller is a bottom bar over the video — nothing big floats on
-     top of the picture anymore. Single tap on the video toggles
-     play/pause (see MainActivity's gesture detector); double-tap left
-     / right seeks -10s / +10s and flashes the pill below; the bar
-     holds play/pause, current time, seek bar, duration, the VidMate
-     red-circle download arrow and Share. The standard Media3 ids
-     (exo_play, exo_pause, exo_position, exo_progress, exo_duration)
-     are wired by PlayerView itself; the download/share buttons are
-     wired in MainActivity. The bar sits on a dark gradient so the
-     white icons read over any video. D-Pad: the bar buttons are the
-     only focusable controls here, same as before. -->
+     controller is a bottom bar over the video, plus two feedback-only
+     overlays — the double-tap seek pills and (v1.12.0) a centre
+     play/pause icon that flashes for ~700ms after a tap toggle. The
+     overlays are NOT buttons: they are focusable="false" and never
+     consume touches, so D-Pad focus can never land on them and the
+     PlayerView gesture detector stays the single tap owner. Single tap
+     on the video toggles play/pause (see MainActivity's gesture
+     detector); double-tap left / right seeks -10s / +10s and flashes
+     the pill below; the bar holds play/pause, current time, seek bar,
+     duration, the VidMate red-circle download arrow and Share. The
+     standard Media3 ids (exo_play, exo_pause, exo_position,
+     exo_progress, exo_duration) are wired by PlayerView itself; the
+     download/share buttons are wired in MainActivity. The bar sits on
+     a dark gradient so the white icons read over any video. D-Pad: the
+     bar buttons are the only focusable controls here, same as before. -->
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent">
@@ -51,6 +55,27 @@
         android:textStyle="bold"
         android:visibility="gone" />
 
+    <!-- Centre play/pause feedback (v1.12.0): flashes the icon matching
+         the new state (pause while playing, play while paused) for
+         ~700ms after a tap toggle, then hides. Feedback only — NOT
+         clickable, NOT focusable: touches pass through to the PlayerView
+         gesture detector and D-Pad focus can never land here. The icon
+         uses the dark ic_play/ic_pause drawables with a white tint, the
+         same as the bottom-bar buttons. -->
+    <ImageView
+        android:id="@+id/centerPlayPauseIcon"
+        android:layout_width="72dp"
+        android:layout_height="72dp"
+        android:layout_gravity="center"
+        android:background="@drawable/center_play_pause_bg"
+        android:clickable="false"
+        android:focusable="false"
+        android:focusableInTouchMode="false"
+        android:padding="16dp"
+        android:src="@drawable/ic_play"
+        android:tint="@color/lt_surface"
+        android:visibility="gone" />
+
     <!-- Bottom control bar: play/pause, time, seek bar, duration,
          download, share. Anchored to the bottom of the video. -->
     <LinearLayout
@@ -74,7 +99,7 @@
             android:contentDescription="@string/play_pause"
             android:focusable="true"
             android:focusableInTouchMode="true"
-            android:nextFocusDown="@+id/downloadPopupDismiss"
+            android:nextFocusDown="@+id/bottomHome"
             android:nextFocusUp="@+id/playerCloseButton"
             android:src="@drawable/ic_play"
             android:tint="@color/lt_surface" />
@@ -87,7 +112,7 @@
             android:contentDescription="@string/play_pause"
             android:focusable="true"
             android:focusableInTouchMode="true"
-            android:nextFocusDown="@+id/downloadPopupDismiss"
+            android:nextFocusDown="@+id/bottomHome"
             android:nextFocusUp="@+id/playerCloseButton"
             android:src="@drawable/ic_pause"
             android:tint="@color/lt_surface" />
@@ -128,7 +153,7 @@
             android:focusable="true"
             android:focusableInTouchMode="true"
             android:minWidth="52dp"
-            android:nextFocusDown="@+id/downloadPopupDismiss"
+            android:nextFocusDown="@+id/bottomHome"
             android:nextFocusUp="@+id/playerCloseButton"
             android:text="1×"
             android:textColor="@color/lt_surface"
@@ -146,15 +171,16 @@
             android:contentDescription="@string/player_fullscreen"
             android:focusable="true"
             android:focusableInTouchMode="true"
-            android:nextFocusDown="@+id/downloadPopupDismiss"
+            android:nextFocusDown="@+id/bottomHome"
             android:nextFocusUp="@+id/playerCloseButton"
             android:padding="8dp"
             android:src="@drawable/ic_fullscreen"
             android:tint="@color/lt_surface" />
 
         <!-- Download arrow: red circle + white arrow (VidMate style),
-             the most visible control in the bar. Same download as the
-             popup button; uses the effective quality. -->
+             the most visible control in the bar. Opens the download
+             quality sheet (v1.12.0) — the user picks a quality that
+             actually exists for this video, then the download starts. -->
         <ImageButton
             android:id="@+id/playerDownloadButton"
             android:layout_width="40dp"
@@ -163,7 +189,7 @@
             android:contentDescription="@string/download_video"
             android:focusable="true"
             android:focusableInTouchMode="true"
-            android:nextFocusDown="@+id/downloadPopupDismiss"
+            android:nextFocusDown="@+id/bottomHome"
             android:nextFocusUp="@+id/playerCloseButton"
             android:padding="8dp"
             android:src="@drawable/ic_download_arrow" />
@@ -177,7 +203,7 @@
             android:contentDescription="@string/share_video"
             android:focusable="true"
             android:focusableInTouchMode="true"
-            android:nextFocusDown="@+id/downloadPopupDismiss"
+            android:nextFocusDown="@+id/bottomHome"
             android:nextFocusUp="@+id/playerCloseButton"
             android:padding="8dp"
             android:src="@drawable/ic_share" />

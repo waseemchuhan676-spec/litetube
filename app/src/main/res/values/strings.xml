@@ -103,4 +103,10 @@
     <string name="player_fullscreen">Fullscreen</string>
     <string name="player_speed">Playback speed</string>
     <string name="player_close">Close player</string>
+    <!-- Download quality sheet (v1.12.0, VidMate-style): tap Download ->
+         pick a quality that actually exists for this video. -->
+    <string name="download_quality_title">Download quality</string>
+    <string name="download_size_mb">~%1$d MB</string>
+    <string name="download_size_kb">~%1$d KB</string>
+    <string name="download_audio_bitrate">%1$d kbps</string>
 </resources>

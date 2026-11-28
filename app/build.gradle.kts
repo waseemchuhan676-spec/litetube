@@ -11,8 +11,8 @@ android {
         applicationId = "com.litetube.app"
         minSdk = 21
         targetSdk = 34
-        versionCode = 12
-        versionName = "1.11.0"
+        versionCode = 13
+        versionName = "1.12.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -70,6 +70,8 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.0")
     // Search results list (not pulled in transitively by appcompat).
     implementation("androidx.recyclerview:recyclerview:1.3.2")
+    // BottomSheetDialog for the download quality sheet (v1.12.0).
+    implementation("com.google.android.material:material:1.12.0")
 
     // Kotlin coroutines.
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.8.1")
