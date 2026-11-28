@@ -21,6 +21,7 @@ import android.view.GestureDetector
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.Button
@@ -190,7 +191,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** Player state (v1.11.0, P0-1/P0-2/P0-3). */
-    private lateinit var feedSection: View
+    private lateinit var feedSection: ViewGroup
     private lateinit var playerSection: View
     private lateinit var playerFrame: View
     private lateinit var bottomNav: View
@@ -1125,7 +1126,7 @@ class MainActivity : AppCompatActivity() {
             DownloadQuality.P480, DownloadQuality.P360
         )) {
             val selected = QualitySelector.selectVideo(streams.videoStreams, quality) ?: continue
-            val url = selected.stream.url
+            val url = selected.stream.url ?: continue
             if (!seenUrls.add(url)) continue
             val size = QualitySelector.estimateVideoSizeBytes(selected.stream, streams.durationSeconds)
             val label = if (quality == DownloadQuality.BEST) {
