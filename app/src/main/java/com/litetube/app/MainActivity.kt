@@ -15,6 +15,7 @@ import android.speech.SpeechRecognizer
 import android.text.Editable
 import android.text.TextWatcher
 import android.view.GestureDetector
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.inputmethod.EditorInfo
@@ -29,10 +30,13 @@ import android.widget.ProgressBar
 import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.lifecycleScope
 import androidx.media3.ui.PlayerView
 import androidx.recyclerview.widget.LinearLayoutManager
@@ -190,6 +194,20 @@ class MainActivity : AppCompatActivity() {
         seekForwardLabel.visibility = View.GONE
     }
 
+    /** Player state (v1.11.0, P0-1/P0-2/P0-3). */
+    private lateinit var feedSection: View
+    private lateinit var playerSection: View
+    private lateinit var playerFrame: View
+    private lateinit var bottomNav: View
+    private lateinit var playerCloseButton: ImageButton
+    private lateinit var playerStatusText: TextView
+    private lateinit var playerSpeedButton: Button
+    private lateinit var playerFullscreenButton: ImageButton
+    private var isFullscreen = false
+    private var popupVisibleBeforeFullscreen = false
+    /** Index into PLAYBACK_SPEEDS; 2 = 1.0x. */
+    private var currentSpeedIndex = 2
+
     companion object {
         private const val LEGACY_STORAGE_REQUEST = 1001
         private const val VOICE_REQUEST = 1002
@@ -214,11 +232,31 @@ class MainActivity : AppCompatActivity() {
         private const val QUERY_MUSIC = "music"
         private const val QUERY_ACTION = "action movie trailers"
         private const val QUERY_GAMING = "gaming videos"
+        /** Controller auto-hide (layout show_timeout="3000"). */
+        private const val CONTROLLER_TIMEOUT_MS = 3000
+        /** Player height in the player state (matches the layout). */
+        private const val PLAYER_HEIGHT_DP = 220
+        /** Speeds cycled by the controller's speed button (v1.11.0). */
+        private val PLAYBACK_SPEEDS = floatArrayOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
+
+        // BACK means "back" (v1.11.0, P0-3): fullscreen -> exit fullscreen;
+        // playing video -> stop it and return to the feed; clean feed ->
+        // exit the app. (Dialogs handle their own BACK via their window,
+        // so this never swallows a dialog dismiss.)
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                when {
+                    isFullscreen -> setFullscreen(false)
+                    isVideoLoaded() -> closePlayer()
+                    else -> { isEnabled = false; onBackPressedDispatcher.onBackPressed() }
+                }
+            }
+        })
 
         repository = YoutubeRepository()
         playerManager = PlayerManager(this, okHttpClient)
@@ -235,6 +273,12 @@ class MainActivity : AppCompatActivity() {
         loadingBar = findViewById(R.id.loadingBar)
         videoTitle = findViewById(R.id.videoTitle)
         videoMeta = findViewById(R.id.videoMeta)
+
+        // Two-state layout (v1.11.0, P0-1): feed section vs player section.
+        feedSection = findViewById(R.id.feedSection)
+        playerSection = findViewById(R.id.playerSection)
+        playerFrame = findViewById(R.id.playerFrame)
+        playerStatusText = findViewById(R.id.playerStatusText)
 
         val resultsList = findViewById<RecyclerView>(R.id.resultsList)
         resultsList.layoutManager = LinearLayoutManager(this)
@@ -356,6 +400,102 @@ class MainActivity : AppCompatActivity() {
         loadHomeFeed()
     }
 
+    /** Remote-control the player (v1.11.0, P0-2). No video loaded: every
+     *  key behaves exactly as before. */
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.action != KeyEvent.ACTION_DOWN) return super.dispatchKeyEvent(event)
+        if (!isVideoLoaded()) return super.dispatchKeyEvent(event)
+        when (event.keyCode) {
+            KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
+                // A focused button/card/chip/tab/spinner/field handles
+                // CENTER itself (its click runs) — only toggle when focus
+                // is on nothing clickable (or nothing at all).
+                if (shouldLetFocusedViewHandleCenter()) return super.dispatchKeyEvent(event)
+                val willPlay = togglePlayPause()
+                playerView.showController()
+                focusPlayPauseButton(willPlay)
+                return true
+            }
+            KeyEvent.KEYCODE_DPAD_LEFT -> {
+                if (isHorizontalNavFocus()) return super.dispatchKeyEvent(event)
+                seekBy(-10_000, seekBackLabel)
+                playerView.showController()
+                return true
+            }
+            KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                if (isHorizontalNavFocus()) return super.dispatchKeyEvent(event)
+                seekBy(10_000, seekForwardLabel)
+                playerView.showController()
+                return true
+            }
+            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
+                val willPlay = togglePlayPause()
+                playerView.showController()
+                focusPlayPauseButton(willPlay)
+                return true
+            }
+            KeyEvent.KEYCODE_MEDIA_PLAY -> {
+                playerManager.player.play()
+                playerView.showController()
+                return true
+            }
+            KeyEvent.KEYCODE_MEDIA_PAUSE -> {
+                playerManager.player.pause()
+                playerView.showController()
+                return true
+            }
+            KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
+                seekBy(10_000, seekForwardLabel)
+                playerView.showController()
+                return true
+            }
+            KeyEvent.KEYCODE_MEDIA_REWIND -> {
+                seekBy(-10_000, seekBackLabel)
+                playerView.showController()
+                return true
+            }
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    /** True when the focused view must receive CENTER itself (a button,
+     *  card, chip, tab, spinner or text field): its click/action runs and
+     *  the key must NOT also toggle play/pause. */
+    private fun shouldLetFocusedViewHandleCenter(): Boolean {
+        val focused = currentFocus ?: return false
+        if (focused is EditText) return true
+        if (focused.isClickable) return true
+        return false
+    }
+
+    /** True when the focused view uses LEFT/RIGHT itself (text-field
+     *  cursor, spinner, the seek bar, bottom-nav tabs): the key must NOT
+     *  also seek the video. */
+    private fun isHorizontalNavFocus(): Boolean {
+        val focused = currentFocus ?: return false
+        if (focused is EditText || focused is Spinner) return true
+        return when (focused.id) {
+            R.id.exo_progress,
+            R.id.bottomHome, R.id.bottomShorts, R.id.bottomGame,
+            R.id.bottomFiles, R.id.bottomMe -> true
+            else -> false
+        }
+    }
+
+    /** True while a video is loaded and the player state is showing. */
+    private fun isVideoLoaded(): Boolean =
+        playerView.visibility == View.VISIBLE && currentStreams != null
+
+    /** Puts D-pad focus on the play/pause button matching the new state
+     *  (v1.11.0): after a CENTER toggle the remote user is on the control,
+     *  and the focus listener (§5h) keeps the controller visible.
+     *  Best-effort: on a touch device requestFocus() returns false and
+     *  nothing changes. */
+    private fun focusPlayPauseButton(willPlay: Boolean) {
+        val id = if (willPlay) R.id.exo_pause else R.id.exo_play
+        playerView.findViewById<View>(id)?.requestFocus()
+    }
+
     /**
      * Fetches the home feed once, on launch: videos related to the user's
      * own recent searches when there is any history, otherwise the live
@@ -473,6 +613,26 @@ class MainActivity : AppCompatActivity() {
             shareCurrentVideo()
         }
 
+        // Playback speed (v1.11.0, P0-2): cycles 0.5×–2×, resets to 1× on
+        // every new video (see playBestStream).
+        playerSpeedButton = findViewById(R.id.playerSpeedButton)
+        playerSpeedButton.setOnClickListener { cyclePlaybackSpeed() }
+        updateSpeedButton()
+
+        // Fullscreen (v1.11.0, P0-2): the button toggles; BACK exits first.
+        playerFullscreenButton = findViewById(R.id.playerFullscreenButton)
+        playerFullscreenButton.setOnClickListener { setFullscreen(!isFullscreen) }
+
+        // Player close × (v1.11.0, P0-3): stops the video, back to the feed.
+        playerCloseButton = findViewById(R.id.playerCloseButton)
+        playerCloseButton.setOnClickListener { closePlayer() }
+
+        // Bottom nav view (v1.11.0): fullscreen hides it.
+        bottomNav = findViewById(R.id.bottomNav)
+
+        // Keep the controller visible while a remote user is on it (P0-2).
+        setupControllerFocusHandling()
+
         // Natural player gestures (v1.9.0, YouTube/VidMate style): single
         // tap on the video toggles play/pause; double-tap left seeks
         // -10s, double-tap right seeks +10s, double-tap middle toggles
@@ -583,6 +743,117 @@ class MainActivity : AppCompatActivity() {
         selectBottomTab(TAB_HOME)
     }
 
+    /** Keeps the controller visible while a remote user is on it
+     *  (v1.11.0, P0-2): the 3-second timer only runs when no controller
+     *  button holds focus. Media3: a show-timeout of 0 means never hide
+     *  (verify against the 1.3.1 API at build time; fallback is a very
+     *  large timeout). The currentFocus guard matters: when the controller
+     *  hides, its buttons go GONE and lose focus — without the guard the
+     *  loss would re-show the controller in a hide→reshow loop. */
+    private fun setupControllerFocusHandling() {
+        val controllerButtons = listOfNotNull(
+            playerView.findViewById<View>(R.id.exo_play),
+            playerView.findViewById<View>(R.id.exo_pause),
+            playerView.findViewById<View>(R.id.playerDownloadButton),
+            playerView.findViewById<View>(R.id.playerShareButton),
+            playerView.findViewById<View>(R.id.playerFullscreenButton),
+            playerView.findViewById<View>(R.id.playerSpeedButton)
+        )
+        val focusListener = View.OnFocusChangeListener { _, hasFocus ->
+            if (hasFocus) {
+                playerView.setControllerShowTimeoutMs(0)
+                playerView.showController()
+            } else {
+                val next = currentFocus
+                // Focus moved to another control (not just lost because
+                // the controller hid): restart the 3-second timer.
+                if (next != null && controllerButtons.none { it === next || it.hasFocus() }) {
+                    playerView.setControllerShowTimeoutMs(CONTROLLER_TIMEOUT_MS)
+                    playerView.showController()
+                }
+            }
+        }
+        controllerButtons.forEach { it.onFocusChangeListener = focusListener }
+    }
+
+    private fun cyclePlaybackSpeed() {
+        currentSpeedIndex = (currentSpeedIndex + 1) % PLAYBACK_SPEEDS.size
+        applyPlaybackSpeed()
+    }
+
+    private fun applyPlaybackSpeed() {
+        playerManager.setPlaybackSpeed(PLAYBACK_SPEEDS[currentSpeedIndex])
+        updateSpeedButton()
+    }
+
+    private fun updateSpeedButton() {
+        val speed = PLAYBACK_SPEEDS[currentSpeedIndex]
+        val label = if (speed == speed.toInt().toFloat()) "${speed.toInt()}×" else "${speed}×"
+        playerSpeedButton.text = label
+    }
+
+    private fun resetPlaybackSpeed() {
+        currentSpeedIndex = PLAYBACK_SPEEDS.indexOf(1f)
+        playerManager.setPlaybackSpeed(1f)
+        if (::playerSpeedButton.isInitialized) updateSpeedButton()
+    }
+
+    /** Fullscreen player (v1.11.0, P0-2): the player fills the screen
+     *  and every other control hides; BACK or the button again exits.
+     *  Layout-only (no orientation change, so no activity restart and
+     *  no manifest change): the frame height is computed from the screen
+     *  at runtime because a MATCH_PARENT child inside the scroll view
+     *  would measure to its content height instead of the screen. */
+    private fun setFullscreen(fullscreen: Boolean) {
+        isFullscreen = fullscreen
+        if (fullscreen) {
+            popupVisibleBeforeFullscreen = downloadPopup.visibility == View.VISIBLE
+            downloadPopup.visibility = View.GONE
+            videoTitle.visibility = View.GONE
+            videoMeta.visibility = View.GONE
+            playerStatusText.visibility = View.GONE
+            relatedHeader.visibility = View.GONE
+            relatedList.visibility = View.GONE
+            bottomNav.visibility = View.GONE
+            val metrics = resources.displayMetrics
+            val screenHeightDp = (metrics.heightPixels / metrics.density).toInt()
+            playerFrame.layoutParams.height =
+                dpToPx((screenHeightDp - 32).coerceAtLeast(PLAYER_HEIGHT_DP))
+            playerFrame.requestLayout()
+            playerFullscreenButton.setImageResource(R.drawable.ic_fullscreen_exit)
+            hideSystemBars()
+        } else {
+            playerFrame.layoutParams.height = dpToPx(PLAYER_HEIGHT_DP)
+            playerFrame.requestLayout()
+            downloadPopup.visibility =
+                if (popupVisibleBeforeFullscreen) View.VISIBLE else View.GONE
+            videoTitle.visibility = View.VISIBLE
+            videoMeta.visibility = View.VISIBLE
+            playerStatusText.visibility =
+                if (playerStatusText.text.isNullOrEmpty()) View.GONE else View.VISIBLE
+            if (relatedAdapter.itemCount > 0) {
+                relatedHeader.visibility = View.VISIBLE
+                relatedList.visibility = View.VISIBLE
+            }
+            bottomNav.visibility = View.VISIBLE
+            playerFullscreenButton.setImageResource(R.drawable.ic_fullscreen)
+            showSystemBars()
+        }
+        playerView.showController()
+    }
+
+    private fun dpToPx(dp: Int): Int = (dp * resources.displayMetrics.density).toInt()
+
+    private fun hideSystemBars() {
+        WindowCompat.getInsetsController(window, window.decorView)
+            .hide(WindowInsetsCompat.Type.systemBars())
+    }
+
+    private fun showSystemBars() {
+        WindowCompat.getInsetsController(window, window.decorView)
+            .show(WindowInsetsCompat.Type.systemBars())
+    }
+
     /**
      * Marks [chip] as the selected category (BLACK pill, white text,
      * v1.6.0 reference) and returns the others to the plain white pill
@@ -602,10 +873,37 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
+     * Stops playback and returns to the clean feed (v1.11.0, P0-3).
+     * Called by BACK, the player's × button, and HOME/category
+     * navigation while a video is playing.
+     */
+    private fun closePlayer() {
+        if (isFullscreen) setFullscreen(false)
+        playerManager.stopPlayback()
+        currentStreams = null
+        playerView.visibility = View.GONE
+        hideDownloadPopup()
+        videoTitle.text = ""
+        videoMeta.text = ""
+        playerStatusText.text = ""
+        playerStatusText.visibility = View.GONE
+        relatedAdapter.submit(emptyList())
+        relatedHeader.visibility = View.GONE
+        relatedList.visibility = View.GONE
+        playerSection.visibility = View.GONE
+        setTopSectionHidden(false)
+        feedSection.visibility = View.VISIBLE
+        searchInput.requestFocus()
+    }
+
+    /**
      * HOME (chip "All" or bottom nav): clear the search field and bring
      * the cached home feed back, or reload it when there is none yet.
      */
     private fun showHome() {
+        // A video playing under the feed would keep its audio going
+        // (v1.11.0, P0-3): stop it first.
+        if (isVideoLoaded()) closePlayer()
         setTopSectionHidden(false)
         suppressSuggestionRefresh = true
         searchInput.setText("")
@@ -627,6 +925,9 @@ class MainActivity : AppCompatActivity() {
      * and the previous list stays as it was.
      */
     private fun loadCategory(query: String, chip: TextView?) {
+        // A video playing under the feed would keep its audio going
+        // (v1.11.0, P0-3): stop it first.
+        if (isVideoLoaded()) closePlayer()
         setTopSectionHidden(false)
         selectChip(chip)
         suppressSuggestionRefresh = true
@@ -847,6 +1148,10 @@ class MainActivity : AppCompatActivity() {
                         // First video: reveal the player (GONE on the
                         // landing page) and the download popup below it.
                         playerView.visibility = View.VISIBLE
+                        // Player state (v1.11.0, P0-1): hide the feed, show the player
+                        // section; the bottom nav stays visible outside it.
+                        feedSection.visibility = View.GONE
+                        playerSection.visibility = View.VISIBLE
                         showDownloadPopup(state.streams.title)
                         if (state.streams.relatedItems.isEmpty()) {
                             relatedHeader.visibility = View.GONE
@@ -871,16 +1176,22 @@ class MainActivity : AppCompatActivity() {
                 when (state) {
                     is DownloadState.Idle -> Unit
                     is DownloadState.Running -> {
-                        statusText.text =
-                            "${getString(R.string.status_downloading)} ${state.percent}%"
+                        val text = "${getString(R.string.status_downloading)} ${state.percent}%"
+                        statusText.text = text
+                        playerStatusText.text = text
+                        playerStatusText.visibility = View.VISIBLE
                     }
                     is DownloadState.Done -> {
-                        statusText.text =
-                            "${getString(R.string.status_download_done)} ${state.fileName} (${state.actualQuality})"
+                        val text = "${getString(R.string.status_download_done)} ${state.fileName} (${state.actualQuality})"
+                        statusText.text = text
+                        playerStatusText.text = text
+                        playerStatusText.visibility = View.VISIBLE
                     }
                     is DownloadState.Failed -> {
-                        statusText.text =
-                            "${getString(R.string.status_download_failed)} ${state.reason}"
+                        val text = "${getString(R.string.status_download_failed)} ${state.reason}"
+                        statusText.text = text
+                        playerStatusText.text = text
+                        playerStatusText.visibility = View.VISIBLE
                     }
                 }
             }
@@ -1104,10 +1415,13 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** Single tap on the video (v1.9.0): toggles play/pause. No-op when
-     *  nothing is loaded yet. */
-    private fun togglePlayPause() {
+     *  nothing is loaded yet. Returns the new intended state (true =
+     *  playing) so the remote handler can focus the right button. */
+    private fun togglePlayPause(): Boolean {
         val player = playerManager.player
-        if (player.isPlaying) player.pause() else player.play()
+        val willPlay = !player.isPlaying
+        if (willPlay) player.play() else player.pause()
+        return willPlay
     }
 
     /** Double-tap seek (v1.9.0): +/-10s, clamped at 0 (ExoPlayer clamps
@@ -1309,6 +1623,9 @@ class MainActivity : AppCompatActivity() {
      * otherwise the first video stream as a last resort.
      */
     private fun playBestStream(streams: StreamSet) {
+        // New video starts at 1× speed (v1.11.0, P0-2): Media3 keeps the
+        // speed across media items.
+        resetPlaybackSpeed()
         val progressive = QualitySelector.selectVideo(streams.videoStreams, DownloadQuality.P1080)
         val url = progressive?.stream?.url
             ?: streams.dashMpdUrl

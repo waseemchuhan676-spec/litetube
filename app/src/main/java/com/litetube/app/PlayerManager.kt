@@ -49,6 +49,19 @@ class PlayerManager(context: Context, okHttpClient: OkHttpClient) {
         player.pause()
     }
 
+    /** Playback speed (v1.11.0, P0-2): Media3 keeps the speed across
+     *  media items, so MainActivity resets it to 1x on every new video. */
+    fun setPlaybackSpeed(speed: Float) {
+        player.setPlaybackSpeed(speed)
+    }
+
+    /** Stops playback and unloads the media (v1.11.0, P0-3): BACK and
+     *  the × button use this so no audio keeps playing under the feed. */
+    fun stopPlayback() {
+        player.stop()
+        player.clearMediaItems()
+    }
+
     fun release() {
         player.release()
     }

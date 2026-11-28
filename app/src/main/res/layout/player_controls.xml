@@ -72,6 +72,10 @@
             android:layout_height="40dp"
             android:background="@android:color/transparent"
             android:contentDescription="@string/play_pause"
+            android:focusable="true"
+            android:focusableInTouchMode="true"
+            android:nextFocusDown="@+id/downloadPopupDismiss"
+            android:nextFocusUp="@+id/playerCloseButton"
             android:src="@drawable/ic_play"
             android:tint="@color/lt_surface" />
 
@@ -81,6 +85,10 @@
             android:layout_height="40dp"
             android:background="@android:color/transparent"
             android:contentDescription="@string/play_pause"
+            android:focusable="true"
+            android:focusableInTouchMode="true"
+            android:nextFocusDown="@+id/downloadPopupDismiss"
+            android:nextFocusUp="@+id/playerCloseButton"
             android:src="@drawable/ic_pause"
             android:tint="@color/lt_surface" />
 
@@ -108,6 +116,42 @@
             android:textColor="@color/lt_surface"
             android:textSize="12sp" />
 
+        <!-- Playback speed (v1.11.0, P0-2): cycles 0.5×–2×. Text button
+             so the current speed is always visible; wired in MainActivity. -->
+        <Button
+            android:id="@+id/playerSpeedButton"
+            android:layout_width="wrap_content"
+            android:layout_height="40dp"
+            android:layout_marginStart="4dp"
+            android:background="@drawable/focus_border"
+            android:contentDescription="@string/player_speed"
+            android:focusable="true"
+            android:focusableInTouchMode="true"
+            android:minWidth="52dp"
+            android:nextFocusDown="@+id/downloadPopupDismiss"
+            android:nextFocusUp="@+id/playerCloseButton"
+            android:text="1×"
+            android:textColor="@color/lt_surface"
+            android:textSize="13sp"
+            android:textStyle="bold" />
+
+        <!-- Fullscreen (v1.11.0, P0-2): expands the player to fill the
+             screen; BACK or the button again exits. -->
+        <ImageButton
+            android:id="@+id/playerFullscreenButton"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
+            android:layout_marginStart="4dp"
+            android:background="@android:color/transparent"
+            android:contentDescription="@string/player_fullscreen"
+            android:focusable="true"
+            android:focusableInTouchMode="true"
+            android:nextFocusDown="@+id/downloadPopupDismiss"
+            android:nextFocusUp="@+id/playerCloseButton"
+            android:padding="8dp"
+            android:src="@drawable/ic_fullscreen"
+            android:tint="@color/lt_surface" />
+
         <!-- Download arrow: red circle + white arrow (VidMate style),
              the most visible control in the bar. Same download as the
              popup button; uses the effective quality. -->
@@ -117,6 +161,10 @@
             android:layout_height="40dp"
             android:background="@drawable/download_arrow_bg"
             android:contentDescription="@string/download_video"
+            android:focusable="true"
+            android:focusableInTouchMode="true"
+            android:nextFocusDown="@+id/downloadPopupDismiss"
+            android:nextFocusUp="@+id/playerCloseButton"
             android:padding="8dp"
             android:src="@drawable/ic_download_arrow" />
 
@@ -127,6 +175,10 @@
             android:layout_marginStart="4dp"
             android:background="@android:color/transparent"
             android:contentDescription="@string/share_video"
+            android:focusable="true"
+            android:focusableInTouchMode="true"
+            android:nextFocusDown="@+id/downloadPopupDismiss"
+            android:nextFocusUp="@+id/playerCloseButton"
             android:padding="8dp"
             android:src="@drawable/ic_share" />
     </LinearLayout>

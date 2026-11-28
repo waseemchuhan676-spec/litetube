@@ -99,4 +99,8 @@
     <string name="settings_no_browser">No browser found on this device.</string>
     <string name="settings_download_blocked_wifi">WiFi-only downloads are on — connect to WiFi or allow mobile downloads in Settings.</string>
     <string name="settings_download_blocked_limit">This download is larger than your %1$d MB limit. Change the limit in Settings.</string>
+    <!-- Player controls (v1.11.0, P0-2/P0-3). -->
+    <string name="player_fullscreen">Fullscreen</string>
+    <string name="player_speed">Playback speed</string>
+    <string name="player_close">Close player</string>
 </resources>

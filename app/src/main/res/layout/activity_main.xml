@@ -24,6 +24,13 @@
   - The mic button is GONE on devices with no speech recognizer
     (MainActivity hides it); GONE views are skipped by D-Pad focus
     search, so the chain still works there.
+
+  Two-state layout (v1.11.0, P0-1): the root holds three blocks —
+  feedSection (everything the feed screen shows), playerSection (a
+  scrollable dedicated player state, GONE until a video loads) and
+  bottomNav, pinned outside both so it is always visible. The feed is
+  NOT inside the scroll container: a RecyclerView with weight inside
+  a ScrollView would measure all ~30 cards and kill recycling.
 -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
@@ -33,607 +40,682 @@
     android:orientation="vertical"
     android:padding="16dp">
 
-    <!-- Search row: ONE clean row — a wide rounded grey pill (magnifier
-         + "Search or enter url"), a mic button and a gear button. No
-         separate SEARCH button (the reference has none; Enter on the
-         keyboard searches, as do the suggestions). The pill has NO red
-         border: its background is @drawable/search_pill (light grey,
-         grey border on focus only). -->
+    <!-- Feed state (v1.11.0): everything the landing/feed screen shows.
+         Visible when no video is loaded. The results list keeps its
+         weight=1 here — a RecyclerView with weight inside a ScrollView
+         would measure all ~30 cards and kill recycling, which is why the
+         feed is NOT inside the scroll container below. -->
     <LinearLayout
-        android:id="@+id/topSearchRow"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:gravity="center_vertical"
-        android:orientation="horizontal">
-
-        <EditText
-            android:id="@+id/searchInput"
-            android:layout_width="0dp"
-            android:layout_height="48dp"
-            android:layout_weight="1"
-            android:background="@drawable/search_pill"
-            android:drawableStart="@drawable/ic_search"
-            android:drawablePadding="8dp"
-            android:focusable="true"
-            android:focusableInTouchMode="true"
-            android:hint="@string/search_hint"
-            android:imeOptions="actionSearch"
-            android:inputType="textUri"
-            android:nextFocusDown="@+id/clearHistory"
-            android:nextFocusRight="@+id/voiceButton"
-            android:paddingStart="16dp"
-            android:paddingEnd="12dp"
-            android:singleLine="true"
-            android:textColor="@color/lt_text_primary"
-            android:textColorHint="@color/lt_text_hint"
-            android:textSize="16sp" />
-
-        <!-- Voice search (YouTube-style mic). Tapping it asks for the
-             mic permission, then listens and searches what was heard.
-             Hidden at runtime where no recognizer exists. -->
-        <ImageButton
-            android:id="@+id/voiceButton"
-            android:layout_width="48dp"
-            android:layout_height="48dp"
-            android:layout_marginStart="4dp"
-            android:background="@drawable/icon_button_bg"
-            android:contentDescription="@string/voice_search"
-            android:focusable="true"
-            android:focusableInTouchMode="true"
-            android:nextFocusDown="@+id/chipAll"
-            android:nextFocusLeft="@+id/searchInput"
-            android:nextFocusRight="@+id/settingsButton"
-            android:nextFocusUp="@+id/searchInput"
-            android:padding="12dp"
-            android:src="@drawable/ic_mic" />
-
-        <!-- Settings (v1.5.0): opens the professional Settings screen
-             (updates, downloads, about). Same focus rules as the mic. -->
-        <ImageButton
-            android:id="@+id/settingsButton"
-            android:layout_width="48dp"
-            android:layout_height="48dp"
-            android:layout_marginStart="4dp"
-            android:background="@drawable/icon_button_bg"
-            android:contentDescription="@string/settings_title"
-            android:focusable="true"
-            android:focusableInTouchMode="true"
-            android:nextFocusDown="@+id/chipAll"
-            android:nextFocusLeft="@+id/voiceButton"
-            android:nextFocusUp="@+id/searchInput"
-            android:padding="12dp"
-            android:src="@drawable/ic_settings" />
-    </LinearLayout>
-
-    <!-- Suggestions + recent searches, shown under the search bar while
-         typing or while the field is focused and empty. GONE otherwise.
-         Focus chain: search field -> Clear (history mode only) ->
-         suggestions list -> chips. GONE views are skipped by D-Pad
-         focus search, so the chain still works when parts hide. -->
-    <LinearLayout
-        android:id="@+id/suggestionsHeaderRow"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="8dp"
-        android:orientation="horizontal"
-        android:visibility="gone">
-
-        <TextView
-            android:id="@+id/suggestionsHeader"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:focusable="false"
-            android:textColor="@color/lt_text_secondary"
-            android:textSize="13sp" />
-
-        <TextView
-            android:id="@+id/clearHistory"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:background="@drawable/focus_border"
-            android:clickable="true"
-            android:focusable="true"
-            android:focusableInTouchMode="true"
-            android:nextFocusDown="@+id/suggestionsList"
-            android:nextFocusUp="@+id/searchInput"
-            android:padding="6dp"
-            android:text="@string/clear_history"
-            android:textColor="@color/lt_red"
-            android:textSize="13sp"
-            android:visibility="gone" />
-    </LinearLayout>
-
-    <androidx.recyclerview.widget.RecyclerView
-        android:id="@+id/suggestionsList"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:focusable="true"
-        android:focusableInTouchMode="true"
-        android:nextFocusDown="@+id/chipAll"
-        android:nextFocusUp="@+id/searchInput"
-        android:visibility="gone" />
-
-    <!-- Category chips (VidMate reference): horizontally scrollable,
-         one row, D-Pad LEFT/RIGHT between chips. "All" restores the
-         home feed; the others load a feed for that category. The
-         SELECTED chip is a BLACK pill with white text
-         (@drawable/chip_selected); the rest are white pills with a
-         light-grey border (@drawable/chip_unselected). The ScrollView
-         itself is not focusable — focus goes straight to the chips, and
-         the view scrolls to keep the focused chip visible. UP is left
-         to geometric search (the search row directly above); DOWN goes
-         to the shortcuts row. Chip labels are singleLine so no label
-         ever wraps or clips mid-word ("Action Thrillers" scrolls, it
-         does not wrap). -->
-    <HorizontalScrollView
-        android:id="@+id/chipsScroll"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="10dp"
-        android:focusable="false"
-        android:focusableInTouchMode="false"
-        android:scrollbars="none">
-
-        <LinearLayout
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:orientation="horizontal">
-
-            <TextView
-                android:id="@+id/chipAll"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginEnd="8dp"
-                android:background="@drawable/chip_unselected"
-                android:clickable="true"
-                android:focusable="true"
-                android:focusableInTouchMode="true"
-                android:nextFocusDown="@+id/shortcutYouTube"
-                android:paddingBottom="8dp"
-                android:paddingLeft="16dp"
-                android:paddingRight="16dp"
-                android:paddingTop="8dp"
-                android:singleLine="true"
-                android:text="@string/chip_all"
-                android:textColor="@color/lt_text_primary"
-                android:textSize="14sp" />
-
-            <TextView
-                android:id="@+id/chipShorts"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginEnd="8dp"
-                android:background="@drawable/chip_unselected"
-                android:clickable="true"
-                android:focusable="true"
-                android:focusableInTouchMode="true"
-                android:nextFocusDown="@+id/shortcutYouTube"
-                android:paddingBottom="8dp"
-                android:paddingLeft="16dp"
-                android:paddingRight="16dp"
-                android:paddingTop="8dp"
-                android:singleLine="true"
-                android:text="@string/chip_shorts"
-                android:textColor="@color/lt_text_primary"
-                android:textSize="14sp" />
-
-            <TextView
-                android:id="@+id/chipMusic"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginEnd="8dp"
-                android:background="@drawable/chip_unselected"
-                android:clickable="true"
-                android:focusable="true"
-                android:focusableInTouchMode="true"
-                android:nextFocusDown="@+id/shortcutYouTube"
-                android:paddingBottom="8dp"
-                android:paddingLeft="16dp"
-                android:paddingRight="16dp"
-                android:paddingTop="8dp"
-                android:singleLine="true"
-                android:text="@string/chip_music"
-                android:textColor="@color/lt_text_primary"
-                android:textSize="14sp" />
-
-            <TextView
-                android:id="@+id/chipAction"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:background="@drawable/chip_unselected"
-                android:clickable="true"
-                android:focusable="true"
-                android:focusableInTouchMode="true"
-                android:nextFocusDown="@+id/shortcutYouTube"
-                android:paddingBottom="8dp"
-                android:paddingLeft="16dp"
-                android:paddingRight="16dp"
-                android:paddingTop="8dp"
-                android:singleLine="true"
-                android:text="@string/chip_action"
-                android:textColor="@color/lt_text_primary"
-                android:textSize="14sp" />
-        </LinearLayout>
-    </HorizontalScrollView>
-
-    <!-- Quick-access shortcuts (VidMate reference): ROUND app icons with
-         the label BELOW each icon — NO boxes/cards around them. Each
-         cell is one focusable unit (icon + label); D-Pad LEFT/RIGHT
-         moves between them, UP returns to the chips, DOWN to the results
-         list. Labels are singleLine at 10sp with ellipsize as a safety
-         net, so "WhatsApp" / "Instagram" never wrap mid-word the way
-         the boxed 11sp labels did. One tap opens the app or its
-         website (YouTube, WhatsApp, Facebook, Instagram, and Sites for
-         a few more). No ads, no sponsored cards. -->
-    <LinearLayout
-        android:id="@+id/shortcutsRow"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="10dp"
-        android:orientation="horizontal">
-
-        <LinearLayout
-            android:id="@+id/shortcutYouTube"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:background="@drawable/shortcut_bg"
-            android:clickable="true"
-            android:focusable="true"
-            android:focusableInTouchMode="true"
-            android:gravity="center_horizontal"
-            android:nextFocusDown="@+id/resultsList"
-            android:nextFocusUp="@+id/chipAll"
-            android:orientation="vertical"
-            android:padding="4dp">
-
-            <ImageView
-                android:layout_width="48dp"
-                android:layout_height="48dp"
-                android:focusable="false"
-                android:src="@drawable/ic_youtube" />
-
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:ellipsize="end"
-                android:focusable="false"
-                android:maxLines="1"
-                android:paddingTop="4dp"
-                android:singleLine="true"
-                android:text="@string/shortcut_youtube"
-                android:textColor="@color/lt_text_primary"
-                android:textSize="10sp" />
-        </LinearLayout>
-
-        <LinearLayout
-            android:id="@+id/shortcutWhatsApp"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:background="@drawable/shortcut_bg"
-            android:clickable="true"
-            android:focusable="true"
-            android:focusableInTouchMode="true"
-            android:gravity="center_horizontal"
-            android:nextFocusDown="@+id/resultsList"
-            android:nextFocusUp="@+id/chipAll"
-            android:orientation="vertical"
-            android:padding="4dp">
-
-            <ImageView
-                android:layout_width="48dp"
-                android:layout_height="48dp"
-                android:focusable="false"
-                android:src="@drawable/ic_whatsapp" />
-
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:ellipsize="end"
-                android:focusable="false"
-                android:maxLines="1"
-                android:paddingTop="4dp"
-                android:singleLine="true"
-                android:text="@string/shortcut_whatsapp"
-                android:textColor="@color/lt_text_primary"
-                android:textSize="10sp" />
-        </LinearLayout>
-
-        <LinearLayout
-            android:id="@+id/shortcutFacebook"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:background="@drawable/shortcut_bg"
-            android:clickable="true"
-            android:focusable="true"
-            android:focusableInTouchMode="true"
-            android:gravity="center_horizontal"
-            android:nextFocusDown="@+id/resultsList"
-            android:nextFocusUp="@+id/chipAll"
-            android:orientation="vertical"
-            android:padding="4dp">
-
-            <ImageView
-                android:layout_width="48dp"
-                android:layout_height="48dp"
-                android:focusable="false"
-                android:src="@drawable/ic_facebook" />
-
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:ellipsize="end"
-                android:focusable="false"
-                android:maxLines="1"
-                android:paddingTop="4dp"
-                android:singleLine="true"
-                android:text="@string/shortcut_facebook"
-                android:textColor="@color/lt_text_primary"
-                android:textSize="10sp" />
-        </LinearLayout>
-
-        <LinearLayout
-            android:id="@+id/shortcutInstagram"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:background="@drawable/shortcut_bg"
-            android:clickable="true"
-            android:focusable="true"
-            android:focusableInTouchMode="true"
-            android:gravity="center_horizontal"
-            android:nextFocusDown="@+id/resultsList"
-            android:nextFocusUp="@+id/chipAll"
-            android:orientation="vertical"
-            android:padding="4dp">
-
-            <ImageView
-                android:layout_width="48dp"
-                android:layout_height="48dp"
-                android:focusable="false"
-                android:src="@drawable/ic_instagram" />
-
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:ellipsize="end"
-                android:focusable="false"
-                android:maxLines="1"
-                android:paddingTop="4dp"
-                android:singleLine="true"
-                android:text="@string/shortcut_instagram"
-                android:textColor="@color/lt_text_primary"
-                android:textSize="10sp" />
-        </LinearLayout>
-
-        <LinearLayout
-            android:id="@+id/shortcutSites"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:background="@drawable/shortcut_bg"
-            android:clickable="true"
-            android:focusable="true"
-            android:focusableInTouchMode="true"
-            android:gravity="center_horizontal"
-            android:nextFocusDown="@+id/resultsList"
-            android:nextFocusUp="@+id/chipAll"
-            android:orientation="vertical"
-            android:padding="4dp">
-
-            <ImageView
-                android:layout_width="48dp"
-                android:layout_height="48dp"
-                android:focusable="false"
-                android:src="@drawable/ic_sites" />
-
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:ellipsize="end"
-                android:focusable="false"
-                android:maxLines="1"
-                android:paddingTop="4dp"
-                android:singleLine="true"
-                android:text="@string/shortcut_sites"
-                android:textColor="@color/lt_text_primary"
-                android:textSize="10sp" />
-        </LinearLayout>
-    </LinearLayout>
-
-    <!-- Loading / status line (not focusable). -->
-    <ProgressBar
-        android:id="@+id/loadingBar"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:layout_gravity="center_horizontal"
-        android:layout_marginTop="8dp"
-        android:visibility="gone" />
-
-    <TextView
-        android:id="@+id/statusText"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:focusable="false"
-        android:paddingTop="4dp"
-        android:textColor="@color/lt_text_secondary"
-        android:textSize="14sp" />
-
-    <!-- Search results (and, on launch, the home feed). Each video is a
-         card; the list itself is the D-Pad step between the shortcuts
-         row and the download popup / related list. -->
-    <androidx.recyclerview.widget.RecyclerView
-        android:id="@+id/resultsList"
+        android:id="@+id/feedSection"
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1"
-        android:focusable="true"
-        android:focusableInTouchMode="true"
-        android:nextFocusDown="@+id/downloadPopupButton"
-        android:nextFocusUp="@+id/shortcutYouTube" />
+        android:orientation="vertical">
 
-    <!-- Player. Deliberately NOT focusable: the remote must never land here,
-         playback is controlled through the buttons below it. GONE until
-         the first video loads: the landing page is the feed, not an empty
-         black player — MainActivity shows it on VideoState.Ready. -->
-    <androidx.media3.ui.PlayerView
-        android:id="@+id/playerView"
-        android:layout_width="match_parent"
-        android:layout_height="220dp"
-        android:layout_marginTop="8dp"
-        android:focusable="false"
-        android:focusableInTouchMode="false"
-        android:visibility="gone"
-        app:controller_layout_id="@layout/player_controls"
-        app:hide_on_touch="false"
-        app:show_timeout="3000"
-        app:use_controller="true" />
+        <!-- Search row: ONE clean row — a wide rounded grey pill (magnifier
+             + "Search or enter url"), a mic button and a gear button. No
+             separate SEARCH button (the reference has none; Enter on the
+             keyboard searches, as do the suggestions). The pill has NO red
+             border: its background is @drawable/search_pill (light grey,
+             grey border on focus only). -->
+        <LinearLayout
+            android:id="@+id/topSearchRow"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
 
-    <!-- Download popup (v1.4.0, quality selector added in v1.6.0):
-         appears directly below the playing video when playback starts,
-         never covering it. Row 1: the video's title + × to dismiss.
-         Row 2: the quality selector (Settings default pre-selected,
-         user can change it per download) + the Download button, which
-         runs the same flow as a card's download icon and the ⋮ menu.
-         The popup hides on dismiss until the next video starts. All
-         three controls are focusable and sit in the chain results ->
-         popup -> related list. -->
-    <LinearLayout
-        android:id="@+id/downloadPopup"
+            <EditText
+                android:id="@+id/searchInput"
+                android:layout_width="0dp"
+                android:layout_height="48dp"
+                android:layout_weight="1"
+                android:background="@drawable/search_pill"
+                android:drawableStart="@drawable/ic_search"
+                android:drawablePadding="8dp"
+                android:focusable="true"
+                android:focusableInTouchMode="true"
+                android:hint="@string/search_hint"
+                android:imeOptions="actionSearch"
+                android:inputType="textUri"
+                android:nextFocusDown="@+id/clearHistory"
+                android:nextFocusRight="@+id/voiceButton"
+                android:paddingStart="16dp"
+                android:paddingEnd="12dp"
+                android:singleLine="true"
+                android:textColor="@color/lt_text_primary"
+                android:textColorHint="@color/lt_text_hint"
+                android:textSize="16sp" />
+
+            <!-- Voice search (YouTube-style mic). Tapping it asks for the
+                 mic permission, then listens and searches what was heard.
+                 Hidden at runtime where no recognizer exists. -->
+            <ImageButton
+                android:id="@+id/voiceButton"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:layout_marginStart="4dp"
+                android:background="@drawable/icon_button_bg"
+                android:contentDescription="@string/voice_search"
+                android:focusable="true"
+                android:focusableInTouchMode="true"
+                android:nextFocusDown="@+id/chipAll"
+                android:nextFocusLeft="@+id/searchInput"
+                android:nextFocusRight="@+id/settingsButton"
+                android:nextFocusUp="@+id/searchInput"
+                android:padding="12dp"
+                android:src="@drawable/ic_mic" />
+
+            <!-- Settings (v1.5.0): opens the professional Settings screen
+                 (updates, downloads, about). Same focus rules as the mic. -->
+            <ImageButton
+                android:id="@+id/settingsButton"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:layout_marginStart="4dp"
+                android:background="@drawable/icon_button_bg"
+                android:contentDescription="@string/settings_title"
+                android:focusable="true"
+                android:focusableInTouchMode="true"
+                android:nextFocusDown="@+id/chipAll"
+                android:nextFocusLeft="@+id/voiceButton"
+                android:nextFocusUp="@+id/searchInput"
+                android:padding="12dp"
+                android:src="@drawable/ic_settings" />
+        </LinearLayout>
+
+        <!-- Suggestions + recent searches, shown under the search bar while
+             typing or while the field is focused and empty. GONE otherwise.
+             Focus chain: search field -> Clear (history mode only) ->
+             suggestions list -> chips. GONE views are skipped by D-Pad
+             focus search, so the chain still works when parts hide. -->
+        <LinearLayout
+            android:id="@+id/suggestionsHeaderRow"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:orientation="horizontal"
+            android:visibility="gone">
+
+            <TextView
+                android:id="@+id/suggestionsHeader"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:focusable="false"
+                android:textColor="@color/lt_text_secondary"
+                android:textSize="13sp" />
+
+            <TextView
+                android:id="@+id/clearHistory"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:background="@drawable/focus_border"
+                android:clickable="true"
+                android:focusable="true"
+                android:focusableInTouchMode="true"
+                android:nextFocusDown="@+id/suggestionsList"
+                android:nextFocusUp="@+id/searchInput"
+                android:padding="6dp"
+                android:text="@string/clear_history"
+                android:textColor="@color/lt_red"
+                android:textSize="13sp"
+                android:visibility="gone" />
+        </LinearLayout>
+
+        <androidx.recyclerview.widget.RecyclerView
+            android:id="@+id/suggestionsList"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:focusable="true"
+            android:focusableInTouchMode="true"
+            android:nextFocusDown="@+id/chipAll"
+            android:nextFocusUp="@+id/searchInput"
+            android:visibility="gone" />
+
+        <!-- Category chips (VidMate reference): horizontally scrollable,
+             one row, D-Pad LEFT/RIGHT between chips. "All" restores the
+             home feed; the others load a feed for that category. The
+             SELECTED chip is a BLACK pill with white text
+             (@drawable/chip_selected); the rest are white pills with a
+             light-grey border (@drawable/chip_unselected). The ScrollView
+             itself is not focusable — focus goes straight to the chips, and
+             the view scrolls to keep the focused chip visible. UP is left
+             to geometric search (the search row directly above); DOWN goes
+             to the shortcuts row. Chip labels are singleLine so no label
+             ever wraps or clips mid-word ("Action Thrillers" scrolls, it
+             does not wrap). -->
+        <HorizontalScrollView
+            android:id="@+id/chipsScroll"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:focusable="false"
+            android:focusableInTouchMode="false"
+            android:scrollbars="none">
+
+            <LinearLayout
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:id="@+id/chipAll"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginEnd="8dp"
+                    android:background="@drawable/chip_unselected"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:focusableInTouchMode="true"
+                    android:nextFocusDown="@+id/shortcutYouTube"
+                    android:paddingBottom="8dp"
+                    android:paddingLeft="16dp"
+                    android:paddingRight="16dp"
+                    android:paddingTop="8dp"
+                    android:singleLine="true"
+                    android:text="@string/chip_all"
+                    android:textColor="@color/lt_text_primary"
+                    android:textSize="14sp" />
+
+                <TextView
+                    android:id="@+id/chipShorts"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginEnd="8dp"
+                    android:background="@drawable/chip_unselected"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:focusableInTouchMode="true"
+                    android:nextFocusDown="@+id/shortcutYouTube"
+                    android:paddingBottom="8dp"
+                    android:paddingLeft="16dp"
+                    android:paddingRight="16dp"
+                    android:paddingTop="8dp"
+                    android:singleLine="true"
+                    android:text="@string/chip_shorts"
+                    android:textColor="@color/lt_text_primary"
+                    android:textSize="14sp" />
+
+                <TextView
+                    android:id="@+id/chipMusic"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginEnd="8dp"
+                    android:background="@drawable/chip_unselected"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:focusableInTouchMode="true"
+                    android:nextFocusDown="@+id/shortcutYouTube"
+                    android:paddingBottom="8dp"
+                    android:paddingLeft="16dp"
+                    android:paddingRight="16dp"
+                    android:paddingTop="8dp"
+                    android:singleLine="true"
+                    android:text="@string/chip_music"
+                    android:textColor="@color/lt_text_primary"
+                    android:textSize="14sp" />
+
+                <TextView
+                    android:id="@+id/chipAction"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:background="@drawable/chip_unselected"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:focusableInTouchMode="true"
+                    android:nextFocusDown="@+id/shortcutYouTube"
+                    android:paddingBottom="8dp"
+                    android:paddingLeft="16dp"
+                    android:paddingRight="16dp"
+                    android:paddingTop="8dp"
+                    android:singleLine="true"
+                    android:text="@string/chip_action"
+                    android:textColor="@color/lt_text_primary"
+                    android:textSize="14sp" />
+            </LinearLayout>
+        </HorizontalScrollView>
+
+        <!-- Quick-access shortcuts (VidMate reference): ROUND app icons with
+             the label BELOW each icon — NO boxes/cards around them. Each
+             cell is one focusable unit (icon + label); D-Pad LEFT/RIGHT
+             moves between them, UP returns to the chips, DOWN to the results
+             list. Labels are singleLine at 10sp with ellipsize as a safety
+             net, so "WhatsApp" / "Instagram" never wrap mid-word the way
+             the boxed 11sp labels did. One tap opens the app or its
+             website (YouTube, WhatsApp, Facebook, Instagram, and Sites for
+             a few more). No ads, no sponsored cards. -->
+        <LinearLayout
+            android:id="@+id/shortcutsRow"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:orientation="horizontal">
+
+            <LinearLayout
+                android:id="@+id/shortcutYouTube"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:background="@drawable/shortcut_bg"
+                android:clickable="true"
+                android:focusable="true"
+                android:focusableInTouchMode="true"
+                android:gravity="center_horizontal"
+                android:nextFocusDown="@+id/resultsList"
+                android:nextFocusUp="@+id/chipAll"
+                android:orientation="vertical"
+                android:padding="4dp">
+
+                <ImageView
+                    android:layout_width="48dp"
+                    android:layout_height="48dp"
+                    android:focusable="false"
+                    android:src="@drawable/ic_youtube" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:ellipsize="end"
+                    android:focusable="false"
+                    android:maxLines="1"
+                    android:paddingTop="4dp"
+                    android:singleLine="true"
+                    android:text="@string/shortcut_youtube"
+                    android:textColor="@color/lt_text_primary"
+                    android:textSize="10sp" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:id="@+id/shortcutWhatsApp"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:background="@drawable/shortcut_bg"
+                android:clickable="true"
+                android:focusable="true"
+                android:focusableInTouchMode="true"
+                android:gravity="center_horizontal"
+                android:nextFocusDown="@+id/resultsList"
+                android:nextFocusUp="@+id/chipAll"
+                android:orientation="vertical"
+                android:padding="4dp">
+
+                <ImageView
+                    android:layout_width="48dp"
+                    android:layout_height="48dp"
+                    android:focusable="false"
+                    android:src="@drawable/ic_whatsapp" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:ellipsize="end"
+                    android:focusable="false"
+                    android:maxLines="1"
+                    android:paddingTop="4dp"
+                    android:singleLine="true"
+                    android:text="@string/shortcut_whatsapp"
+                    android:textColor="@color/lt_text_primary"
+                    android:textSize="10sp" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:id="@+id/shortcutFacebook"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:background="@drawable/shortcut_bg"
+                android:clickable="true"
+                android:focusable="true"
+                android:focusableInTouchMode="true"
+                android:gravity="center_horizontal"
+                android:nextFocusDown="@+id/resultsList"
+                android:nextFocusUp="@+id/chipAll"
+                android:orientation="vertical"
+                android:padding="4dp">
+
+                <ImageView
+                    android:layout_width="48dp"
+                    android:layout_height="48dp"
+                    android:focusable="false"
+                    android:src="@drawable/ic_facebook" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:ellipsize="end"
+                    android:focusable="false"
+                    android:maxLines="1"
+                    android:paddingTop="4dp"
+                    android:singleLine="true"
+                    android:text="@string/shortcut_facebook"
+                    android:textColor="@color/lt_text_primary"
+                    android:textSize="10sp" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:id="@+id/shortcutInstagram"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:background="@drawable/shortcut_bg"
+                android:clickable="true"
+                android:focusable="true"
+                android:focusableInTouchMode="true"
+                android:gravity="center_horizontal"
+                android:nextFocusDown="@+id/resultsList"
+                android:nextFocusUp="@+id/chipAll"
+                android:orientation="vertical"
+                android:padding="4dp">
+
+                <ImageView
+                    android:layout_width="48dp"
+                    android:layout_height="48dp"
+                    android:focusable="false"
+                    android:src="@drawable/ic_instagram" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:ellipsize="end"
+                    android:focusable="false"
+                    android:maxLines="1"
+                    android:paddingTop="4dp"
+                    android:singleLine="true"
+                    android:text="@string/shortcut_instagram"
+                    android:textColor="@color/lt_text_primary"
+                    android:textSize="10sp" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:id="@+id/shortcutSites"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:background="@drawable/shortcut_bg"
+                android:clickable="true"
+                android:focusable="true"
+                android:focusableInTouchMode="true"
+                android:gravity="center_horizontal"
+                android:nextFocusDown="@+id/resultsList"
+                android:nextFocusUp="@+id/chipAll"
+                android:orientation="vertical"
+                android:padding="4dp">
+
+                <ImageView
+                    android:layout_width="48dp"
+                    android:layout_height="48dp"
+                    android:focusable="false"
+                    android:src="@drawable/ic_sites" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:ellipsize="end"
+                    android:focusable="false"
+                    android:maxLines="1"
+                    android:paddingTop="4dp"
+                    android:singleLine="true"
+                    android:text="@string/shortcut_sites"
+                    android:textColor="@color/lt_text_primary"
+                    android:textSize="10sp" />
+            </LinearLayout>
+        </LinearLayout>
+
+        <!-- Loading / status line (not focusable). -->
+        <ProgressBar
+            android:id="@+id/loadingBar"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center_horizontal"
+            android:layout_marginTop="8dp"
+            android:visibility="gone" />
+
+        <TextView
+            android:id="@+id/statusText"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:focusable="false"
+            android:paddingTop="4dp"
+            android:textColor="@color/lt_text_secondary"
+            android:textSize="14sp" />
+
+        <!-- Search results (and, on launch, the home feed). Each video is a
+             card; the list itself is the D-Pad step between the shortcuts
+             row and the download popup / related list. -->
+        <androidx.recyclerview.widget.RecyclerView
+            android:id="@+id/resultsList"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:focusable="true"
+            android:focusableInTouchMode="true"
+            android:nextFocusDown="@+id/downloadPopupButton"
+            android:nextFocusUp="@+id/shortcutYouTube" />
+    </LinearLayout>
+
+    <!-- Player state (v1.11.0, P0-1): dedicated player state, visible
+         only while a video is loaded. Scrollable so every child (player,
+         popup, title, meta, related list) is reachable on any screen
+         height; the bottom nav stays pinned outside it and is always
+         visible. -->
+    <androidx.core.widget.NestedScrollView
+        android:id="@+id/playerSection"
         android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="8dp"
-        android:background="@drawable/focus_border"
-        android:orientation="vertical"
-        android:padding="10dp"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:fillViewport="true"
         android:visibility="gone">
 
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:gravity="center_vertical"
-            android:orientation="horizontal">
+            android:orientation="vertical">
+
+            <!-- Player + close button (P0-3): the × is the touch/remote
+                 way to stop the video and go back to the feed. -->
+            <FrameLayout
+                android:id="@+id/playerFrame"
+                android:layout_width="match_parent"
+                android:layout_height="220dp"
+                android:layout_marginTop="8dp">
+
+                <!-- PlayerView: height is match_parent here (the
+                     FrameLayout carries the 220dp); all other attrs
+                     UNCHANGED (controller_layout_id, hide_on_touch=false,
+                     show_timeout=3000, use_controller=true,
+                     focusable=false). Deliberately NOT focusable: the
+                     remote must never land here, playback is controlled
+                     through the buttons. GONE until the first video
+                     loads: the landing page is the feed, not an empty
+                     black player — MainActivity shows it on
+                     VideoState.Ready. -->
+                <androidx.media3.ui.PlayerView
+                    android:id="@+id/playerView"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:focusable="false"
+                    android:focusableInTouchMode="false"
+                    android:visibility="gone"
+                    app:controller_layout_id="@layout/player_controls"
+                    app:hide_on_touch="false"
+                    app:show_timeout="3000"
+                    app:use_controller="true" />
+
+                <ImageButton
+                    android:id="@+id/playerCloseButton"
+                    android:layout_width="40dp"
+                    android:layout_height="40dp"
+                    android:layout_gravity="top|end"
+                    android:layout_margin="8dp"
+                    android:background="@drawable/seek_feedback_bg"
+                    android:contentDescription="@string/player_close"
+                    android:focusable="true"
+                    android:focusableInTouchMode="true"
+                    android:nextFocusDown="@+id/exo_pause"
+                    android:padding="8dp"
+                    android:src="@drawable/ic_close"
+                    android:tint="@color/lt_surface" />
+            </FrameLayout>
+
+            <!-- Download progress/status while playing (P0-1 side effect:
+                 the feed's statusText is hidden in player state, so the
+                 downloader reports here instead). GONE when empty. -->
+            <TextView
+                android:id="@+id/playerStatusText"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:focusable="false"
+                android:paddingTop="4dp"
+                android:textColor="@color/lt_text_secondary"
+                android:textSize="14sp"
+                android:visibility="gone" />
+
+            <!-- Download popup (v1.4.0, quality selector added in v1.6.0):
+                 appears directly below the playing video when playback starts,
+                 never covering it. Row 1: the video's title + × to dismiss.
+                 Row 2: the quality selector (Settings default pre-selected,
+                 user can change it per download) + the Download button, which
+                 runs the same flow as a card's download icon and the ⋮ menu.
+                 The popup hides on dismiss until the next video starts. All
+                 three controls are focusable and sit in the chain player
+                 close -> popup -> related list. -->
+            <LinearLayout
+                android:id="@+id/downloadPopup"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:background="@drawable/focus_border"
+                android:orientation="vertical"
+                android:padding="10dp"
+                android:visibility="gone">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:id="@+id/downloadPopupTitle"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:ellipsize="end"
+                        android:focusable="false"
+                        android:maxLines="1"
+                        android:textColor="@color/lt_text_primary"
+                        android:textSize="14sp"
+                        android:textStyle="bold" />
+
+                    <Button
+                        android:id="@+id/downloadPopupDismiss"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="8dp"
+                        android:background="@drawable/focus_border"
+                        android:contentDescription="@string/dismiss_popup"
+                        android:focusable="true"
+                        android:focusableInTouchMode="true"
+                        android:nextFocusDown="@+id/relatedList"
+                        android:nextFocusLeft="@+id/downloadPopupButton"
+                        android:nextFocusUp="@+id/playerCloseButton"
+                        android:padding="10dp"
+                        android:text="×"
+                        android:textColor="@color/lt_text_secondary"
+                        android:textSize="16sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <Spinner
+                        android:id="@+id/popupQualitySpinner"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:background="@drawable/focus_border"
+                        android:focusable="true"
+                        android:focusableInTouchMode="true"
+                        android:nextFocusDown="@+id/relatedList"
+                        android:nextFocusRight="@+id/downloadPopupButton"
+                        android:nextFocusUp="@+id/playerCloseButton"
+                        android:padding="8dp" />
+
+                    <Button
+                        android:id="@+id/downloadPopupButton"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="8dp"
+                        android:background="@drawable/focus_border"
+                        android:focusable="true"
+                        android:focusableInTouchMode="true"
+                        android:nextFocusDown="@+id/relatedList"
+                        android:nextFocusLeft="@+id/popupQualitySpinner"
+                        android:nextFocusRight="@+id/downloadPopupDismiss"
+                        android:nextFocusUp="@+id/playerCloseButton"
+                        android:padding="10dp"
+                        android:text="@string/download"
+                        android:textColor="@color/lt_red"
+                        android:textSize="14sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
+            </LinearLayout>
+
+            <!-- Title + metadata (not focusable). -->
+            <TextView
+                android:id="@+id/videoTitle"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:focusable="false"
+                android:paddingTop="8dp"
+                android:textColor="@color/lt_text_primary"
+                android:textSize="17sp"
+                android:textStyle="bold" />
 
             <TextView
-                android:id="@+id/downloadPopupTitle"
-                android:layout_width="0dp"
+                android:id="@+id/videoMeta"
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:ellipsize="end"
                 android:focusable="false"
-                android:maxLines="1"
-                android:textColor="@color/lt_text_primary"
-                android:textSize="14sp"
-                android:textStyle="bold" />
-
-            <Button
-                android:id="@+id/downloadPopupDismiss"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginStart="8dp"
-                android:background="@drawable/focus_border"
-                android:contentDescription="@string/dismiss_popup"
-                android:focusable="true"
-                android:focusableInTouchMode="true"
-                android:nextFocusDown="@+id/relatedList"
-                android:nextFocusLeft="@+id/downloadPopupButton"
-                android:nextFocusUp="@+id/resultsList"
-                android:padding="10dp"
-                android:text="×"
                 android:textColor="@color/lt_text_secondary"
-                android:textSize="16sp"
-                android:textStyle="bold" />
-        </LinearLayout>
+                android:textSize="14sp" />
 
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:gravity="center_vertical"
-            android:orientation="horizontal">
-
-            <Spinner
-                android:id="@+id/popupQualitySpinner"
-                android:layout_width="0dp"
+            <!-- Related videos for the loaded video. GONE until a video with
+                 related items loads; cards reuse the results adapter and focus
+                 rules. Height 160dp (v1.11.0, P0-1: it does not need to be
+                 220dp tall while the player is only 220dp). D-Pad:
+                 popup -> related -> bottom nav. -->
+            <TextView
+                android:id="@+id/relatedHeader"
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:background="@drawable/focus_border"
+                android:focusable="false"
+                android:paddingTop="8dp"
+                android:text="@string/related_header"
+                android:textColor="@color/lt_text_primary"
+                android:textSize="15sp"
+                android:textStyle="bold"
+                android:visibility="gone" />
+
+            <androidx.recyclerview.widget.RecyclerView
+                android:id="@+id/relatedList"
+                android:layout_width="match_parent"
+                android:layout_height="160dp"
+                android:layout_marginTop="4dp"
                 android:focusable="true"
                 android:focusableInTouchMode="true"
-                android:nextFocusDown="@+id/relatedList"
-                android:nextFocusRight="@+id/downloadPopupButton"
-                android:nextFocusUp="@+id/resultsList"
-                android:padding="8dp" />
-
-            <Button
-                android:id="@+id/downloadPopupButton"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginStart="8dp"
-                android:background="@drawable/focus_border"
-                android:focusable="true"
-                android:focusableInTouchMode="true"
-                android:nextFocusDown="@+id/relatedList"
-                android:nextFocusLeft="@+id/popupQualitySpinner"
-                android:nextFocusRight="@+id/downloadPopupDismiss"
-                android:nextFocusUp="@+id/resultsList"
-                android:padding="10dp"
-                android:text="@string/download"
-                android:textColor="@color/lt_red"
-                android:textSize="14sp"
-                android:textStyle="bold" />
+                android:nextFocusDown="@+id/bottomHome"
+                android:nextFocusUp="@+id/downloadPopupButton"
+                android:visibility="gone" />
         </LinearLayout>
-    </LinearLayout>
-
-    <!-- Title + metadata (not focusable). -->
-    <TextView
-        android:id="@+id/videoTitle"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:focusable="false"
-        android:paddingTop="8dp"
-        android:textColor="@color/lt_text_primary"
-        android:textSize="17sp"
-        android:textStyle="bold" />
-
-    <TextView
-        android:id="@+id/videoMeta"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:focusable="false"
-        android:textColor="@color/lt_text_secondary"
-        android:textSize="14sp" />
-
-    <!-- Related videos for the loaded video. GONE until a video with
-         related items loads; cards reuse the results adapter and focus
-         rules. Height 220dp so one big card is mostly visible and the
-         list scrolls for the rest. D-Pad: results/popup -> related ->
-         bottom nav. -->
-    <TextView
-        android:id="@+id/relatedHeader"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:focusable="false"
-        android:paddingTop="8dp"
-        android:text="@string/related_header"
-        android:textColor="@color/lt_text_primary"
-        android:textSize="15sp"
-        android:textStyle="bold"
-        android:visibility="gone" />
-
-    <androidx.recyclerview.widget.RecyclerView
-        android:id="@+id/relatedList"
-        android:layout_width="match_parent"
-        android:layout_height="220dp"
-        android:layout_marginTop="4dp"
-        android:focusable="true"
-        android:focusableInTouchMode="true"
-        android:nextFocusDown="@+id/bottomHome"
-        android:nextFocusUp="@+id/downloadPopupButton"
-        android:visibility="gone" />
+    </androidx.core.widget.NestedScrollView>
 
     <!-- Bottom navigation (v1.8.0, LittleTube brand): a FLOATING dark
          navy bar (#0a1628), lifted with elevation, always visible at
