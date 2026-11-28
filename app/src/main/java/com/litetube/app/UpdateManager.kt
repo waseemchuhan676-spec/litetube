@@ -70,7 +70,7 @@ sealed interface UpdateState {
  */
 class UpdateManager(
     context: Context,
-    private val updateJsonUrl: String = "https://my-app.vercel.app/update.json",
+    private val updateJsonUrl: String = "https://littletube.vercel.app/update.json",
     private val autoDownload: Boolean = true,
     /** When true (default), automatic downloads only start on unmetered
      *  networks (Wi-Fi). Manual downloadUpdate() calls always bypass this,
