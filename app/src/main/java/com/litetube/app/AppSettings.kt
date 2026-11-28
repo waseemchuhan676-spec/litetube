@@ -72,9 +72,33 @@ class AppSettings(context: Context) {
             DownloadQuality.P720.name -> DownloadQuality.P720
             DownloadQuality.P480.name -> DownloadQuality.P480
             DownloadQuality.P360.name -> DownloadQuality.P360
+            DownloadQuality.P144.name -> DownloadQuality.P144
             else -> DownloadQuality.BEST
         }
         set(value) = prefs.edit().putString(KEY_DEFAULT_QUALITY, value.name).apply()
+
+    /** Last quality the user actually picked in a download sheet
+     *  (v1.13.0, §7 — format memory, SnapTube-style one-tap repeat):
+     *  the sheet pre-checks this row on the next download, falling
+     *  back to [defaultQuality] when nothing was ever picked. Only the
+     *  CHECK follows the last pick — the Settings default itself is
+     *  never rewritten. AUDIO is never recorded (mirror of the
+     *  defaultQuality rule: audio is a per-download choice, not a
+     *  video default). Null when nothing was ever picked. */
+    var lastUsedQuality: DownloadQuality?
+        get() = when (prefs.getString(KEY_LAST_USED_QUALITY, null)) {
+            DownloadQuality.P1080.name -> DownloadQuality.P1080
+            DownloadQuality.P720.name -> DownloadQuality.P720
+            DownloadQuality.P480.name -> DownloadQuality.P480
+            DownloadQuality.P360.name -> DownloadQuality.P360
+            DownloadQuality.P144.name -> DownloadQuality.P144
+            DownloadQuality.BEST.name -> DownloadQuality.BEST
+            else -> null
+        }
+        set(value) {
+            if (value == null || value == DownloadQuality.AUDIO) return
+            prefs.edit().putString(KEY_LAST_USED_QUALITY, value.name).apply()
+        }
 
     /** Subfolder inside Movies / Music. Allowed values only — anything
      *  else stored (e.g. from an older build) falls back to the default,
@@ -172,6 +196,7 @@ class AppSettings(context: Context) {
         private const val PREFS_NAME = "litetube_settings"
         const val KEY_AUTO_UPDATE = "auto_update"
         const val KEY_DEFAULT_QUALITY = "default_quality"
+        const val KEY_LAST_USED_QUALITY = "last_used_quality"
         const val KEY_SUBFOLDER = "download_subfolder"
         const val KEY_WIFI_ONLY = "wifi_only_downloads"
         const val KEY_MOBILE_LIMIT_MB = "mobile_data_limit_mb"

@@ -1,0 +1,532 @@
+package com.litetube.app
+
+import android.app.AlertDialog
+import android.app.DownloadManager
+import android.content.ActivityNotFoundException
+import android.content.ContentUris
+import android.content.ContentValues
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.provider.MediaStore
+import android.view.LayoutInflater
+import android.view.View
+import android.view.ViewGroup
+import android.widget.Button
+import android.widget.EditText
+import android.widget.ImageButton
+import android.widget.LinearLayout
+import android.widget.PopupMenu
+import android.widget.ScrollView
+import android.widget.TextView
+import android.widget.Toast
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
+import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.RecyclerView
+import java.text.DateFormat
+import java.util.Date
+
+/**
+ * My Files (v1.13.0, §2, CORE): the app's own Downloads / Videos /
+ * Music, listed from MediaStore — no more blind intent to the system
+ * Downloads UI, which does not exist on some TV boxes.
+ *
+ * Tabs: Downloads (every LiteTube file, newest first), Videos
+ * (Movies/LiteTube), Music (Music/LiteTube). Per-file ⋮ menu: Play,
+ * Play as Music, Rename, Delete, Share.
+ *
+ * Only the app's own library is listed (RELATIVE_PATH under
+ * Movies/LiteTube or Music/LiteTube on API 29+; DATA path match on
+ * API 21–28). Subtitle .vtt files are excluded — they are not
+ * playable. Deleting also drops the file from the local download
+ * index (§2/§5) so a deleted file never shows as downloaded again.
+ *
+ * NOT built here (audit follow-ups, pending a user decision):
+ * "convert to music" and the private / locked folder.
+ */
+class FilesActivity : AppCompatActivity() {
+
+    data class LocalFile(
+        val uri: Uri,
+        val displayName: String,
+        val mimeType: String,
+        val sizeBytes: Long,
+        val dateAddedSeconds: Long,
+        val isAudio: Boolean
+    )
+
+    private enum class Tab { DOWNLOADS, VIDEOS, MUSIC }
+
+    private var currentTab = Tab.DOWNLOADS
+    private val files = mutableListOf<LocalFile>()
+    private lateinit var adapter: FilesAdapter
+    private lateinit var emptyText: TextView
+    private lateinit var tabDownloads: Button
+    private lateinit var tabVideos: Button
+    private lateinit var tabMusic: Button
+    /** Queue dialog (§5): refreshed every 2 s while open, so the
+     *  % and status lines track the drain worker. */
+    private var queueDialog: AlertDialog? = null
+    private var queueContainer: LinearLayout? = null
+    private val queueRefreshHandler = Handler(Looper.getMainLooper())
+    private val queueRefreshRunnable = object : Runnable {
+        override fun run() {
+            if (queueDialog?.isShowing == true) {
+                refreshQueueList()
+                queueRefreshHandler.postDelayed(this, 2000)
+            }
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContentView(R.layout.activity_files)
+
+        tabDownloads = findViewById(R.id.filesTabDownloads)
+        tabVideos = findViewById(R.id.filesTabVideos)
+        tabMusic = findViewById(R.id.filesTabMusic)
+        tabDownloads.setOnClickListener { selectTab(Tab.DOWNLOADS) }
+        tabVideos.setOnClickListener { selectTab(Tab.VIDEOS) }
+        tabMusic.setOnClickListener { selectTab(Tab.MUSIC) }
+
+        emptyText = findViewById(R.id.filesEmptyText)
+        val list = findViewById<RecyclerView>(R.id.filesList)
+        list.layoutManager = LinearLayoutManager(this)
+        adapter = FilesAdapter(
+            files,
+            onPlay = { playFile(it) },
+            onMenu = { file, anchor -> showFileMenu(file, anchor) }
+        )
+        list.adapter = adapter
+
+        // Fallback: the system Downloads UI, for files outside the
+        // app's own library (same intent MainActivity used before).
+        findViewById<ImageButton>(R.id.filesOverflowButton).setOnClickListener {
+            openSystemDownloads()
+        }
+
+        // Download queue (§5): per-item status + Pause/Resume/Remove.
+        findViewById<Button>(R.id.filesQueueButton).setOnClickListener {
+            showQueueDialog()
+        }
+
+        selectTab(Tab.DOWNLOADS)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // A file deleted / renamed elsewhere (or a download finished
+        // while this screen was open) shows up on return.
+        loadFiles()
+    }
+
+    private fun selectTab(tab: Tab) {
+        currentTab = tab
+        updateTabButtons()
+        loadFiles()
+    }
+
+    private fun updateTabButtons() {
+        val selectedBg = ContextCompat.getColor(this, R.color.lt_red)
+        val selectedText = ContextCompat.getColor(this, R.color.lt_surface)
+        val idleBg = ContextCompat.getColor(this, R.color.lt_pill_grey)
+        val idleText = ContextCompat.getColor(this, R.color.lt_text_primary)
+        val tabs = listOf(
+            tabDownloads to Tab.DOWNLOADS,
+            tabVideos to Tab.VIDEOS,
+            tabMusic to Tab.MUSIC
+        )
+        for ((button, tab) in tabs) {
+            val selected = tab == currentTab
+            button.setBackgroundColor(if (selected) selectedBg else idleBg)
+            button.setTextColor(if (selected) selectedText else idleText)
+        }
+    }
+
+    private fun loadFiles() {
+        files.clear()
+        files.addAll(queryLiteTubeFiles(currentTab))
+        adapter.notifyDataSetChanged()
+        emptyText.visibility = if (files.isEmpty()) View.VISIBLE else View.GONE
+    }
+
+    /** MediaStore query for the current tab (see the class doc). */
+    private fun queryLiteTubeFiles(tab: Tab): List<LocalFile> {
+        val result = mutableListOf<LocalFile>()
+        val collection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL)
+        } else {
+            MediaStore.Files.getContentUri("external")
+        }
+        val projection = arrayOf(
+            MediaStore.Files.FileColumns._ID,
+            MediaStore.Files.FileColumns.DISPLAY_NAME,
+            MediaStore.Files.FileColumns.MIME_TYPE,
+            MediaStore.Files.FileColumns.SIZE,
+            MediaStore.Files.FileColumns.DATE_ADDED,
+            MediaStore.Files.FileColumns.MEDIA_TYPE
+        )
+        val videoType = MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO
+        val audioType = MediaStore.Files.FileColumns.MEDIA_TYPE_AUDIO
+        val selection: String
+        val args: Array<String>
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            // RELATIVE_PATH exists from API 29. The trailing % also
+            // covers the per-quality subfolders (Movies/LiteTube/720p).
+            when (tab) {
+                Tab.DOWNLOADS -> {
+                    selection = "(relative_path LIKE ? OR relative_path LIKE ?) " +
+                        "AND media_type IN (?, ?)"
+                    args = arrayOf(
+                        "Movies/LiteTube%", "Music/LiteTube%",
+                        videoType.toString(), audioType.toString()
+                    )
+                }
+                Tab.VIDEOS -> {
+                    selection = "relative_path LIKE ? AND media_type = ?"
+                    args = arrayOf("Movies/LiteTube%", videoType.toString())
+                }
+                Tab.MUSIC -> {
+                    selection = "relative_path LIKE ? AND media_type = ?"
+                    args = arrayOf("Music/LiteTube%", audioType.toString())
+                }
+            }
+        } else {
+            // API 21–28: no RELATIVE_PATH; match the file path.
+            when (tab) {
+                Tab.DOWNLOADS -> {
+                    selection = "(data LIKE ? OR data LIKE ?) AND media_type IN (?, ?)"
+                    args = arrayOf(
+                        "%/Movies/LiteTube/%", "%/Music/LiteTube/%",
+                        videoType.toString(), audioType.toString()
+                    )
+                }
+                Tab.VIDEOS -> {
+                    selection = "data LIKE ? AND media_type = ?"
+                    args = arrayOf("%/Movies/LiteTube/%", videoType.toString())
+                }
+                Tab.MUSIC -> {
+                    selection = "data LIKE ? AND media_type = ?"
+                    args = arrayOf("%/Music/LiteTube/%", audioType.toString())
+                }
+            }
+        }
+        val cursor = contentResolver.query(
+            collection,
+            projection,
+            selection,
+            args,
+            "${MediaStore.Files.FileColumns.DATE_ADDED} DESC"
+        ) ?: return result
+        cursor.use {
+            val idIndex = it.getColumnIndexOrThrow(MediaStore.Files.FileColumns._ID)
+            val nameIndex = it.getColumnIndexOrThrow(MediaStore.Files.FileColumns.DISPLAY_NAME)
+            val mimeIndex = it.getColumnIndexOrThrow(MediaStore.Files.FileColumns.MIME_TYPE)
+            val sizeIndex = it.getColumnIndexOrThrow(MediaStore.Files.FileColumns.SIZE)
+            val dateIndex = it.getColumnIndexOrThrow(MediaStore.Files.FileColumns.DATE_ADDED)
+            val typeIndex = it.getColumnIndexOrThrow(MediaStore.Files.FileColumns.MEDIA_TYPE)
+            while (it.moveToNext()) {
+                val id = it.getLong(idIndex)
+                val mediaType = it.getInt(typeIndex)
+                result.add(
+                    LocalFile(
+                        uri = ContentUris.withAppendedId(collection, id),
+                        displayName = it.getString(nameIndex) ?: "",
+                        mimeType = it.getString(mimeIndex) ?: "",
+                        sizeBytes = it.getLong(sizeIndex),
+                        dateAddedSeconds = it.getLong(dateIndex),
+                        isAudio = mediaType == audioType
+                    )
+                )
+            }
+        }
+        return result
+    }
+
+    /** Tap a file: video plays in MainActivity, audio goes straight
+     *  to the background service (§1). */
+    private fun playFile(file: LocalFile) {
+        if (file.isAudio) {
+            playFileAsMusic(file)
+            return
+        }
+        val intent = Intent(this, MainActivity::class.java).apply {
+            putExtra(MainActivity.EXTRA_LOCAL_URI, file.uri.toString())
+            putExtra(MainActivity.EXTRA_LOCAL_TITLE, file.displayName)
+            addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        }
+        startActivity(intent)
+        finish()
+    }
+
+    /** A video file's audio, played in the background (§1): the
+     *  service's audio-only track selection strips the video track. */
+    private fun playFileAsMusic(file: LocalFile) {
+        val intent = Intent(this, PlaybackService::class.java).apply {
+            putExtra(PlaybackService.EXTRA_AUDIO_URL, file.uri.toString())
+            putExtra(PlaybackService.EXTRA_TITLE, file.displayName)
+            putExtra(PlaybackService.EXTRA_PAGE_URL, file.uri.toString())
+        }
+        ContextCompat.startForegroundService(this, intent)
+        Toast.makeText(this, R.string.background_audio_playing, Toast.LENGTH_SHORT).show()
+    }
+
+    private fun showFileMenu(file: LocalFile, anchor: View) {
+        val popup = PopupMenu(this, anchor)
+        popup.menu.add(0, MENU_PLAY_ID, 0, getString(R.string.files_play))
+        popup.menu.add(0, MENU_PLAY_AS_MUSIC_ID, 1, getString(R.string.play_as_music))
+        popup.menu.add(0, MENU_RENAME_ID, 2, getString(R.string.files_rename))
+        popup.menu.add(0, MENU_DELETE_ID, 3, getString(R.string.files_delete))
+        popup.menu.add(0, MENU_SHARE_ID, 4, getString(R.string.files_share))
+        popup.setOnMenuItemClickListener { menuItem ->
+            when (menuItem.itemId) {
+                MENU_PLAY_ID -> {
+                    playFile(file)
+                    true
+                }
+                MENU_PLAY_AS_MUSIC_ID -> {
+                    playFileAsMusic(file)
+                    true
+                }
+                MENU_RENAME_ID -> {
+                    renameFile(file)
+                    true
+                }
+                MENU_DELETE_ID -> {
+                    deleteFile(file)
+                    true
+                }
+                MENU_SHARE_ID -> {
+                    shareFile(file)
+                    true
+                }
+                else -> false
+            }
+        }
+        popup.show()
+    }
+
+    private fun renameFile(file: LocalFile) {
+        val dot = file.displayName.lastIndexOf('.')
+        val base = if (dot > 0) file.displayName.substring(0, dot) else file.displayName
+        val ext = if (dot > 0) file.displayName.substring(dot) else ""
+        val input = EditText(this).apply {
+            setText(base)
+            setSelection(base.length)
+        }
+        val container = android.widget.FrameLayout(this).apply {
+            setPadding(48, 16, 48, 0)
+            addView(input)
+        }
+        AlertDialog.Builder(this)
+            .setTitle(R.string.files_rename_title)
+            .setView(container)
+            .setPositiveButton(R.string.files_rename) { _, _ ->
+                val newBase = input.text.toString().trim()
+                if (newBase.isEmpty() || newBase == base) return@setPositiveButton
+                val values = ContentValues().apply {
+                    put(MediaStore.MediaColumns.DISPLAY_NAME, newBase + ext)
+                }
+                val updated = contentResolver.update(file.uri, values, null, null)
+                if (updated > 0) {
+                    Toast.makeText(this, R.string.files_renamed, Toast.LENGTH_SHORT).show()
+                    loadFiles()
+                }
+            }
+            .setNegativeButton(R.string.files_cancel, null)
+            .show()
+    }
+
+    private fun deleteFile(file: LocalFile) {
+        AlertDialog.Builder(this)
+            .setTitle(R.string.files_delete_title)
+            .setMessage(file.displayName)
+            .setPositiveButton(R.string.files_delete_confirm) { _, _ ->
+                val deleted = contentResolver.delete(file.uri, null, null)
+                if (deleted > 0) {
+                    // Our own files: ContentResolver.delete needs no
+                    // user consent on any API. Also drop the download
+                    // index entry so it never shows as downloaded.
+                    DownloadIndex(this).removeByFileName(file.displayName)
+                    Toast.makeText(this, R.string.files_deleted, Toast.LENGTH_SHORT).show()
+                    loadFiles()
+                }
+            }
+            .setNegativeButton(R.string.files_cancel, null)
+            .show()
+    }
+
+    private fun shareFile(file: LocalFile) {
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = file.mimeType.ifBlank { "*/*" }
+            putExtra(Intent.EXTRA_STREAM, file.uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        startActivity(Intent.createChooser(intent, getString(R.string.files_share)))
+    }
+
+    /** Fallback (the old My Files behaviour): the system Downloads UI. */
+    private fun openSystemDownloads() {
+        try {
+            startActivity(Intent(DownloadManager.ACTION_VIEW_DOWNLOADS))
+        } catch (e: ActivityNotFoundException) {
+            Toast.makeText(this, R.string.status_no_file_manager, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    // ---- Download queue dialog (§5) ----
+
+    private fun showQueueDialog() {
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(48, 16, 48, 16)
+        }
+        queueContainer = container
+        val scroll = ScrollView(this).apply { addView(container) }
+        queueDialog = AlertDialog.Builder(this)
+            .setTitle(R.string.files_queue)
+            .setView(scroll)
+            .setNeutralButton(R.string.queue_clear_finished) { _, _ ->
+                DownloadQueue(this).clearFinished()
+                refreshQueueList()
+            }
+            .setNegativeButton(R.string.files_cancel, null)
+            .setOnDismissListener {
+                queueRefreshHandler.removeCallbacks(queueRefreshRunnable)
+                queueDialog = null
+                queueContainer = null
+            }
+            .show()
+        refreshQueueList()
+        queueRefreshHandler.postDelayed(queueRefreshRunnable, 2000)
+    }
+
+    private fun refreshQueueList() {
+        val container = queueContainer ?: return
+        container.removeAllViews()
+        val queue = DownloadQueue(this)
+        val items = queue.load()
+        if (items.isEmpty()) {
+            container.addView(TextView(this).apply {
+                text = getString(R.string.queue_empty)
+                setPadding(0, 16, 0, 16)
+            })
+            return
+        }
+        val inflater = LayoutInflater.from(this)
+        for (item in items) {
+            val row = inflater.inflate(R.layout.item_queue, container, false)
+            val titleView = row.findViewById<TextView>(R.id.queueTitle)
+            val statusView = row.findViewById<TextView>(R.id.queueStatus)
+            val actionButton = row.findViewById<Button>(R.id.queueActionButton)
+            val removeButton = row.findViewById<Button>(R.id.queueRemoveButton)
+            titleView.text = item.title
+            statusView.text = queueStatusText(item)
+            when (item.status) {
+                QueueStatus.QUEUED, QueueStatus.DOWNLOADING -> {
+                    actionButton.text = getString(R.string.queue_pause)
+                    actionButton.setOnClickListener {
+                        // The drain worker sees PAUSED at the next
+                        // buffer and aborts, keeping the .part file.
+                        queue.update(item.id) { it.copy(status = QueueStatus.PAUSED) }
+                        refreshQueueList()
+                    }
+                }
+                QueueStatus.PAUSED, QueueStatus.FAILED -> {
+                    actionButton.text = getString(R.string.queue_resume)
+                    actionButton.setOnClickListener {
+                        queue.update(item.id) {
+                            it.copy(status = QueueStatus.QUEUED, error = null)
+                        }
+                        DownloadWorker.enqueueDrainWork(
+                            this, AppSettings(this).wifiOnlyDownloads
+                        )
+                        refreshQueueList()
+                    }
+                }
+                QueueStatus.DONE -> {
+                    actionButton.visibility = View.GONE
+                }
+            }
+            removeButton.setOnClickListener {
+                // Removing the downloading item also cancels its
+                // engine run (the row disappears under it).
+                queue.remove(item.id)
+                refreshQueueList()
+            }
+            container.addView(row)
+        }
+    }
+
+    private fun queueStatusText(item: QueueItem): String {
+        return when (item.status) {
+            QueueStatus.QUEUED -> getString(R.string.queue_queued)
+            QueueStatus.DOWNLOADING -> {
+                val percent = if (item.totalBytes > 0) {
+                    (item.bytesDownloaded * 100 / item.totalBytes).toInt()
+                } else {
+                    0
+                }
+                getString(R.string.queue_downloading, percent)
+            }
+            QueueStatus.PAUSED -> getString(R.string.queue_paused)
+            QueueStatus.DONE -> getString(R.string.queue_done)
+            QueueStatus.FAILED -> getString(
+                R.string.queue_failed, item.error ?: "?"
+            )
+        }
+    }
+
+    private class FilesAdapter(
+        private val files: List<LocalFile>,
+        private val onPlay: (LocalFile) -> Unit,
+        private val onMenu: (LocalFile, View) -> Unit
+    ) : RecyclerView.Adapter<FilesAdapter.FileViewHolder>() {
+
+        class FileViewHolder(view: View) : RecyclerView.ViewHolder(view) {
+            val title: TextView = view.findViewById(R.id.fileTitle)
+            val meta: TextView = view.findViewById(R.id.fileMeta)
+            val menuButton: ImageButton = view.findViewById(R.id.fileMenuButton)
+        }
+
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): FileViewHolder {
+            val view = LayoutInflater.from(parent.context)
+                .inflate(R.layout.item_file, parent, false)
+            return FileViewHolder(view)
+        }
+
+        override fun onBindViewHolder(holder: FileViewHolder, position: Int) {
+            val file = files[position]
+            holder.title.text = file.displayName
+            val size = formatFileSize(file.sizeBytes)
+            val date = DateFormat.getDateInstance(DateFormat.MEDIUM)
+                .format(Date(file.dateAddedSeconds * 1000))
+            holder.meta.text = "$size • $date"
+            holder.itemView.setOnClickListener { onPlay(file) }
+            holder.menuButton.setOnClickListener { onMenu(file, it) }
+        }
+
+        override fun getItemCount(): Int = files.size
+
+        private fun formatFileSize(bytes: Long): String {
+            if (bytes < 1024) return "$bytes B"
+            val kb = bytes / 1024.0
+            if (kb < 1024) return "%.1f KB".format(kb)
+            val mb = kb / 1024.0
+            if (mb < 1024) return "%.1f MB".format(mb)
+            return "%.2f GB".format(mb / 1024.0)
+        }
+    }
+
+    companion object {
+        private const val MENU_PLAY_ID = 1
+        private const val MENU_PLAY_AS_MUSIC_ID = 2
+        private const val MENU_RENAME_ID = 3
+        private const val MENU_DELETE_ID = 4
+        private const val MENU_SHARE_ID = 5
+    }
+}

@@ -7,9 +7,11 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import org.schabi.newpipe.extractor.NewPipe
 import org.schabi.newpipe.extractor.ServiceList
+import org.schabi.newpipe.extractor.playlist.PlaylistInfo
 import org.schabi.newpipe.extractor.stream.AudioStream
 import org.schabi.newpipe.extractor.stream.StreamInfo
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
+import org.schabi.newpipe.extractor.stream.SubtitlesStream
 import org.schabi.newpipe.extractor.stream.VideoStream
 
 /** One row in the search results list. [thumbnailUrl] is a 16:9
@@ -34,6 +36,9 @@ data class StreamSet(
     val dashMpdUrl: String?,
     val videoStreams: List<VideoStream>,
     val audioStreams: List<AudioStream>,
+    /** Subtitle tracks the extractor found (v1.13.0, §6b): language,
+     *  format and URL per track; empty when the video has no captions. */
+    val subtitles: List<SubtitlesStream> = emptyList(),
     /** Videos YouTube lists as related to this one (empty when none). */
     val relatedItems: List<VideoItem> = emptyList()
 )
@@ -223,8 +228,37 @@ class YoutubeRepository {
                 pageUrl = pageUrl,
                 dashMpdUrl = info.dashMpdUrl,
                 videoStreams = info.videoStreams,
-                audioStreams = info.audioStreams
+                audioStreams = info.audioStreams,
+                subtitles = info.subtitles.orEmpty()
             )
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    /**
+     * Playlist videos (v1.13.0, §5): the first page of a YouTube
+     * playlist as VideoItems. Returns null when the URL is not a
+     * playlist or the fetch fails. Only the initial page is read —
+     * the queue caps at 20, and a playlist's first page already holds
+     * up to 100 videos.
+     */
+    suspend fun getPlaylistItems(playlistUrl: String): List<VideoItem>? {
+        return try {
+            withContext(Dispatchers.IO) {
+                val info = PlaylistInfo.getInfo(ServiceList.YouTube, playlistUrl)
+                info.relatedItems
+                    .filterIsInstance<StreamInfoItem>()
+                    .map { item ->
+                        VideoItem(
+                            title = item.name,
+                            uploader = item.uploaderName,
+                            durationSeconds = item.duration,
+                            url = item.url,
+                            thumbnailUrl = cardThumbnail(item)
+                        )
+                    }
+            }
         } catch (e: Exception) {
             null
         }
@@ -269,6 +303,7 @@ class YoutubeRepository {
                     dashMpdUrl = info.dashMpdUrl,
                     videoStreams = info.videoStreams,
                     audioStreams = info.audioStreams,
+                    subtitles = info.subtitles.orEmpty(),
                     relatedItems = info.relatedItems.orEmpty()
                         .filterIsInstance<StreamInfoItem>()
                         .take(MAX_RELATED_ITEMS)

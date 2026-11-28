@@ -68,31 +68,200 @@ class GalleryDownloader(
         title: String,
         streamUrl: String,
         actualLabel: String,
-        extension: String
+        extension: String,
+        fileNameOverride: String? = null,
+        subfolderOverride: String? = null
     ) {
-        val base = QualitySelector.safeFileName(title)
-        val fileName = "$base.$extension"
+        val fileName = QualitySelector.fileNameFor(title, fileNameOverride, extension)
         val mime = QualitySelector.videoMimeType(extension)
         download(
             streamUrl = streamUrl,
             fileName = fileName,
             mimeType = mime,
             isAudio = false,
-            actualQuality = actualLabel
+            actualQuality = actualLabel,
+            subfolderOverride = subfolderOverride
         )
     }
 
-    suspend fun downloadAudio(title: String, streamUrl: String, extension: String) {
-        val base = QualitySelector.safeFileName(title)
-        val fileName = "$base.$extension"
+    suspend fun downloadAudio(
+        title: String,
+        streamUrl: String,
+        extension: String,
+        fileNameOverride: String? = null,
+        subfolderOverride: String? = null
+    ) {
+        val fileName = QualitySelector.fileNameFor(title, fileNameOverride, extension)
         val mime = QualitySelector.audioMimeType(extension)
         download(
             streamUrl = streamUrl,
             fileName = fileName,
             mimeType = mime,
             isAudio = true,
-            actualQuality = "Audio"
+            actualQuality = "Audio",
+            subfolderOverride = subfolderOverride
         )
+    }
+
+    /** Publishes an already-downloaded temp file into the public
+     *  library (v1.13.0, §5): the queue engine downloads to cache
+     *  with Range resume, then hands the finished file here — the same
+     *  MediaStore / public-dir paths a single download uses, so queued
+     *  files land in exactly the same folders. Returns true on success.
+     *  Does NOT touch the download state flow. */
+    fun publishTempFile(
+        tempFile: File,
+        fileName: String,
+        mimeType: String,
+        isAudio: Boolean,
+        subfolder: String
+    ): Boolean {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val resolver = context.contentResolver
+                val collection = if (isAudio) {
+                    MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+                } else {
+                    MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+                }
+                val baseDir = if (isAudio) {
+                    Environment.DIRECTORY_MUSIC
+                } else {
+                    Environment.DIRECTORY_MOVIES
+                }
+                val relativePath = if (subfolder.isEmpty()) {
+                    baseDir
+                } else {
+                    "$baseDir/$subfolder"
+                }
+                val values = ContentValues().apply {
+                    put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
+                    put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
+                    put(MediaStore.MediaColumns.RELATIVE_PATH, relativePath)
+                    put(MediaStore.MediaColumns.IS_PENDING, 1)
+                }
+                val uri = resolver.insert(collection, values) ?: return false
+                try {
+                    resolver.openOutputStream(uri)?.use { out ->
+                        tempFile.inputStream().use { input -> input.copyTo(out) }
+                    } ?: run {
+                        resolver.delete(uri, null, null)
+                        return false
+                    }
+                    ContentValues().apply {
+                        put(MediaStore.MediaColumns.IS_PENDING, 0)
+                    }.let { doneValues ->
+                        resolver.update(uri, doneValues, null, null)
+                    }
+                    true
+                } catch (e: Exception) {
+                    resolver.delete(uri, null, null)
+                    false
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                val dir = File(
+                    Environment.getExternalStoragePublicDirectory(
+                        if (isAudio) {
+                            Environment.DIRECTORY_MUSIC
+                        } else {
+                            Environment.DIRECTORY_MOVIES
+                        }
+                    ),
+                    subfolder
+                )
+                if (!dir.exists()) dir.mkdirs()
+                val dest = File(dir, fileName)
+                tempFile.copyTo(dest, overwrite = true)
+                MediaScannerConnection.scanFile(
+                    context, arrayOf(dest.absolutePath), arrayOf(mimeType), null
+                )
+                true
+            }
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    /** Downloads a subtitle track next to the video (v1.13.0, §6b).
+     *  Returns true only when the server returned real caption text:
+     *  an empty or header-only file is a failure, never a "saved"
+     *  subtitle (VidMate's own test saved an empty caption file —
+     *  this must not). The file is "$title.$language.vtt" in the same
+     *  folder as the video. Does NOT touch the shared download state
+     *  flow — the caller reports the result with its own toast. */
+    suspend fun downloadSubtitle(
+        title: String,
+        subtitleUrl: String,
+        languageCode: String
+    ): Boolean {
+        return try {
+            withContext(Dispatchers.IO) {
+                val request = Request.Builder()
+                    .url(subtitleUrl)
+                    .header("User-Agent", "Mozilla/5.0 (Linux; Android 10) LittleTube/1.0")
+                    .header("Referer", "https://www.youtube.com/")
+                    .build()
+                val text = okHttpClient.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) return@withContext false
+                    response.body?.string().orEmpty()
+                }
+                // Real captions carry timed cues ("-->"); an empty or
+                // header-only file is not a subtitle.
+                if (text.trim().length < 100 || !text.contains("-->")) return@withContext false
+                val fileName =
+                    "${QualitySelector.safeFileName(title)}.$languageCode.vtt"
+                val sub = settings.downloadSubfolder
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val relativePath = if (sub.isEmpty()) {
+                        Environment.DIRECTORY_MOVIES
+                    } else {
+                        "${Environment.DIRECTORY_MOVIES}/$sub"
+                    }
+                    val values = ContentValues().apply {
+                        put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
+                        put(MediaStore.MediaColumns.MIME_TYPE, "text/vtt")
+                        put(MediaStore.MediaColumns.RELATIVE_PATH, relativePath)
+                        put(MediaStore.MediaColumns.IS_PENDING, 1)
+                    }
+                    val uri = context.contentResolver.insert(
+                        MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values
+                    ) ?: return@withContext false
+                    try {
+                        context.contentResolver.openOutputStream(uri)?.use { out ->
+                            out.write(text.toByteArray(Charsets.UTF_8))
+                        } ?: run {
+                            context.contentResolver.delete(uri, null, null)
+                            return@withContext false
+                        }
+                        ContentValues().apply {
+                            put(MediaStore.MediaColumns.IS_PENDING, 0)
+                        }.let { done ->
+                            context.contentResolver.update(uri, done, null, null)
+                        }
+                        true
+                    } catch (e: Exception) {
+                        context.contentResolver.delete(uri, null, null)
+                        false
+                    }
+                } else {
+                    @Suppress("DEPRECATION")
+                    val dir = File(
+                        Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES),
+                        sub
+                    )
+                    if (!dir.exists()) dir.mkdirs()
+                    val file = File(dir, fileName)
+                    file.writeText(text, Charsets.UTF_8)
+                    MediaScannerConnection.scanFile(
+                        context, arrayOf(file.absolutePath), arrayOf("text/vtt"), null
+                    )
+                    true
+                }
+            }
+        } catch (e: Exception) {
+            false
+        }
     }
 
     private suspend fun download(
@@ -100,7 +269,8 @@ class GalleryDownloader(
         fileName: String,
         mimeType: String,
         isAudio: Boolean,
-        actualQuality: String
+        actualQuality: String,
+        subfolderOverride: String? = null
     ) {
         _state.value = DownloadState.Running(0)
         // One automatic retry (v1.7.0): on a slow or flaky network the
@@ -109,12 +279,15 @@ class GalleryDownloader(
         // by the path below, so the retry starts clean. Two attempts
         // max — never an endless loop. Only the last error is reported.
         var lastError: Exception? = null
+        // Per-download folder override (v1.13.0, §3): the sheet's choice
+        // for this download only; null means the Settings value.
+        val sub = subfolderOverride ?: settings.downloadSubfolder
         repeat(2) { attempt ->
             try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    downloadViaMediaStore(streamUrl, fileName, mimeType, isAudio)
+                    downloadViaMediaStore(streamUrl, fileName, mimeType, isAudio, sub)
                 } else {
-                    downloadViaDownloadManager(streamUrl, fileName, mimeType, isAudio)
+                    downloadViaDownloadManager(streamUrl, fileName, mimeType, isAudio, sub)
                 }
                 _state.value = DownloadState.Done(fileName, actualQuality)
                 return
@@ -132,7 +305,8 @@ class GalleryDownloader(
         streamUrl: String,
         fileName: String,
         mimeType: String,
-        isAudio: Boolean
+        isAudio: Boolean,
+        subfolder: String
     ) {
         withContext(Dispatchers.IO) {
             val resolver = context.contentResolver
@@ -141,7 +315,7 @@ class GalleryDownloader(
             } else {
                 MediaStore.Video.Media.EXTERNAL_CONTENT_URI
             }
-            val sub = settings.downloadSubfolder
+            val sub = subfolder
             val relativePath = if (isAudio) {
                 if (sub.isEmpty()) {
                     Environment.DIRECTORY_MUSIC
@@ -213,11 +387,12 @@ class GalleryDownloader(
         streamUrl: String,
         fileName: String,
         mimeType: String,
-        isAudio: Boolean
+        isAudio: Boolean,
+        subfolder: String
     ) {
         val manager = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
         val publicDir = if (isAudio) Environment.DIRECTORY_MUSIC else Environment.DIRECTORY_MOVIES
-        val sub = settings.downloadSubfolder
+        val sub = subfolder
         val request = DownloadManager.Request(Uri.parse(streamUrl)).apply {
             setTitle(fileName)
             setDescription("LittleTube download")
@@ -240,7 +415,7 @@ class GalleryDownloader(
                     intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1L)
                 if (completedId != downloadId) return
                 context.unregisterReceiver(this)
-                val path = queryLocalPath(manager, downloadId, isAudio)
+                val path = queryLocalPath(manager, downloadId, isAudio, sub)
                 if (path != null) {
                     MediaScannerConnection.scanFile(context, arrayOf(path), arrayOf(mimeType), null)
                 } else {
@@ -254,7 +429,8 @@ class GalleryDownloader(
     private fun queryLocalPath(
         manager: DownloadManager,
         downloadId: Long,
-        isAudio: Boolean
+        isAudio: Boolean,
+        subfolder: String
     ): String? {
         manager.query(DownloadManager.Query().setFilterById(downloadId))?.use { cursor ->
             if (cursor.moveToFirst()) {
@@ -266,12 +442,12 @@ class GalleryDownloader(
                 if (uri.scheme == "content") {
                     // On some firmwares DownloadManager returns a content Uri;
                     // fall back to the well-known public path (with the
-                    // user's subfolder from Settings, v1.5.0).
+                    // per-download subfolder, v1.13.0 §3, else Settings).
                     val publicDir =
                         if (isAudio) Environment.DIRECTORY_MUSIC else Environment.DIRECTORY_MOVIES
                     return File(
                         Environment.getExternalStoragePublicDirectory(publicDir),
-                        settings.downloadSubfolder
+                        subfolder
                     ).absolutePath
                 }
             }

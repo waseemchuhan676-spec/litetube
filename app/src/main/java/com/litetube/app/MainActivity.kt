@@ -1,15 +1,21 @@
 package com.litetube.app
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.app.DownloadManager
+import android.app.UiModeManager
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
+import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
+import android.os.StatFs
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -24,6 +30,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
+import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.EditText
 import android.widget.ImageButton
@@ -31,6 +38,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.PopupMenu
 import android.widget.ProgressBar
+import android.widget.SeekBar
 import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
@@ -42,15 +50,20 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.lifecycleScope
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
 import androidx.media3.ui.PlayerView
-import androidx.recyclerview.widget.LinearLayoutManager
-import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.bottomsheet.BottomSheetDialog
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import java.util.Locale
+import java.util.concurrent.TimeUnit
+import org.schabi.newpipe.extractor.stream.AudioStream
+import org.schabi.newpipe.extractor.stream.SubtitlesStream
 
 /**
  * Orchestrates everything, in this order:
@@ -160,6 +173,19 @@ class MainActivity : AppCompatActivity() {
     /** Download quality sheet (v1.12.0): the BottomSheetDialog opened by
      *  any Download control; null while closed. */
     private var qualitySheetDialog: BottomSheetDialog? = null
+    /** Watch history (v1.13.0, §4): SharedPreferences, same pattern
+     *  as SearchHistory. */
+    private lateinit var watchHistory: WatchHistory
+    /** Thumbnail of the currently loaded video, for the history entry
+     *  (feed cards carry one; a pasted link has none). */
+    private var currentThumbnailUrl = ""
+    /** Periodic position save while a video plays (15 s, §4). */
+    private var historySaveJob: Job? = null
+    /** What the current single download is, so the Done observer can
+     *  record it in the local download index (v1.13.0, §2). */
+    private var pendingDownloadTitle = ""
+    private var pendingDownloadPageUrl = ""
+    private var pendingDownloadIsAudio = false
     /** Category chips (v1.4.0). */
     private lateinit var chipAll: TextView
     private lateinit var chipShorts: TextView
@@ -199,14 +225,25 @@ class MainActivity : AppCompatActivity() {
     private lateinit var playerSpeedButton: Button
     private lateinit var playerFullscreenButton: ImageButton
     private var isFullscreen = false
-    /** Index into PLAYBACK_SPEEDS; 2 = 1.0x. */
-    private var currentSpeedIndex = 2
+    /** Index into PLAYBACK_SPEEDS; 3 = 1.0x. */
+    private var currentSpeedIndex = 3
+    /** Custom speed from the long-press dialog (v1.13.0, §6a); null
+     *  means "use PLAYBACK_SPEEDS[currentSpeedIndex]". */
+    private var customSpeed: Float? = null
+    /** Screen/controller lock (v1.13.0, §6a). */
+    private lateinit var playerLockButton: ImageButton
+    private var isControllerLocked = false
+    /** True on an Android TV / Fire TV box (UiModeManager): the lock
+     *  button pins the controller there instead of the orientation. */
+    private var isTelevision = false
 
     companion object {
         private const val LEGACY_STORAGE_REQUEST = 1001
         private const val VOICE_REQUEST = 1002
         /** Menu item id for the row ⋮ menu's only entry, Download. */
         private const val MENU_DOWNLOAD_ID = 1
+        /** Row ⋮ menu: "Play as Music" (v1.13.0, §1). */
+        private const val MENU_PLAY_AS_MUSIC_ID = 2
         private val VIDEO_ID_REGEX = Regex("^[A-Za-z0-9_-]{11}$")
         /** Wait after the last keystroke before asking YouTube for
          *  suggestions, so one request per pause instead of per letter. */
@@ -228,15 +265,29 @@ class MainActivity : AppCompatActivity() {
         private const val QUERY_GAMING = "gaming videos"
         /** Controller auto-hide (layout show_timeout="3000"). */
         private const val CONTROLLER_TIMEOUT_MS = 3000
+        /** "Continue watching" cards at the top of the home feed
+         *  (v1.13.0, §4); the row is omitted when history is empty. */
+        private const val MAX_CONTINUE_WATCHING = 5
+        /** Intent extras FilesActivity sends when a local file is
+         *  played (v1.13.0, §2): the content:// URI + display name. */
+        const val EXTRA_LOCAL_URI = "local_uri"
+        const val EXTRA_LOCAL_TITLE = "local_title"
         /** Player height in the player state (matches the layout). */
         private const val PLAYER_HEIGHT_DP = 220
-        /** Speeds cycled by the controller's speed button (v1.11.0). */
-        private val PLAYBACK_SPEEDS = floatArrayOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f)
+        /** Speeds cycled by the controller's speed button (v1.11.0;
+         *  extended to 0.25×–3× in v1.13.0, §6a — VidMate's range).
+         *  Long-press opens the custom-speed dialog. */
+        private val PLAYBACK_SPEEDS = floatArrayOf(0.25f, 0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f, 3f)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
+
+        // TV detection (v1.13.0, §6a): the lock button pins the
+        // controller on a TV instead of the (meaningless) orientation.
+        val uiModeManager = getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
+        isTelevision = uiModeManager?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION
 
         // BACK means "back" (v1.11.0, P0-3): fullscreen -> exit fullscreen;
         // playing video -> stop it and return to the feed; clean feed ->
@@ -258,6 +309,7 @@ class MainActivity : AppCompatActivity() {
         playerManager.bind(playerView)
         downloader = GalleryDownloader(this, okHttpClient)
         searchHistory = SearchHistory(this)
+        watchHistory = WatchHistory(this)
         settings = AppSettings(this)
         // One shared thumbnail loader (one 4 MB cache) for both lists.
         thumbnailLoader = ThumbnailLoader(okHttpClient, lifecycleScope)
@@ -277,6 +329,8 @@ class MainActivity : AppCompatActivity() {
         resultsList.layoutManager = LinearLayoutManager(this)
         resultsAdapter = SearchResultsAdapter(
             onItemClick = { item ->
+                // The card's thumbnail is what the history entry shows.
+                currentThumbnailUrl = item.thumbnailUrl
                 lifecycleScope.launch { repository.loadStream(item.url) }
             },
             onMenuClick = { item, anchor -> showRowMenu(item, anchor) },
@@ -385,11 +439,54 @@ class MainActivity : AppCompatActivity() {
 
         observeStates()
         ensureLegacyStoragePermission()
+        // A downloaded file tapped in My Files (§2) plays immediately.
+        handleLocalFileIntent(intent)
         statusText.text = getString(R.string.status_idle)
         // TV first focus: the remote starts on the search field.
         searchInput.requestFocus()
         // Home feed: suggested videos on launch, YouTube/VidMate-style.
         loadHomeFeed()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        // My Files (§2) brings the existing Activity forward with a
+        // file URI instead of starting a second one.
+        handleLocalFileIntent(intent)
+    }
+
+    /**
+     * Plays a downloaded file from FilesActivity (§2). The file is
+     * local, so there is no StreamSet to resolve: a minimal one is
+     * built so isVideoLoaded() / closePlayer() work, and the download
+     * arrow is hidden while a local file plays — it is already on the
+     * device, there is nothing to download. No-op for a normal launch.
+     */
+    private fun handleLocalFileIntent(intent: Intent) {
+        val uriString = intent.getStringExtra(EXTRA_LOCAL_URI) ?: return
+        val title = intent.getStringExtra(EXTRA_LOCAL_TITLE) ?: ""
+        // One player only (§1): stop the background service first.
+        stopService(Intent(this, PlaybackService::class.java))
+        currentStreams = StreamSet(
+            title = title,
+            uploader = "",
+            durationSeconds = 0,
+            pageUrl = uriString,
+            dashMpdUrl = null,
+            videoStreams = emptyList(),
+            audioStreams = emptyList()
+        )
+        currentThumbnailUrl = ""
+        videoTitle.text = title
+        videoMeta.text = ""
+        statusText.text = ""
+        hideSuggestions()
+        playerView.visibility = View.VISIBLE
+        feedSection.visibility = View.GONE
+        playerSection.visibility = View.VISIBLE
+        playerView.findViewById<View>(R.id.playerDownloadButton)?.visibility = View.GONE
+        playerManager.playUrl(uriString)
     }
 
     /** Remote-control the player (v1.11.0, P0-2). No video loaded: every
@@ -543,7 +640,29 @@ class MainActivity : AppCompatActivity() {
     private fun showHomeFeed(items: List<VideoItem>) {
         cachedFeedItems = items
         showingHomeFeed = true
-        resultsAdapter.submit(items)
+        // "Continue watching" (v1.13.0, §4): the newest saved positions
+        // head the feed under their own header, reusing the same cards.
+        // Tapping one loads the video and resumes it (see Ready).
+        val historyItems = watchHistory.load()
+            .take(MAX_CONTINUE_WATCHING)
+            .map { entry ->
+                VideoItem(
+                    title = entry.title,
+                    uploader = entry.uploader,
+                    durationSeconds = entry.durationSeconds,
+                    url = entry.pageUrl,
+                    thumbnailUrl = entry.thumbnailUrl
+                )
+            }
+        if (historyItems.isNotEmpty()) {
+            resultsAdapter.submitWithHeader(
+                getString(R.string.history_continue_watching),
+                historyItems,
+                items
+            )
+        } else {
+            resultsAdapter.submit(items)
+        }
         statusText.text = ""
     }
 
@@ -595,11 +714,27 @@ class MainActivity : AppCompatActivity() {
             shareCurrentVideo()
         }
 
-        // Playback speed (v1.11.0, P0-2): cycles 0.5×–2×, resets to 1× on
-        // every new video (see playBestStream).
+        // Playback speed (v1.11.0, P0-2; 0.25×–3× + custom in v1.13.0,
+        // §6a): tap cycles, long-press opens the custom-speed dialog.
+        // Resets to 1× on every new video (see playBestStream).
         playerSpeedButton = findViewById(R.id.playerSpeedButton)
         playerSpeedButton.setOnClickListener { cyclePlaybackSpeed() }
+        playerSpeedButton.setOnLongClickListener {
+            showCustomSpeedDialog()
+            true
+        }
         updateSpeedButton()
+
+        // Screen lock (v1.13.0, §6a): phone = orientation lock,
+        // TV = pin the controller visible.
+        playerLockButton = findViewById(R.id.playerLockButton)
+        playerLockButton.setOnClickListener { togglePlayerLock() }
+
+        // Play as Music (v1.13.0, §1): hands the audio to the
+        // background service; explicit opt-in only.
+        findViewById<ImageButton>(R.id.playerMusicButton).setOnClickListener {
+            playAsMusic()
+        }
 
         // Fullscreen (v1.11.0, P0-2): the button toggles; BACK exits first.
         playerFullscreenButton = findViewById(R.id.playerFullscreenButton)
@@ -684,7 +819,10 @@ class MainActivity : AppCompatActivity() {
         }
         findViewById<View>(R.id.bottomFiles).setOnClickListener {
             selectBottomTab(TAB_FILES)
-            openDownloadsFolder()
+            // My Files (v1.13.0, §2): the in-app library screen. The
+            // old system-Downloads intent survives as the fallback
+            // inside FilesActivity (and openDownloadsFolder below).
+            startActivity(Intent(this, FilesActivity::class.java))
         }
         findViewById<View>(R.id.bottomMe).setOnClickListener {
             selectBottomTab(TAB_ME)
@@ -707,7 +845,9 @@ class MainActivity : AppCompatActivity() {
             playerView.findViewById<View>(R.id.playerDownloadButton),
             playerView.findViewById<View>(R.id.playerShareButton),
             playerView.findViewById<View>(R.id.playerFullscreenButton),
-            playerView.findViewById<View>(R.id.playerSpeedButton)
+            playerView.findViewById<View>(R.id.playerSpeedButton),
+            playerView.findViewById<View>(R.id.playerLockButton),
+            playerView.findViewById<View>(R.id.playerMusicButton)
         )
         val focusListener = View.OnFocusChangeListener { _, hasFocus ->
             if (hasFocus) {
@@ -727,25 +867,149 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun cyclePlaybackSpeed() {
+        // Cycling returns to the preset ladder; a custom speed only
+        // lives until the next tap or the next video.
+        customSpeed = null
         currentSpeedIndex = (currentSpeedIndex + 1) % PLAYBACK_SPEEDS.size
         applyPlaybackSpeed()
     }
 
     private fun applyPlaybackSpeed() {
-        playerManager.setPlaybackSpeed(PLAYBACK_SPEEDS[currentSpeedIndex])
+        val speed = customSpeed ?: PLAYBACK_SPEEDS[currentSpeedIndex]
+        playerManager.setPlaybackSpeed(speed)
         updateSpeedButton()
     }
 
     private fun updateSpeedButton() {
-        val speed = PLAYBACK_SPEEDS[currentSpeedIndex]
-        val label = if (speed == speed.toInt().toFloat()) "${speed.toInt()}×" else "${speed}×"
-        playerSpeedButton.text = label
+        val speed = customSpeed ?: PLAYBACK_SPEEDS[currentSpeedIndex]
+        playerSpeedButton.text = formatSpeedLabel(speed)
+    }
+
+    /** "1×", "1.5×", "1.35×" — no trailing zeros. */
+    private fun formatSpeedLabel(speed: Float): String {
+        if (speed == speed.toInt().toFloat()) return "${speed.toInt()}×"
+        val text = "%.2f".format(speed).trimEnd('0').trimEnd('.')
+        return "${text}×"
     }
 
     private fun resetPlaybackSpeed() {
+        customSpeed = null
         currentSpeedIndex = PLAYBACK_SPEEDS.indexOfFirst { it == 1f }
         playerManager.setPlaybackSpeed(1f)
         if (::playerSpeedButton.isInitialized) updateSpeedButton()
+    }
+
+    /** Custom speed (v1.13.0, §6a): long-press the speed button for a
+     *  0.25–3.0 slider (0.05 steps). ExoPlayer accepts any float and
+     *  preserves pitch by default. D-pad: LEFT/RIGHT moves the slider
+     *  when it has focus; the dialog's buttons are the other stops. */
+    private fun showCustomSpeedDialog() {
+        val current = customSpeed ?: PLAYBACK_SPEEDS[currentSpeedIndex]
+        val label = TextView(this).apply {
+            text = formatSpeedLabel(current)
+            textSize = 20f
+            setPadding(0, 0, 0, 16)
+        }
+        val slider = SeekBar(this).apply {
+            max = 275 // 0.25 + progress/100, in 0.05 steps: 25..300
+            progress = ((current * 100).toInt() - 25).coerceIn(0, 275)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(
+                    seekBar: SeekBar?, progress: Int, fromUser: Boolean
+                ) {
+                    label.text = formatSpeedLabel(0.25f + progress / 100f)
+                }
+
+                override fun onStartTrackingTouch(seekBar: SeekBar?) = Unit
+                override fun onStopTrackingTouch(seekBar: SeekBar?) = Unit
+            })
+        }
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(48, 32, 48, 16)
+            addView(label)
+            addView(slider)
+        }
+        AlertDialog.Builder(this)
+            .setTitle(R.string.speed_custom)
+            .setMessage(R.string.speed_custom_hint)
+            .setView(layout)
+            .setPositiveButton(android.R.string.ok) { _, _ ->
+                customSpeed = 0.25f + slider.progress / 100f
+                applyPlaybackSpeed()
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    /** Screen / controller lock (v1.13.0, §6a). Phone: freezes the
+     *  orientation at whatever it is now. TV: orientation is
+     *  meaningless on a landscape TV, so the controller is pinned
+     *  visible instead (timeout 0 = never hide). */
+    @SuppressLint("SourceLockedOrientationActivity")
+    private fun togglePlayerLock() {
+        isControllerLocked = !isControllerLocked
+        if (isControllerLocked) {
+            if (!isTelevision) {
+                requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LOCKED
+            }
+            playerView.setControllerShowTimeoutMs(0)
+            playerView.showController()
+            playerLockButton.setImageResource(R.drawable.ic_lock)
+            playerLockButton.contentDescription = getString(R.string.player_unlock)
+            Toast.makeText(this, R.string.player_locked, Toast.LENGTH_SHORT).show()
+        } else {
+            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            playerView.setControllerShowTimeoutMs(CONTROLLER_TIMEOUT_MS)
+            playerLockButton.setImageResource(R.drawable.ic_lock_open)
+            playerLockButton.contentDescription = getString(R.string.player_lock)
+            Toast.makeText(this, R.string.player_unlocked, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    /** Quietly clears a lock (no toast): the player is closing, so the
+     *  orientation must go back to free and the timeout to 3s. */
+    private fun clearPlayerLockQuietly() {
+        if (!isControllerLocked) return
+        isControllerLocked = false
+        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        playerView.setControllerShowTimeoutMs(CONTROLLER_TIMEOUT_MS)
+        if (::playerLockButton.isInitialized) {
+            playerLockButton.setImageResource(R.drawable.ic_lock_open)
+            playerLockButton.contentDescription = getString(R.string.player_lock)
+        }
+    }
+
+    /** Watch history (v1.13.0, §4): writes the current position every
+     *  15 s while a video plays. Positions < 5 s and positions within
+     *  10 s of the end are dropped by WatchHistory.save (a finished
+     *  video leaves the "Continue watching" row). */
+    private fun startHistorySaving() {
+        historySaveJob?.cancel()
+        historySaveJob = lifecycleScope.launch {
+            while (isActive) {
+                delay(WatchHistory.HISTORY_SAVE_INTERVAL_MS)
+                saveWatchPosition()
+            }
+        }
+    }
+
+    private fun stopHistorySaving() {
+        historySaveJob?.cancel()
+        historySaveJob = null
+    }
+
+    private fun saveWatchPosition() {
+        val streams = currentStreams ?: return
+        if (!isVideoLoaded()) return
+        watchHistory.save(
+            pageUrl = streams.pageUrl,
+            title = streams.title,
+            uploader = streams.uploader,
+            thumbnailUrl = currentThumbnailUrl,
+            durationSeconds = streams.durationSeconds,
+            positionSeconds = playerManager.player.currentPosition / 1000
+        )
     }
 
     /** Fullscreen player (v1.11.0, P0-2): the player fills the screen
@@ -820,9 +1084,16 @@ class MainActivity : AppCompatActivity() {
      */
     private fun closePlayer() {
         if (isFullscreen) setFullscreen(false)
+        clearPlayerLockQuietly()
         dismissQualitySheet()
+        // Save the position before the player is stopped (§4).
+        saveWatchPosition()
+        stopHistorySaving()
         playerManager.stopPlayback()
         currentStreams = null
+        currentThumbnailUrl = ""
+        // A local file (§2) hid the download arrow; restore it.
+        playerView.findViewById<View>(R.id.playerDownloadButton)?.visibility = View.VISIBLE
         playerView.visibility = View.GONE
         videoTitle.text = ""
         videoMeta.text = ""
@@ -948,22 +1219,39 @@ class MainActivity : AppCompatActivity() {
             BuildConfig.VERSION_NAME,
             BuildConfig.VERSION_CODE
         )
-        val items = arrayOf(
+        val items = mutableListOf(
             getString(R.string.me_settings),
             getString(R.string.me_check_updates),
             getString(R.string.me_visit_site)
         )
+        // "Clear watch history" (v1.13.0, §4): shown only while there
+        // is history to clear.
+        val hasHistory = watchHistory.load().isNotEmpty()
+        if (hasHistory) items.add(getString(R.string.history_clear))
+        // "Stop background audio" (v1.13.0, §1): shown only while the
+        // service is playing.
+        if (PlaybackService.isPlaying) items.add(getString(R.string.stop_background_audio))
         AlertDialog.Builder(this)
             .setTitle(R.string.app_name)
             .setMessage(version)
-            .setItems(items) { _, which ->
-                when (which) {
-                    0 -> openSettings()
-                    1 -> {
+            .setItems(items.toTypedArray()) { _, which ->
+                when (items[which]) {
+                    getString(R.string.me_settings) -> openSettings()
+                    getString(R.string.me_check_updates) -> {
                         (application as LiteTubeApp).updateManager.checkNow()
                         statusText.text = getString(R.string.me_checking)
                     }
-                    2 -> openWeb("https://littletube.vercel.app")
+                    getString(R.string.me_visit_site) -> openWeb("https://littletube.vercel.app")
+                    getString(R.string.history_clear) -> {
+                        watchHistory.clear()
+                        showHomeFeed(cachedFeedItems)
+                        Toast.makeText(
+                            this,
+                            R.string.history_cleared,
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                    getString(R.string.stop_background_audio) -> stopBackgroundAudio()
                 }
             }
             .setNegativeButton(R.string.me_close, null)
@@ -976,10 +1264,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * MY FILES: open the system's Downloads folder, where the Gallery
-     * downloads land. DownloadManager.ACTION_VIEW_DOWNLOADS is the
-     * standard entry point; on a device with no Downloads UI (rare,
-     * some TV boxes) the status line says so instead of crashing.
+     * MY FILES (pre-v1.13.0 behaviour): open the system's Downloads
+     * folder, where the Gallery downloads land. Kept as the fallback —
+     * FilesActivity's overflow uses the same intent, and this stays for
+     * any future caller. On a device with no Downloads UI (rare, some
+     * TV boxes) the status line says so instead of crashing.
      */
     private fun openDownloadsFolder() {
         try {
@@ -1062,7 +1351,10 @@ class MainActivity : AppCompatActivity() {
 
     /** Same sheet for a resolved stream set (card download icon / ⋮
      *  menu): the streams were resolved first, so no playback and no
-     *  state change — the sheet just needs them to list qualities. */
+     *  state change — the sheet just needs them to list qualities.
+     *  (v1.13.0, §3: rename field + folder override + free space on
+     *  the sheet; exact sizes replace the "~" estimate as HEAD probes
+     *  return. v1.13.0, §6b: a subtitles row when captions exist.) */
     private fun showDownloadQualitySheet(streams: StreamSet) {
         val options = qualitySheetOptions(streams)
         if (options.isEmpty()) {
@@ -1073,11 +1365,43 @@ class MainActivity : AppCompatActivity() {
         val dialog = BottomSheetDialog(this)
         val sheetView = layoutInflater.inflate(R.layout.download_quality_sheet, null)
         val container = sheetView.findViewById<LinearLayout>(R.id.qualitySheetOptions)
-        val defaultQuality = settings.defaultQuality
-        // The default's selection: the row that downloads the same
-        // stream gets the check (BEST and P1080 usually pick the same
-        // file, so the check follows the stream, not the label).
-        val defaultSelected = QualitySelector.selectVideo(streams.videoStreams, defaultQuality)
+
+        // Rename (v1.13.0, §3): prefilled with the auto file name, no
+        // extension; per-download override only, never rewrites the
+        // global setting. The name is re-sanitised on download.
+        val renameField = sheetView.findViewById<EditText>(R.id.qualitySheetRename)
+        renameField.setText(QualitySelector.safeFileName(streams.title))
+
+        // Folder override (v1.13.0, §3): the same three subfolders as
+        // Settings, defaulting to the Settings value; per-download only.
+        val folderValues = listOf("LittleTube", "Videos", "")
+        val folderLabels = listOf(
+            getString(R.string.settings_folder_litetube),
+            getString(R.string.settings_folder_videos),
+            getString(R.string.settings_folder_none)
+        )
+        val folderSpinner = sheetView.findViewById<Spinner>(R.id.qualitySheetFolder)
+        folderSpinner.adapter = ArrayAdapter(
+            this, android.R.layout.simple_spinner_item, folderLabels
+        ).apply {
+            setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+        }
+        folderSpinner.setSelection(
+            folderValues.indexOf(settings.downloadSubfolder).takeIf { it >= 0 } ?: 0
+        )
+
+        // Free space on the public volume (VidMate shows it too).
+        sheetView.findViewById<TextView>(R.id.qualitySheetFreeSpace).text =
+            getString(R.string.sheet_free_space, formatBytes(freeSpaceBytes()))
+
+        // The check follows the last-used quality (§7), else the
+        // Settings default — and it follows the STREAM, not the label
+        // (BEST and P1080 usually pick the same file).
+        val effectiveDefault = settings.lastUsedQuality ?: settings.defaultQuality
+        val defaultSelected = QualitySelector.selectVideo(streams.videoStreams, effectiveDefault)
+        // Keep each row's sublabel view so the HEAD probes below can
+        // swap the "~" estimate for the exact size as results arrive.
+        val sublabelViews = mutableListOf<Pair<QualityOption, TextView>>()
         for (option in options) {
             val row = layoutInflater.inflate(R.layout.download_quality_row, container, false)
             val label = row.findViewById<TextView>(R.id.qualityRowLabel)
@@ -1087,43 +1411,69 @@ class MainActivity : AppCompatActivity() {
             sublabel.text = option.sublabel
             sublabel.visibility = if (option.sublabel.isEmpty()) View.GONE else View.VISIBLE
             val isDefault = option.quality != DownloadQuality.AUDIO &&
+                option.subtitleStream == null &&
                 defaultSelected?.stream?.url == option.streamUrl
             check.visibility = if (isDefault) View.VISIBLE else View.GONE
             row.setOnClickListener {
                 dialog.dismiss()
-                downloadStreams(streams, option.quality)
+                val rename = renameField.text.toString()
+                val subfolder = folderValues.getOrElse(folderSpinner.selectedItemPosition) { "" }
+                if (option.subtitleStream != null) {
+                    downloadSubtitleFile(streams, option.subtitleStream)
+                } else {
+                    downloadStreams(
+                        streams, option.quality,
+                        audioStream = option.audioStream,
+                        fileNameOverride = rename,
+                        subfolderOverride = subfolder
+                    )
+                }
             }
             container.addView(row)
+            sublabelViews.add(option to sublabel)
         }
         dialog.setContentView(sheetView)
         dialog.setOnDismissListener { if (qualitySheetDialog === dialog) qualitySheetDialog = null }
         qualitySheetDialog = dialog
         dialog.show()
+        // Exact sizes (v1.13.0, §3): one short-timeout HEAD per row,
+        // in parallel; a row keeps its "~" estimate when the HEAD
+        // fails, times out, or returns no length — never a lie.
+        probeExactSizes(dialog, sublabelViews)
     }
 
     /** One sheet row: the quality to download, its honest label, its
      *  sublabel (actual quality + estimated size) and the stream URL
-     *  (used only to match the Settings default row). */
+     *  (used only to match the Settings default row). [sublabelPrefix]
+     *  is the part before the size, so a HEAD probe can rebuild the
+     *  sublabel with the exact size. [audioStream] carries the exact
+     *  audio stream for audio rows; [subtitleStream] marks the
+     *  subtitle row (it downloads the .vtt instead of a media file). */
     private data class QualityOption(
         val quality: DownloadQuality,
         val label: String,
         val sublabel: String,
-        val streamUrl: String?
+        val sublabelPrefix: String,
+        val estimatedSizeBytes: Long,
+        val streamUrl: String?,
+        val audioStream: AudioStream? = null,
+        val subtitleStream: SubtitlesStream? = null
     )
 
     /**
      * Builds the sheet rows for [streams]: Best + each distinct
-     * progressive height present + Audio, de-duplicated by the actual
-     * stream they download (BEST and P1080 are usually the same file).
-     * Rows are ordered best-first. Returns empty when there is nothing
-     * downloadable at all.
+     * progressive height present + one row per distinct audio stream
+     * + one row per subtitle language when captions exist,
+     * de-duplicated by the actual stream they download (BEST and P1080
+     * are usually the same file). Rows are ordered best-first. Returns
+     * empty when there is nothing downloadable at all.
      */
     private fun qualitySheetOptions(streams: StreamSet): List<QualityOption> {
         val options = mutableListOf<QualityOption>()
         val seenUrls = mutableSetOf<String>()
         for (quality in listOf(
             DownloadQuality.BEST, DownloadQuality.P1080, DownloadQuality.P720,
-            DownloadQuality.P480, DownloadQuality.P360
+            DownloadQuality.P480, DownloadQuality.P360, DownloadQuality.P144
         )) {
             val selected = QualitySelector.selectVideo(streams.videoStreams, quality) ?: continue
             val url = selected.stream.url ?: continue
@@ -1134,26 +1484,140 @@ class MainActivity : AppCompatActivity() {
             } else {
                 selected.actualLabel
             }
-            val actual = if (quality == DownloadQuality.BEST) selected.actualLabel else ""
+            val prefix = if (quality == DownloadQuality.BEST) selected.actualLabel else ""
             val sizeText = formatEstimatedSize(size)
-            val sublabel = listOf(actual, sizeText).filter { it.isNotEmpty() }.joinToString(" • ")
-            options.add(QualityOption(quality, label, sublabel, url))
+            val sublabel = listOf(prefix, sizeText).filter { it.isNotEmpty() }.joinToString(" • ")
+            options.add(
+                QualityOption(quality, label, sublabel, prefix, size, url)
+            )
         }
-        val audio = QualitySelector.selectAudio(streams.audioStreams)
-        if (audio != null) {
+        // Audio: one row per distinct native stream (v1.13.0, §3) —
+        // "Audio only · M4A 128 kbps", never a fake MP3 row.
+        for (audio in QualitySelector.selectAudioOptions(streams.audioStreams)) {
+            val url = audio.url ?: continue
+            val ext = QualitySelector.audioExtension(audio).uppercase()
             val bitrate = if (audio.averageBitrate > 0) {
                 getString(R.string.download_audio_bitrate, audio.averageBitrate / 1000)
             } else {
                 ""
             }
+            val labelParts = listOf(getString(R.string.quality_audio), ext, bitrate)
+                .filter { it.isNotEmpty() }
+            val label = labelParts.joinToString(" · ")
             val size = QualitySelector.estimateAudioSizeBytes(audio, streams.durationSeconds)
-            val sizeText = formatEstimatedSize(size)
-            val sublabel = listOf(bitrate, sizeText).filter { it.isNotEmpty() }.joinToString(" • ")
+            val sublabel = formatEstimatedSize(size)
             options.add(
-                QualityOption(DownloadQuality.AUDIO, getString(R.string.quality_audio), sublabel, audio.url)
+                QualityOption(
+                    quality = DownloadQuality.AUDIO,
+                    label = label,
+                    sublabel = sublabel,
+                    sublabelPrefix = "",
+                    estimatedSizeBytes = size,
+                    streamUrl = url,
+                    audioStream = audio
+                )
+            )
+        }
+        // Subtitles (v1.13.0, §6b): one row per language, real
+        // captions first (auto-generated last).
+        val seenLanguages = mutableSetOf<String>()
+        for (sub in streams.subtitles.sortedBy { it.isAutoGenerated }) {
+            val lang = sub.languageCode
+            if (!seenLanguages.add(lang)) continue
+            val prefix = if (sub.isAutoGenerated) "$lang · auto-generated" else lang
+            options.add(
+                QualityOption(
+                    quality = DownloadQuality.AUDIO,
+                    label = getString(R.string.download_subtitle),
+                    sublabel = prefix,
+                    sublabelPrefix = prefix,
+                    estimatedSizeBytes = -1L,
+                    streamUrl = null,
+                    subtitleStream = sub
+                )
             )
         }
         return options
+    }
+
+    /** One short-timeout HEAD per sheet row (v1.13.0, §3): exact sizes
+     *  replace the "~" estimate as they arrive; a row keeps its
+     *  estimate when the HEAD fails, times out, or returns no length.
+     *  Runs only while the sheet is open. */
+    private fun probeExactSizes(
+        dialog: BottomSheetDialog,
+        rows: List<Pair<QualityOption, TextView>>
+    ) {
+        val probeClient = OkHttpClient.Builder()
+            .callTimeout(1500, TimeUnit.MILLISECONDS)
+            .connectTimeout(1500, TimeUnit.MILLISECONDS)
+            .readTimeout(1500, TimeUnit.MILLISECONDS)
+            .build()
+        lifecycleScope.launch {
+            for ((option, sublabelView) in rows) {
+                val url = option.streamUrl ?: continue
+                if (option.subtitleStream != null) continue
+                launch {
+                    val exact = QualitySelector.probeContentLength(probeClient, url)
+                    if (exact > 0 && qualitySheetDialog === dialog) {
+                        val sizeText = formatExactSize(exact)
+                        val newSublabel = listOf(option.sublabelPrefix, sizeText)
+                            .filter { it.isNotEmpty() }.joinToString(" • ")
+                        sublabelView.text = newSublabel
+                        sublabelView.visibility = View.VISIBLE
+                    }
+                }
+            }
+        }
+    }
+
+    /** Human size for a VERIFIED byte count ("52 MB", "800 KB") — no
+     *  "~": this size came from the server's Content-Length, not an
+     *  estimate. Empty when unknown. */
+    private fun formatExactSize(sizeBytes: Long): String = when {
+        sizeBytes <= 0 -> ""
+        sizeBytes >= 1024L * 1024L -> getString(R.string.download_size_exact_mb, sizeBytes / (1024L * 1024L))
+        else -> getString(R.string.download_size_exact_kb, sizeBytes / 1024L)
+    }
+
+    /** Human size for a byte count ("2.3 GB", "850 MB") for free-space
+     *  display. */
+    private fun formatBytes(sizeBytes: Long): String = when {
+        sizeBytes >= 1024L * 1024L * 1024L ->
+            "%.1f GB".format(sizeBytes / (1024.0 * 1024.0 * 1024.0))
+        sizeBytes >= 1024L * 1024L -> "%d MB".format(sizeBytes / (1024L * 1024L))
+        sizeBytes >= 1024L -> "%d KB".format(sizeBytes / 1024L)
+        else -> "$sizeBytes B"
+    }
+
+    /** Free bytes on the public storage volume (VidMate shows this on
+     *  its sheet too). 0 when it cannot be told. */
+    private fun freeSpaceBytes(): Long {
+        return try {
+            val stat = StatFs(Environment.getExternalStorageDirectory().path)
+            stat.availableBytes
+        } catch (e: Exception) {
+            0L
+        }
+    }
+
+    /** Subtitle row (v1.13.0, §6b): downloads the .vtt next to the
+     *  video. The downloader verifies the file holds real caption
+     *  text; an empty file reports "no subtitles", never "saved". */
+    private fun downloadSubtitleFile(streams: StreamSet, subtitle: SubtitlesStream) {
+        val url = subtitle.url ?: run {
+            Toast.makeText(this, R.string.subtitle_no_captions, Toast.LENGTH_SHORT).show()
+            return
+        }
+        lifecycleScope.launch {
+            Toast.makeText(this@MainActivity, R.string.subtitle_downloading, Toast.LENGTH_SHORT).show()
+            val ok = downloader.downloadSubtitle(streams.title, url, subtitle.languageCode)
+            Toast.makeText(
+                this@MainActivity,
+                if (ok) R.string.subtitle_saved else R.string.subtitle_no_captions,
+                Toast.LENGTH_SHORT
+            ).show()
+        }
     }
 
     private fun dismissQualitySheet() {
@@ -1204,6 +1668,29 @@ class MainActivity : AppCompatActivity() {
                         feedSection.visibility = View.GONE
                         playerSection.visibility = View.VISIBLE
                         playBestStream(state.streams)
+                        // Resume (v1.13.0, §4): a saved position past
+                        // 10 s (and not near the end) seeks there with
+                        // a toast — automatic, no prompt, TV-friendly.
+                        // seekTo before the player is ready is queued
+                        // by ExoPlayer and applied on prepare.
+                        val saved = watchHistory.find(state.streams.pageUrl)
+                        if (saved != null &&
+                            saved.positionSeconds >= WatchHistory.MIN_RESUME_POSITION_SECONDS &&
+                            (state.streams.durationSeconds <= 0 ||
+                                saved.positionSeconds <
+                                state.streams.durationSeconds - WatchHistory.END_MARGIN_SECONDS)
+                        ) {
+                            playerManager.player.seekTo(saved.positionSeconds * 1000)
+                            Toast.makeText(
+                                this@MainActivity,
+                                getString(
+                                    R.string.history_resumed,
+                                    formatDuration(saved.positionSeconds)
+                                ),
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                        startHistorySaving()
                     }
                     is VideoState.Error -> {
                         loadingBar.visibility = View.GONE
@@ -1228,6 +1715,16 @@ class MainActivity : AppCompatActivity() {
                         val text = "${getString(R.string.status_download_done)} ${state.fileName} (${state.actualQuality})"
                         statusText.text = text
                         Toast.makeText(this@MainActivity, text, Toast.LENGTH_LONG).show()
+                        // Local download index (v1.13.0, §2): My Files
+                        // needs the source page + title to offer Play.
+                        if (pendingDownloadPageUrl.isNotEmpty()) {
+                            DownloadIndex(this@MainActivity).record(
+                                pageUrl = pendingDownloadPageUrl,
+                                title = pendingDownloadTitle,
+                                fileName = state.fileName,
+                                isAudio = pendingDownloadIsAudio
+                            )
+                        }
                     }
                     is DownloadState.Failed -> {
                         val text = "${getString(R.string.status_download_failed)} ${state.reason}"
@@ -1247,7 +1744,12 @@ class MainActivity : AppCompatActivity() {
         val watchUrl = normalizeToWatchUrl(input)
         lifecycleScope.launch {
             if (watchUrl != null) {
+                // A pasted link has no card thumbnail for history.
+                currentThumbnailUrl = ""
                 repository.loadStream(watchUrl)
+            } else if (isPlaylistUrl(input)) {
+                // §5: a playlist link asks before queueing anything.
+                offerPlaylistDownload(input)
             } else {
                 // A real search term (not a link or video id): remember it
                 // for the recent-searches list under the search bar.
@@ -1255,6 +1757,113 @@ class MainActivity : AppCompatActivity() {
                 repository.search(input)
             }
         }
+    }
+
+    /** A youtube.com/playlist?list=... link. A watch URL carrying
+     *  list= still plays the single video — only a bare /playlist
+     *  link queues (§5). */
+    private fun isPlaylistUrl(input: String): Boolean {
+        return input.contains("youtube.com/playlist") && input.contains("list=")
+    }
+
+    /** Playlist download (§5): lists the playlist, then asks before
+     *  queueing — capped at 20, one at a time, in the queued quality. */
+    private fun offerPlaylistDownload(playlistUrl: String) {
+        lifecycleScope.launch {
+            statusText.text = getString(R.string.status_loading)
+            val items = repository.getPlaylistItems(playlistUrl)
+            statusText.text = ""
+            if (items.isNullOrEmpty()) {
+                Toast.makeText(
+                    this@MainActivity,
+                    R.string.playlist_empty,
+                    Toast.LENGTH_SHORT
+                ).show()
+                return@launch
+            }
+            val toQueue = items.take(DownloadQueue.MAX_ITEMS)
+            AlertDialog.Builder(this@MainActivity)
+                .setTitle(R.string.playlist_download_title)
+                .setMessage(
+                    getString(R.string.playlist_download_message, toQueue.size)
+                )
+                .setPositiveButton(R.string.playlist_download_title) { _, _ ->
+                    enqueuePlaylist(toQueue)
+                }
+                .setNegativeButton(android.R.string.cancel, null)
+                .show()
+        }
+    }
+
+    private fun enqueuePlaylist(items: List<VideoItem>) {
+        val queue = DownloadQueue(this)
+        val quality = settings.lastUsedQuality ?: settings.defaultQuality
+        // Queue-total free-space check (§5): the planning estimate
+        // (duration × a conservative bitrate for the queued quality)
+        // must fit the free space, or nothing is enqueued.
+        val estimatedTotal = estimateQueueTotalBytes(items, quality)
+        if (estimatedTotal > 0 && estimatedTotal > freeSpaceBytes()) {
+            Toast.makeText(
+                this,
+                R.string.queue_not_enough_space,
+                Toast.LENGTH_LONG
+            ).show()
+            return
+        }
+        val workManager = WorkManager.getInstance(this)
+        var enqueued = 0
+        for (item in items) {
+            val id = WatchHistory.extractVideoId(item.url).ifBlank { item.url }
+            val queueItem = QueueItem(
+                id = id,
+                pageUrl = item.url,
+                title = item.title,
+                quality = quality,
+                fileName = QualitySelector.safeFileName(item.title),
+                subfolder = settings.downloadSubfolder,
+                status = QueueStatus.QUEUED,
+                bytesDownloaded = 0,
+                totalBytes = -1,
+                error = null
+            )
+            if (!queue.enqueue(queueItem)) continue
+            enqueued++
+        }
+        if (enqueued > 0) {
+            // One drain worker for the whole queue (KEEP: a running
+            // drain is left alone). WiFi-only is its constraint.
+            DownloadWorker.enqueueDrainWork(this, settings.wifiOnlyDownloads)
+            Toast.makeText(
+                this,
+                R.string.playlist_enqueued,
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+    }
+
+    /** Planning estimate for the queue-total free-space check (§5):
+     *  duration × a conservative bitrate for the queued quality.
+     *  A gate only — real sizes come from the streams at download
+     *  time, and are never shown to the user as exact. */
+    private fun estimateQueueTotalBytes(
+        items: List<VideoItem>,
+        quality: DownloadQuality
+    ): Long {
+        val bitrateBps = when (quality) {
+            DownloadQuality.AUDIO -> 128_000L
+            DownloadQuality.P144 -> 300_000L
+            DownloadQuality.P360 -> 700_000L
+            DownloadQuality.P480 -> 1_100_000L
+            DownloadQuality.P720, DownloadQuality.BEST -> 2_500_000L
+            DownloadQuality.P1080 -> 4_000_000L
+        }
+        var total = 0L
+        for (item in items) {
+            if (item.durationSeconds > 0) {
+                total += item.durationSeconds * bitrateBps / 8
+            }
+        }
+        return total
     }
 
     /**
@@ -1518,7 +2127,13 @@ class MainActivity : AppCompatActivity() {
      * QualitySelector). An unknown size never blocks: the download goes
      * through, exactly as the spec requires.
      */
-    private fun downloadStreams(streams: StreamSet, quality: DownloadQuality) {
+    private fun downloadStreams(
+        streams: StreamSet,
+        quality: DownloadQuality,
+        audioStream: AudioStream? = null,
+        fileNameOverride: String? = null,
+        subfolderOverride: String? = null
+    ) {
         if (!hasLegacyStoragePermission()) {
             requestLegacyStoragePermission()
             val text = getString(R.string.status_error)
@@ -1526,9 +2141,19 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, text, Toast.LENGTH_SHORT).show()
             return
         }
+        // Format memory (v1.13.0, §7): remember the quality the user
+        // actually picked, so the next sheet pre-checks it (SnapTube's
+        // one-tap repeat). AUDIO is never recorded (AppSettings guards
+        // it); the Settings default itself is never rewritten.
+        settings.lastUsedQuality = quality
+        // Remember what is downloading so the Done observer can record
+        // it in the local download index (v1.13.0, §2: My Files Play).
+        pendingDownloadTitle = streams.title
+        pendingDownloadPageUrl = streams.pageUrl
+        pendingDownloadIsAudio = quality == DownloadQuality.AUDIO
         lifecycleScope.launch {
             if (quality == DownloadQuality.AUDIO) {
-                val audio = QualitySelector.selectAudio(streams.audioStreams)
+                val audio = audioStream ?: QualitySelector.selectAudio(streams.audioStreams)
                 val audioUrl = audio?.url
                 if (audioUrl == null) {
                     val text = getString(R.string.status_download_failed)
@@ -1546,7 +2171,9 @@ class MainActivity : AppCompatActivity() {
                 downloader.downloadAudio(
                     title = streams.title,
                     streamUrl = audioUrl,
-                    extension = QualitySelector.audioExtension(audio)
+                    extension = QualitySelector.audioExtension(audio),
+                    fileNameOverride = fileNameOverride,
+                    subfolderOverride = subfolderOverride
                 )
             } else {
                 val selected = QualitySelector.selectVideo(streams.videoStreams, quality)
@@ -1571,7 +2198,9 @@ class MainActivity : AppCompatActivity() {
                     title = streams.title,
                     streamUrl = videoUrl,
                     actualLabel = selected.actualLabel,
-                    extension = QualitySelector.videoExtension(selected.stream)
+                    extension = QualitySelector.videoExtension(selected.stream),
+                    fileNameOverride = fileNameOverride,
+                    subfolderOverride = subfolderOverride
                 )
             }
         }
@@ -1623,16 +2252,22 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /** Row ⋮ menu (VidMate-style): Download only, nothing else. */
+    /** Row ⋮ menu (VidMate-style): Download + Play as Music (§1). */
     private fun showRowMenu(item: VideoItem, anchor: View) {
         val popup = PopupMenu(this, anchor)
         popup.menu.add(0, MENU_DOWNLOAD_ID, 0, getString(R.string.download))
+        popup.menu.add(0, MENU_PLAY_AS_MUSIC_ID, 1, getString(R.string.play_as_music))
         popup.setOnMenuItemClickListener { menuItem ->
-            if (menuItem.itemId == MENU_DOWNLOAD_ID) {
-                downloadRowVideo(item)
-                true
-            } else {
-                false
+            when (menuItem.itemId) {
+                MENU_DOWNLOAD_ID -> {
+                    downloadRowVideo(item)
+                    true
+                }
+                MENU_PLAY_AS_MUSIC_ID -> {
+                    playRowAsMusic(item)
+                    true
+                }
+                else -> false
             }
         }
         popup.show()
@@ -1642,8 +2277,13 @@ class MainActivity : AppCompatActivity() {
      * Playback URL choice: best progressive stream first (audio included),
      * otherwise the DASH manifest (Media3 plays DASH natively with audio),
      * otherwise the first video stream as a last resort.
+     * Subtitles (§6b): the best caption for the device locale rides
+     * along — playback never waits for subtitle resolution.
      */
     private fun playBestStream(streams: StreamSet) {
+        // A new video in the Activity means the background service
+        // must stop — one player only (§1).
+        stopService(Intent(this, PlaybackService::class.java))
         // New video starts at 1× speed (v1.11.0, P0-2): Media3 keeps the
         // speed across media items.
         resetPlaybackSpeed()
@@ -1652,12 +2292,113 @@ class MainActivity : AppCompatActivity() {
             ?: streams.dashMpdUrl
             ?: streams.videoStreams.firstOrNull()?.url
             ?: return
-        playerManager.playUrl(url)
+        val subtitle = pickSubtitleForPlayback(streams.subtitles)
+        playerManager.playUrl(url, listOfNotNull(subtitle))
+    }
+
+    /**
+     * Subtitle choice for playback (v1.13.0, §6b): the device locale
+     * first, then English, then the first human-made track. Auto-
+     * generated captions are the last resort. Returns null when the
+     * video has no captions at all — playback never waits for this.
+     */
+    private fun pickSubtitleForPlayback(
+        subtitles: List<SubtitlesStream>
+    ): MediaItem.SubtitleConfiguration? {
+        if (subtitles.isEmpty()) return null
+        val locale = Locale.getDefault().language
+        val byLanguage = subtitles.filter { it.languageCode == locale }
+        val chosen = byLanguage.firstOrNull { !it.isAutoGenerated }
+            ?: byLanguage.firstOrNull()
+            ?: subtitles.firstOrNull { it.languageCode == "en" && !it.isAutoGenerated }
+            ?: subtitles.firstOrNull { it.languageCode == "en" }
+            ?: subtitles.firstOrNull { !it.isAutoGenerated }
+            ?: subtitles.firstOrNull()
+            ?: return null
+        return MediaItem.SubtitleConfiguration.Builder(Uri.parse(chosen.url))
+            .setMimeType(MimeTypes.TEXT_VTT)
+            .setLanguage(chosen.languageCode)
+            .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
+            .build()
+    }
+
+    /**
+     * Background audio (v1.13.0, §1): hands the CURRENT video's audio
+     * to the PlaybackService — explicit opt-in only, from the player
+     * bar's music button. The Activity player is stopped first so
+     * exactly one ExoPlayer runs. The user can leave the app (or turn
+     * the screen off) and the audio keeps playing; the notification
+     * and the ME dialog's "Stop background audio" stop it.
+     */
+    private fun playAsMusic() {
+        val streams = currentStreams
+        if (streams == null) {
+            Toast.makeText(this, R.string.status_no_audio_stream, Toast.LENGTH_SHORT).show()
+            return
+        }
+        // A local file (§2) has no extractor streams: hand its URI
+        // straight to the service (audio-only track selection strips
+        // the video track).
+        if (streams.pageUrl.startsWith("content://") ||
+            streams.pageUrl.startsWith("file://")
+        ) {
+            if (isVideoLoaded()) closePlayer()
+            val intent = Intent(this, PlaybackService::class.java).apply {
+                putExtra(PlaybackService.EXTRA_AUDIO_URL, streams.pageUrl)
+                putExtra(PlaybackService.EXTRA_TITLE, streams.title)
+                putExtra(PlaybackService.EXTRA_PAGE_URL, streams.pageUrl)
+            }
+            ContextCompat.startForegroundService(this, intent)
+            Toast.makeText(this, R.string.background_audio_playing, Toast.LENGTH_SHORT).show()
+            return
+        }
+        playStreamsAsMusic(streams)
+    }
+
+    /** Row ⋮ menu's "Play as Music": resolves the streams first. */
+    private fun playRowAsMusic(item: VideoItem) {
+        lifecycleScope.launch {
+            statusText.text = getString(R.string.status_loading)
+            val streams = repository.resolveStream(item.url)
+            if (streams == null) {
+                statusText.text = getString(R.string.status_error)
+                return@launch
+            }
+            statusText.text = ""
+            playStreamsAsMusic(streams)
+        }
+    }
+
+    private fun playStreamsAsMusic(streams: StreamSet) {
+        val audio = QualitySelector.selectAudioOptions(streams.audioStreams).firstOrNull()
+        val audioUrl = audio?.stream?.url ?: streams.audioStreams.firstOrNull()?.url
+        if (audioUrl.isNullOrBlank()) {
+            Toast.makeText(this, R.string.status_no_audio_stream, Toast.LENGTH_SHORT).show()
+            return
+        }
+        // One player only: stop the Activity player (and its position
+        // saving) before the service starts.
+        if (isVideoLoaded()) closePlayer()
+        val intent = Intent(this, PlaybackService::class.java).apply {
+            putExtra(PlaybackService.EXTRA_AUDIO_URL, audioUrl)
+            putExtra(PlaybackService.EXTRA_TITLE, streams.title)
+            putExtra(PlaybackService.EXTRA_PAGE_URL, streams.pageUrl)
+        }
+        ContextCompat.startForegroundService(this, intent)
+        Toast.makeText(this, R.string.background_audio_playing, Toast.LENGTH_SHORT).show()
+    }
+
+    /** Stops the background service (ME dialog entry, §1). */
+    private fun stopBackgroundAudio() {
+        stopService(Intent(this, PlaybackService::class.java))
+        Toast.makeText(this, R.string.background_audio_stopped, Toast.LENGTH_SHORT).show()
     }
 
     /**
      * Accepts a full watch URL, a youtu.be short link, or a bare 11-character
      * video id. Anything else is treated as a search term (returns null).
+     * (v1.13.0, §7: Shorts / embed / live / YouTube Music links also
+     * reduce to the same canonical watch URL the extractor understands.)
      */
     private fun normalizeToWatchUrl(input: String): String? {
         if (VIDEO_ID_REGEX.matches(input)) {
@@ -1669,8 +2410,24 @@ class MainActivity : AppCompatActivity() {
                 return "https://www.youtube.com/watch?v=$id"
             }
         }
+        if (input.contains("music.youtube.com/watch")) {
+            // YouTube Music watch link: same video id, canonical form.
+            val id = input.substringAfter("v=").substringBefore("&").substringBefore("?")
+            if (VIDEO_ID_REGEX.matches(id)) {
+                return "https://www.youtube.com/watch?v=$id"
+            }
+        }
         if (input.contains("youtube.com/watch")) {
             return input
+        }
+        for (marker in listOf("youtube.com/shorts/", "youtube.com/embed/", "youtube.com/live/")) {
+            if (input.contains(marker)) {
+                val id = input.substringAfter(marker).substringBefore("?")
+                    .substringBefore("&").substringBefore("/")
+                if (VIDEO_ID_REGEX.matches(id)) {
+                    return "https://www.youtube.com/watch?v=$id"
+                }
+            }
         }
         return null
     }
@@ -1704,6 +2461,11 @@ class MainActivity : AppCompatActivity() {
         // Returning from the "Install unknown apps" settings screen?
         // Install the already-downloaded update at once, no re-download.
         (application as LiteTubeApp).updateManager.installPendingUpdate()
+        // Background audio indicator (§1): the service keeps playing
+        // while the user is away; coming back shows that it is.
+        if (PlaybackService.isPlaying && !isVideoLoaded()) {
+            statusText.text = getString(R.string.status_playing_background)
+        }
     }
 
     override fun onPause() {
@@ -1714,6 +2476,9 @@ class MainActivity : AppCompatActivity() {
         speechRecognizer?.cancel()
         speechRecognizer?.destroy()
         speechRecognizer = null
+        // Save the position before the player is paused (§4): the user
+        // may come back hours later and resume from here.
+        saveWatchPosition()
         playerManager.pause()
     }
 

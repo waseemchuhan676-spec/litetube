@@ -20,6 +20,15 @@
     <!-- Updater: lets the system installer open the downloaded APK. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
+    <!-- Background audio (v1.13.0, §1): the PlaybackService runs as a
+         foreground service with mediaPlayback type while "Play as Music"
+         is active. Both are normal permissions, granted at install time,
+         no runtime prompt. POST_NOTIFICATIONS is deliberately NOT
+         requested: a foreground service's notification is exempt from
+         it, so the media notification shows without a permission ask. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+
     <!-- Voice search: RECORD_AUDIO is a dangerous permission, requested
          only when the mic button is tapped (never at app start). The
          microphone feature is optional, so the APK still installs on
@@ -108,6 +117,32 @@
             android:name=".SettingsActivity"
             android:exported="false"
             android:screenOrientation="unspecified" />
+
+        <!-- My Files manager (v1.13.0, §2): the in-app list of the
+             app's own downloads (Movies/LittleTube + Music/LittleTube).
+             Internal only — launched from the bottom nav's MY FILES tab. -->
+        <activity
+            android:name=".FilesActivity"
+            android:exported="false"
+            android:screenOrientation="unspecified" />
+
+        <!-- Background audio (v1.13.0, §1): a MediaSessionService that
+             owns ONE ExoPlayer while "Play as Music" is active. It is
+             started ONLY by an explicit user tap (player bar music
+             button, row ⋮ menu, or a file's Play as Music action) —
+             normal playback never touches it, and the P0-3 rule (no
+             audio under the feed) stays the default. The service
+             promotes itself to the foreground when playback starts
+             (media3's DefaultMediaNotificationProvider) and stops
+             itself when playback stops. -->
+        <service
+            android:name=".PlaybackService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback">
+            <intent-filter>
+                <action android:name="androidx.media3.session.MediaSessionService" />
+            </intent-filter>
+        </service>
 
         <!-- Updater: exposes ONLY the downloaded update APK to the installer.
              Authority matches UpdateManager's "${packageName}.fileprovider". -->

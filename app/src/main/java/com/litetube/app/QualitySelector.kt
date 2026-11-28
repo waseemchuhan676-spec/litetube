@@ -1,11 +1,15 @@
 package com.litetube.app
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import org.schabi.newpipe.extractor.stream.AudioStream
 import org.schabi.newpipe.extractor.stream.VideoStream
 
 enum class DownloadQuality {
     /** Best progressive stream available, whatever its height. */
-    BEST, P1080, P720, P480, P360, AUDIO
+    BEST, P1080, P720, P480, P360, P144, AUDIO
 }
 
 /** A progressive (combined audio+video) stream plus the label to show. */
@@ -42,6 +46,7 @@ object QualitySelector {
             DownloadQuality.P720 -> 720
             DownloadQuality.P480 -> 480
             DownloadQuality.P360 -> 360
+            DownloadQuality.P144 -> 144
             DownloadQuality.BEST, DownloadQuality.AUDIO -> return null
         }
         val fitting = progressive.filter { heightOf(it) <= wantedHeight }
@@ -53,6 +58,52 @@ object QualitySelector {
 
     fun selectAudio(streams: List<AudioStream>): AudioStream? =
         streams.maxByOrNull { it.averageBitrate }
+
+    /**
+     * One row per distinct audio stream the extractor returned, best
+     * bitrate first (v1.13.0, §3): the honest version of a bitrate
+     * choice — native M4A/Opus streams as they are, never a fake
+     * "MP3 128/256 kbps" row (the app has no transcoder, and labelling
+     * an M4A file as MP3 would break the honest-label rule).
+     * De-duplicated by URL.
+     */
+    fun selectAudioOptions(streams: List<AudioStream>): List<AudioStream> {
+        val seenUrls = mutableSetOf<String>()
+        return streams
+            .filter { stream ->
+                val url = stream.url ?: return@filter false
+                seenUrls.add(url)
+            }
+            .sortedByDescending { it.averageBitrate }
+    }
+
+    /**
+     * Exact file size for a stream URL via one HTTP HEAD (v1.13.0, §3):
+     * Google usually returns Content-Length for progressive streams.
+     * Returns -1 when the server gives no length, the request fails,
+     * or the call times out — the caller keeps the "~" estimate then.
+     * The caller MUST pass a short-timeout client (the sheet must never
+     * wait on a slow HEAD); never use the shared client here.
+     */
+    suspend fun probeContentLength(client: OkHttpClient, url: String): Long {
+        return try {
+            withContext(Dispatchers.IO) {
+                val request = Request.Builder()
+                    .url(url)
+                    .head()
+                    .header("User-Agent", "Mozilla/5.0 (Linux; Android 10) LittleTube/1.0")
+                    .header("Referer", "https://www.youtube.com/")
+                    .build()
+                client.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) return@withContext -1L
+                    response.header("Content-Length")?.toLongOrNull()
+                        ?.takeIf { it > 0 } ?: -1L
+                }
+            }
+        } catch (e: Exception) {
+            -1L
+        }
+    }
 
     /**
      * Estimated file size in bytes, from the stream's bitrate and the
@@ -100,5 +151,23 @@ object QualitySelector {
         val cleaned = title.replace(Regex("[^A-Za-z0-9._\\- ]"), "_").trim()
         val trimmed = if (cleaned.length > 80) cleaned.substring(0, 80).trim() else cleaned
         return trimmed.ifBlank { "video" }
+    }
+
+    /** Final file name for a download: the per-download rename when
+     *  given (v1.13.0, §3), else the title. A trailing extension the
+     *  user typed is stripped so it is never doubled ("x.mp4.mp4"). */
+    fun fileNameFor(title: String, override: String?, extension: String): String {
+        val raw = override?.trim().orEmpty()
+        val base = if (raw.isEmpty()) {
+            safeFileName(title)
+        } else {
+            var cleaned = safeFileName(raw)
+            val suffix = ".$extension"
+            if (cleaned.lowercase().endsWith(suffix.lowercase())) {
+                cleaned = cleaned.dropLast(suffix.length)
+            }
+            cleaned.ifBlank { safeFileName(title) }
+        }
+        return "$base.$extension"
     }
 }

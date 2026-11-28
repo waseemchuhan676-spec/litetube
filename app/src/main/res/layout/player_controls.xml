@@ -177,6 +177,24 @@
             android:src="@drawable/ic_fullscreen"
             android:tint="@color/lt_surface" />
 
+        <!-- Screen lock (v1.13.0, §6a): on a phone it freezes the
+             orientation; on a TV (where orientation is meaningless) it
+             pins the controller visible instead. -->
+        <ImageButton
+            android:id="@+id/playerLockButton"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
+            android:layout_marginStart="4dp"
+            android:background="@android:color/transparent"
+            android:contentDescription="@string/player_lock"
+            android:focusable="true"
+            android:focusableInTouchMode="true"
+            android:nextFocusDown="@+id/bottomHome"
+            android:nextFocusUp="@+id/playerCloseButton"
+            android:padding="8dp"
+            android:src="@drawable/ic_lock_open"
+            android:tint="@color/lt_surface" />
+
         <!-- Download arrow: red circle + white arrow (VidMate style),
              the most visible control in the bar. Opens the download
              quality sheet (v1.12.0) — the user picks a quality that
@@ -193,6 +211,24 @@
             android:nextFocusUp="@+id/playerCloseButton"
             android:padding="8dp"
             android:src="@drawable/ic_download_arrow" />
+
+        <!-- Play as Music (v1.13.0, §1): hands the audio to the
+             background service, so it keeps playing with the screen
+             off. Explicit opt-in only — normal playback never uses it. -->
+        <ImageButton
+            android:id="@+id/playerMusicButton"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
+            android:layout_marginStart="4dp"
+            android:background="@android:color/transparent"
+            android:contentDescription="@string/play_as_music"
+            android:focusable="true"
+            android:focusableInTouchMode="true"
+            android:nextFocusDown="@+id/bottomHome"
+            android:nextFocusUp="@+id/playerCloseButton"
+            android:padding="8dp"
+            android:src="@drawable/ic_music_note"
+            android:tint="@color/lt_surface" />
 
         <ImageButton
             android:id="@+id/playerShareButton"

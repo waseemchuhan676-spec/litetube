@@ -1,0 +1,137 @@
+package com.litetube.app
+
+import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** One item in the sequential download queue (v1.13.0, §5). */
+enum class QueueStatus { QUEUED, DOWNLOADING, PAUSED, DONE, FAILED }
+
+data class QueueItem(
+    /** Stable id: the video id (or a UUID for a pasted link). */
+    val id: String,
+    val pageUrl: String,
+    val title: String,
+    val quality: DownloadQuality,
+    /** File name: the safe title at enqueue time; the worker fills in
+     *  the real extension once the stream is resolved. */
+    val fileName: String,
+    /** Subfolder at enqueue time (the Settings value). */
+    val subfolder: String,
+    val status: QueueStatus,
+    val bytesDownloaded: Long,
+    val totalBytes: Long,
+    val error: String?
+)
+
+/**
+ * The download queue (v1.13.0, §5): a SharedPreferences JSON list,
+ * same pattern as SearchHistory / WatchHistory / DownloadIndex.
+ * Cap: 20 active items (QUEUED / DOWNLOADING / PAUSED / FAILED);
+ * DONE items are history and do not count — the queue dialog's
+ * "Clear finished" removes them. One item per video id: enqueueing
+ * the same video twice is a no-op.
+ *
+ * The queue stores the page URL, NOT the stream URL: stream URLs
+ * expire, so the worker resolves fresh streams when the item's turn
+ * comes. Progress (bytesDownloaded / totalBytes) is written by the
+ * worker, throttled to ~2 s / 5% steps so the JSON is not rewritten
+ * on every 64 KB buffer.
+ */
+class DownloadQueue(context: Context) {
+
+    private val prefs = context.applicationContext
+        .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    @Synchronized
+    fun load(): List<QueueItem> {
+        val raw = prefs.getString(KEY_QUEUE, null) ?: return emptyList()
+        return try {
+            val array = JSONArray(raw)
+            List(array.length()) { i -> fromJson(array.getJSONObject(i)) }
+        } catch (e: Exception) {
+            emptyList()
+        }
+    }
+
+    /** Adds [item]; false when the video is already queued or the
+     *  active cap (20) is reached. */
+    @Synchronized
+    fun enqueue(item: QueueItem): Boolean {
+        val items = load().toMutableList()
+        if (items.any { it.id == item.id && it.status != QueueStatus.DONE }) return false
+        val active = items.count { it.status != QueueStatus.DONE }
+        if (active >= MAX_ITEMS) return false
+        items.add(item)
+        save(items)
+        return true
+    }
+
+    @Synchronized
+    fun update(id: String, transform: (QueueItem) -> QueueItem) {
+        val items = load().toMutableList()
+        val index = items.indexOfFirst { it.id == id }
+        if (index < 0) return
+        items[index] = transform(items[index])
+        save(items)
+    }
+
+    @Synchronized
+    fun remove(id: String) {
+        val items = load().filterNot { it.id == id }
+        save(items)
+    }
+
+    /** Removes DONE items (the queue dialog's "Clear finished"). */
+    @Synchronized
+    fun clearFinished() {
+        val items = load().filterNot { it.status == QueueStatus.DONE }
+        save(items)
+    }
+
+    private fun save(items: List<QueueItem>) {
+        val array = JSONArray()
+        for (item in items) array.put(toJson(item))
+        prefs.edit().putString(KEY_QUEUE, array.toString()).apply()
+    }
+
+    private fun toJson(item: QueueItem): JSONObject = JSONObject().apply {
+        put("id", item.id)
+        put("pageUrl", item.pageUrl)
+        put("title", item.title)
+        put("quality", item.quality.name)
+        put("fileName", item.fileName)
+        put("subfolder", item.subfolder)
+        put("status", item.status.name)
+        put("bytesDownloaded", item.bytesDownloaded)
+        put("totalBytes", item.totalBytes)
+        if (item.error != null) put("error", item.error)
+    }
+
+    private fun fromJson(json: JSONObject): QueueItem = QueueItem(
+        id = json.optString("id"),
+        pageUrl = json.optString("pageUrl"),
+        title = json.optString("title"),
+        quality = try {
+            DownloadQuality.valueOf(json.optString("quality", "BEST"))
+        } catch (e: IllegalArgumentException) {
+            DownloadQuality.BEST
+        },
+        fileName = json.optString("fileName"),
+        subfolder = json.optString("subfolder"),
+        status = try {
+            QueueStatus.valueOf(json.optString("status", "QUEUED"))
+        } catch (e: IllegalArgumentException) {
+            QueueStatus.QUEUED
+        },
+        bytesDownloaded = json.optLong("bytesDownloaded"),
+        totalBytes = json.optLong("totalBytes"),
+        error = if (json.has("error")) json.optString("error") else null
+    )
+
+    companion object {
+        private const val PREFS_NAME = "litetube_download_queue"
+        private const val KEY_QUEUE = "queue"
+        const val MAX_ITEMS = 20
+    }
+}

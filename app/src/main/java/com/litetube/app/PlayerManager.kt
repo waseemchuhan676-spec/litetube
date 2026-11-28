@@ -6,6 +6,7 @@ import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.ui.PlayerView
 import okhttp3.OkHttpClient
 
@@ -18,29 +19,56 @@ import okhttp3.OkHttpClient
  */
 class PlayerManager(context: Context, okHttpClient: OkHttpClient) {
 
-    private val dataSourceFactory = OkHttpDataSource.Factory(okHttpClient)
-        .setUserAgent("Mozilla/5.0 (Linux; Android 10) LittleTube/1.0")
+    val player: ExoPlayer = createPlayer(context, okHttpClient)
 
-    private val loadControl = DefaultLoadControl.Builder()
-        .setBufferDurationsMs(
-            /* minBufferMs = */ 15_000,
-            /* maxBufferMs = */ 30_000,
-            /* bufferForPlaybackMs = */ 2_500,
-            /* bufferForPlaybackAfterRebufferMs = */ 5_000
-        )
-        .build()
-
-    val player: ExoPlayer = ExoPlayer.Builder(context)
-        .setLoadControl(loadControl)
-        .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
-        .build()
+    /** One shared player factory (v1.13.0, §1): the Activity player
+     *  and the background service must sound identical, so both build
+     *  their ExoPlayer here — same buffer tuning, same browser headers.
+     *  Two players never run together (see MainActivity.playAsMusic /
+     *  PlaybackService). */
+    companion object {
+        /** [trackSelector] is only used by the background service
+         *  (§1), which disables the video renderer for audio-only. */
+        fun createPlayer(
+            context: Context,
+            okHttpClient: OkHttpClient,
+            trackSelector: DefaultTrackSelector? = null
+        ): ExoPlayer {
+            val dataSourceFactory = OkHttpDataSource.Factory(okHttpClient)
+                .setUserAgent("Mozilla/5.0 (Linux; Android 10) LittleTube/1.0")
+            val loadControl = DefaultLoadControl.Builder()
+                .setBufferDurationsMs(
+                    /* minBufferMs = */ 15_000,
+                    /* maxBufferMs = */ 30_000,
+                    /* bufferForPlaybackMs = */ 2_500,
+                    /* bufferForPlaybackAfterRebufferMs = */ 5_000
+                )
+                .build()
+            val builder = ExoPlayer.Builder(context)
+                .setLoadControl(loadControl)
+                .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+            if (trackSelector != null) builder.setTrackSelector(trackSelector)
+            return builder.build()
+        }
+    }
 
     fun bind(view: PlayerView) {
         view.player = player
     }
 
     fun playUrl(url: String) {
-        player.setMediaItem(MediaItem.fromUri(url))
+        playUrl(url, emptyList())
+    }
+
+    /** Plays [url] with optional subtitle tracks (v1.13.0, §6b).
+     *  VTT only (what the extractor returns); the first config is the
+     *  default (C.SELECTION_FLAG_DEFAULT). */
+    fun playUrl(url: String, subtitles: List<MediaItem.SubtitleConfiguration>) {
+        val mediaItem = MediaItem.Builder()
+            .setUri(url)
+            .setSubtitleConfigurations(subtitles)
+            .build()
+        player.setMediaItem(mediaItem)
         player.prepare()
         player.play()
     }

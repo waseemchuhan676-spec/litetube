@@ -145,7 +145,8 @@ class SettingsActivity : AppCompatActivity() {
             getString(R.string.quality_1080),
             getString(R.string.quality_720),
             getString(R.string.quality_480),
-            getString(R.string.quality_360)
+            getString(R.string.quality_360),
+            getString(R.string.quality_144)
         )
         spinner.adapter = ArrayAdapter(
             this,
@@ -169,7 +170,8 @@ class SettingsActivity : AppCompatActivity() {
                     1 -> DownloadQuality.P1080
                     2 -> DownloadQuality.P720
                     3 -> DownloadQuality.P480
-                    else -> DownloadQuality.P360
+                    4 -> DownloadQuality.P360
+                    else -> DownloadQuality.P144
                 }
             }
 
@@ -184,6 +186,7 @@ class SettingsActivity : AppCompatActivity() {
         DownloadQuality.P720 -> 2
         DownloadQuality.P480 -> 3
         DownloadQuality.P360 -> 4
+        DownloadQuality.P144 -> 5
         DownloadQuality.AUDIO -> 0
     }
 

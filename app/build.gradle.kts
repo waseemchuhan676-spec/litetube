@@ -11,8 +11,8 @@ android {
         applicationId = "com.litetube.app"
         minSdk = 21
         targetSdk = 34
-        versionCode = 13
-        versionName = "1.12.0"
+        versionCode = 14
+        versionName = "1.13.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -87,8 +87,18 @@ dependencies {
     implementation("androidx.media3:media3-ui:$media3Version")
     implementation("androidx.media3:media3-exoplayer-dash:$media3Version")
     implementation("androidx.media3:media3-exoplayer-hls:$media3Version")
+    // MediaSession for background audio (v1.13.0, §1): the PlaybackService
+    // owns the player while "Play as Music" is active. Same version as
+    // the other Media3 artifacts.
+    implementation("androidx.media3:media3-session:$media3Version")
     // OkHttp-backed data source so stream URLs can carry a User-Agent header.
     implementation("androidx.media3:media3-datasource-okhttp:$media3Version")
+
+    // WorkManager for the download queue (v1.13.0, §5): sequential
+    // one-file-at-a-time downloads that survive the app being killed,
+    // with pause/resume and automatic retry. No Room: the queue lives
+    // in SharedPreferences like the search/watch history.
+    implementation("androidx.work:work-runtime-ktx:2.9.0")
 
     // NewPipeExtractor: client-side stream resolution, no proxy, no server.
     // Pinned to a verified JitPack release; bump this one line when YouTube

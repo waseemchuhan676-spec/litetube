@@ -108,5 +108,73 @@
     <string name="download_quality_title">Download quality</string>
     <string name="download_size_mb">~%1$d MB</string>
     <string name="download_size_kb">~%1$d KB</string>
+    <string name="download_size_exact_mb">%1$d MB</string>
+    <string name="download_size_exact_kb">%1$d KB</string>
     <string name="download_audio_bitrate">%1$d kbps</string>
+    <!-- 144p option (v1.13.0, §7): smallest file, for metered data. -->
+    <string name="quality_144">144p</string>
+    <!-- Download sheet rows (v1.13.0, §3): rename + folder override. -->
+    <string name="sheet_rename_label">File name</string>
+    <string name="sheet_folder_label">Save in folder</string>
+    <string name="sheet_free_space">Free space: %1$s</string>
+    <!-- Background audio (v1.13.0, §1): explicit opt-in only. -->
+    <string name="play_as_music">Play as music</string>
+    <string name="status_playing_background">Playing audio in background.</string>
+    <string name="status_no_audio_stream">No audio stream for this video.</string>
+    <string name="stop_background_audio">Stop background audio</string>
+    <string name="background_audio_playing">Audio playing in background</string>
+    <string name="background_audio_stopped">Background audio stopped</string>
+    <string name="background_audio_channel">Background audio</string>
+    <!-- Watch history + resume (v1.13.0, §4): local only, no account. -->
+    <string name="history_continue_watching">Continue watching</string>
+    <string name="history_resumed">Resumed from %1$s</string>
+    <string name="history_clear">Clear watch history</string>
+    <string name="history_cleared">Watch history cleared.</string>
+    <!-- My Files manager (v1.13.0, §2): core only, no convert/private. -->
+    <string name="files_title">My Files</string>
+    <string name="files_tab_downloads">Downloads</string>
+    <string name="files_tab_videos">Videos</string>
+    <string name="files_tab_music">Music</string>
+    <string name="files_empty">No downloads yet.</string>
+    <string name="files_play">Play</string>
+    <string name="files_rename">Rename</string>
+    <string name="files_delete">Delete</string>
+    <string name="files_share">Share</string>
+    <string name="files_rename_title">Rename file</string>
+    <string name="files_delete_title">Delete this file?</string>
+    <string name="files_delete_confirm">Delete</string>
+    <string name="files_cancel">Cancel</string>
+    <string name="files_renamed">Renamed.</string>
+    <string name="files_deleted">Deleted.</string>
+    <string name="files_open_system">Open system Downloads</string>
+    <string name="files_queue">Download queue</string>
+    <!-- Download queue (v1.13.0, §5): sequential, one file at a time. -->
+    <string name="queue_empty">Queue is empty.</string>
+    <string name="queue_clear_finished">Clear finished</string>
+    <string name="queue_pause">Pause</string>
+    <string name="queue_resume">Resume</string>
+    <string name="queue_remove">Remove</string>
+    <string name="queue_queued">Queued</string>
+    <string name="queue_downloading">Downloading… %1$d%%</string>
+    <string name="queue_paused">Paused</string>
+    <string name="queue_failed">Failed: %1$s</string>
+    <string name="queue_done">Done</string>
+    <string name="queue_added">Added to the download queue.</string>
+    <string name="playlist_download_title">Download playlist?</string>
+    <string name="playlist_download_message">%1$d videos will download one by one.</string>
+    <string name="playlist_enqueued">Playlist added to the download queue.</string>
+    <string name="playlist_empty">No videos found in this playlist.</string>
+    <string name="queue_not_enough_space">Not enough free space for this playlist.</string>
+    <!-- Player lock + custom speed (v1.13.0, §6a). -->
+    <string name="player_lock">Lock screen</string>
+    <string name="player_unlock">Unlock screen</string>
+    <string name="player_locked">Screen locked</string>
+    <string name="player_unlocked">Screen unlocked</string>
+    <string name="speed_custom">Custom speed</string>
+    <string name="speed_custom_hint">0.25 – 3.0</string>
+    <!-- Subtitles (v1.13.0, §6b). -->
+    <string name="download_subtitle">Subtitles (.vtt)</string>
+    <string name="subtitle_no_captions">No subtitles for this video.</string>
+    <string name="subtitle_saved">Subtitles saved.</string>
+    <string name="subtitle_downloading">Downloading subtitles…</string>
 </resources>

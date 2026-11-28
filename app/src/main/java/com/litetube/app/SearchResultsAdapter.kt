@@ -47,11 +47,29 @@ class SearchResultsAdapter(
     private val onMenuClick: (VideoItem, View) -> Unit,
     private val onDownloadClick: (VideoItem) -> Unit,
     private val thumbnailLoader: ThumbnailLoader
-) : RecyclerView.Adapter<SearchResultsAdapter.ResultViewHolder>() {
+) : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
 
     private var items: List<VideoItem> = emptyList()
+    /** "Continue watching" section (v1.13.0, §4): header text + the
+     *  history cards above the feed. Empty when there is no history. */
+    private var headerText: String? = null
+    private var headerItems: List<VideoItem> = emptyList()
 
     fun submit(newItems: List<VideoItem>) {
+        headerText = null
+        headerItems = emptyList()
+        items = newItems
+        notifyDataSetChanged()
+    }
+
+    /** Feed with a header section on top (v1.13.0, §4). */
+    fun submitWithHeader(
+        header: String,
+        headerItems: List<VideoItem>,
+        newItems: List<VideoItem>
+    ) {
+        headerText = header
+        this.headerItems = headerItems
         items = newItems
         notifyDataSetChanged()
     }
@@ -64,57 +82,86 @@ class SearchResultsAdapter(
         val menuButton: ImageButton = view.findViewById(R.id.rowMenuButton)
     }
 
-    override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): ResultViewHolder {
-        val view = LayoutInflater.from(parent.context)
-            .inflate(R.layout.item_result, parent, false)
-        return ResultViewHolder(view)
+    class HeaderViewHolder(view: View) : RecyclerView.ViewHolder(view) {
+        val title: TextView = view.findViewById(R.id.sectionHeaderTitle)
     }
 
-    override fun onBindViewHolder(holder: ResultViewHolder, position: Int) {
-        val item = items[position]
-        thumbnailLoader.load(item.thumbnailUrl, holder.thumbnail)
-        holder.title.text = item.title
+    /** The video at [position], or null for the header row itself. */
+    private fun itemAt(position: Int): VideoItem? {
+        val headerCount = if (headerText != null) 1 else 0
+        return when {
+            position < headerCount -> null
+            position < headerCount + headerItems.size ->
+                headerItems[position - headerCount]
+            else -> items.getOrNull(position - headerCount - headerItems.size)
+        }
+    }
+
+    override fun getItemViewType(position: Int): Int =
+        if (headerText != null && position == 0) VIEW_TYPE_HEADER else VIEW_TYPE_ITEM
+
+    override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
+        return if (viewType == VIEW_TYPE_HEADER) {
+            val view = LayoutInflater.from(parent.context)
+                .inflate(R.layout.item_section_header, parent, false)
+            HeaderViewHolder(view)
+        } else {
+            val view = LayoutInflater.from(parent.context)
+                .inflate(R.layout.item_result, parent, false)
+            ResultViewHolder(view)
+        }
+    }
+
+    override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
+        if (holder is HeaderViewHolder) {
+            holder.title.text = headerText
+            return
+        }
+        val resultHolder = holder as ResultViewHolder
+        val item = itemAt(position) ?: return
+        thumbnailLoader.load(item.thumbnailUrl, resultHolder.thumbnail)
+        resultHolder.title.text = item.title
         val duration = formatDuration(item.durationSeconds)
-        holder.meta.text = if (duration.isEmpty()) {
+        resultHolder.meta.text = if (duration.isEmpty()) {
             item.uploader
         } else {
             "${item.uploader} • $duration"
         }
-        holder.itemView.setOnClickListener { onItemClick(item) }
-        holder.downloadButton.setOnClickListener { onDownloadClick(item) }
-        holder.menuButton.setOnClickListener { onMenuClick(item, it) }
+        resultHolder.itemView.setOnClickListener { onItemClick(item) }
+        resultHolder.downloadButton.setOnClickListener { onDownloadClick(item) }
+        resultHolder.menuButton.setOnClickListener { onMenuClick(item, it) }
         // D-Pad: RIGHT walks card -> download icon -> ⋮ button (the XML
         // nextFocusRight is the same route; this is the deterministic
         // fallback). LEFT walks back the same way.
-        holder.itemView.setOnKeyListener { _, keyCode, event ->
+        resultHolder.itemView.setOnKeyListener { _, keyCode, event ->
             if (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT &&
                 event.action == KeyEvent.ACTION_DOWN
             ) {
-                holder.downloadButton.requestFocus()
+                resultHolder.downloadButton.requestFocus()
                 true
             } else {
                 false
             }
         }
-        holder.downloadButton.setOnKeyListener { _, keyCode, event ->
+        resultHolder.downloadButton.setOnKeyListener { _, keyCode, event ->
             if (event.action != KeyEvent.ACTION_DOWN) return@setOnKeyListener false
             when (keyCode) {
                 KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                    holder.menuButton.requestFocus()
+                    resultHolder.menuButton.requestFocus()
                     true
                 }
                 KeyEvent.KEYCODE_DPAD_LEFT -> {
-                    holder.itemView.requestFocus()
+                    resultHolder.itemView.requestFocus()
                     true
                 }
                 else -> false
             }
         }
-        holder.menuButton.setOnKeyListener { _, keyCode, event ->
+        resultHolder.menuButton.setOnKeyListener { _, keyCode, event ->
             if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT &&
                 event.action == KeyEvent.ACTION_DOWN
             ) {
-                holder.downloadButton.requestFocus()
+                resultHolder.downloadButton.requestFocus()
                 true
             } else {
                 false
@@ -122,5 +169,11 @@ class SearchResultsAdapter(
         }
     }
 
-    override fun getItemCount(): Int = items.size
+    override fun getItemCount(): Int =
+        items.size + headerItems.size + if (headerText != null) 1 else 0
+
+    companion object {
+        private const val VIEW_TYPE_HEADER = 0
+        private const val VIEW_TYPE_ITEM = 1
+    }
 }
