@@ -475,7 +475,7 @@ class MainActivity : AppCompatActivity() {
         val focused = currentFocus ?: return false
         if (focused is EditText || focused is Spinner) return true
         return when (focused.id) {
-            R.id.exo_progress,
+            androidx.media3.ui.R.id.exo_progress,
             R.id.bottomHome, R.id.bottomShorts, R.id.bottomGame,
             R.id.bottomFiles, R.id.bottomMe -> true
             else -> false
@@ -492,7 +492,7 @@ class MainActivity : AppCompatActivity() {
      *  Best-effort: on a touch device requestFocus() returns false and
      *  nothing changes. */
     private fun focusPlayPauseButton(willPlay: Boolean) {
-        val id = if (willPlay) R.id.exo_pause else R.id.exo_play
+        val id = if (willPlay) androidx.media3.ui.R.id.exo_pause else androidx.media3.ui.R.id.exo_play
         playerView.findViewById<View>(id)?.requestFocus()
     }
 
@@ -752,8 +752,8 @@ class MainActivity : AppCompatActivity() {
      *  loss would re-show the controller in a hide→reshow loop. */
     private fun setupControllerFocusHandling() {
         val controllerButtons = listOfNotNull(
-            playerView.findViewById<View>(R.id.exo_play),
-            playerView.findViewById<View>(R.id.exo_pause),
+            playerView.findViewById<View>(androidx.media3.ui.R.id.exo_play),
+            playerView.findViewById<View>(androidx.media3.ui.R.id.exo_pause),
             playerView.findViewById<View>(R.id.playerDownloadButton),
             playerView.findViewById<View>(R.id.playerShareButton),
             playerView.findViewById<View>(R.id.playerFullscreenButton),
@@ -793,7 +793,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun resetPlaybackSpeed() {
-        currentSpeedIndex = PLAYBACK_SPEEDS.indexOf(1f)
+        currentSpeedIndex = PLAYBACK_SPEEDS.indexOfFirst { it == 1f }
         playerManager.setPlaybackSpeed(1f)
         if (::playerSpeedButton.isInitialized) updateSpeedButton()
     }
