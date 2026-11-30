@@ -112,7 +112,12 @@ dependencies {
     // Firebase project litetube-4e2d1. No code changes needed — Analytics
     // auto-initialises via the google-services plugin + FirebaseInitProvider.
     // BoM pins all Firebase artifacts to one tested version set.
-    implementation(platform("com.google.firebase:firebase-bom:35.2.0"))
+    // Pinned to 33.16.0 (last BoM whose firebase-analytics is minSdk 21):
+    // BoM 35.x maps analytics 24.0.0 (minSdk 24) and BoM 34.x maps
+    // analytics 23.x with minSdk-23 transitive deps — both break the
+    // manifest merge on this app's minSdk 21. Do NOT raise without
+    // raising the app's minSdk first.
+    implementation(platform("com.google.firebase:firebase-bom:33.16.0"))
     implementation("com.google.firebase:firebase-analytics")
 
     // Desugaring runtime for minSdk 21 (see compileOptions note above).
