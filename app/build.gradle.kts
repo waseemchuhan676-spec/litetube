@@ -1,6 +1,9 @@
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
+    // Firebase Analytics (v1.13.1): reads app/google-services.json
+    // (Firebase project litetube-4e2d1, GA property "LiteTube").
+    id("com.google.gms.google-services")
 }
 
 android {
@@ -11,8 +14,8 @@ android {
         applicationId = "com.litetube.app"
         minSdk = 21
         targetSdk = 34
-        versionCode = 14
-        versionName = "1.13.0"
+        versionCode = 15
+        versionName = "1.13.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -104,6 +107,13 @@ dependencies {
     // Pinned to a verified JitPack release; bump this one line when YouTube
     // changes break extraction (that is the only maintenance this app needs).
     implementation("com.github.TeamNewPipe:NewPipeExtractor:v0.26.5")
+
+    // Firebase Analytics (v1.13.1): GA property "LiteTube" (566184068),
+    // Firebase project litetube-4e2d1. No code changes needed — Analytics
+    // auto-initialises via the google-services plugin + FirebaseInitProvider.
+    // BoM pins all Firebase artifacts to one tested version set.
+    implementation(platform("com.google.firebase:firebase-bom:35.2.0"))
+    implementation("com.google.firebase:firebase-analytics")
 
     // Desugaring runtime for minSdk 21 (see compileOptions note above).
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs_nio:2.0.4")
