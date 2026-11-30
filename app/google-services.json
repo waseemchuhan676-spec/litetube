@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "713221902196",
+    "project_id": "litetube-4e2d1",
+    "storage_bucket": "litetube-4e2d1.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:713221902196:android:43391a8924bada7d092621",
+        "android_client_info": {
+          "package_name": "com.litetube.app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDWgVuK6Fzr3LQV08cg9pt6L3AWmHBkNIQ"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
