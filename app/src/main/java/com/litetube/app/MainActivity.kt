@@ -3,7 +3,9 @@ package com.litetube.app
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.DownloadManager
+import android.app.PictureInPictureParams
 import android.app.UiModeManager
+import android.media.AudioManager
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
@@ -27,6 +29,7 @@ import android.view.GestureDetector
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
@@ -54,16 +57,21 @@ import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
 import androidx.media3.ui.PlayerView
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import androidx.work.WorkManager
 import com.google.android.material.bottomsheet.BottomSheetDialog
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlin.math.abs
 import okhttp3.OkHttpClient
 import java.util.Locale
 import java.util.concurrent.TimeUnit
@@ -78,8 +86,8 @@ import org.schabi.newpipe.extractor.stream.VideoStream
  *
  * Search extras (v1.1.0): while typing, YouTube suggestions merged with
  * the user's own recent searches show under the search bar; after a video
- * loads, only its title and uploader show below the player (v1.12.0:
- * the related list is gone — the feed already shows videos).
+ * loads, its title, uploader and the related-videos list show below
+ * the player (v1.13.3: the list is back after its v1.12.0 removal).
  *
  * Voice search (v1.2.0): the mic button in the search bar listens with
  * SpeechRecognizer and searches what was heard, exactly like typed text.
@@ -133,6 +141,19 @@ import org.schabi.newpipe.extractor.stream.VideoStream
  * activity only calls installPendingUpdate() on resume: after the user
  * returns from the "Install unknown apps" settings screen, the
  * already-downloaded APK installs at once instead of re-downloading.
+ *
+ * Player extras (v1.13.3): the related-videos list is back under the
+ * player (it was removed in v1.12.0); fullscreen rotates to landscape
+ * and survives rotation (configChanges + saved state); tapping a card
+ * shows its thumbnail as a poster at once while streams resolve, the
+ * player is pre-warmed after the home feed loads and the start buffer
+ * is 1 s; the controller hides after 2 s and the first tap on a playing
+ * video only reveals it; quality / subtitles / picture-in-picture live
+ * in the bar's ⋮ menu; a Player.Listener shows an error overlay with
+ * Retry (one automatic retry on transient network errors); volume and
+ * brightness are vertical swipes on the right / left third of the
+ * video; when a video ends, an end screen counts down 5 s to the next
+ * related video (cancellable, never silent autoplay).
  */
 class MainActivity : AppCompatActivity() {
 
@@ -253,6 +274,102 @@ class MainActivity : AppCompatActivity() {
     /** True on an Android TV / Fire TV box (UiModeManager): the lock
      *  button pins the controller there instead of the orientation. */
     private var isTelevision = false
+    /** Related videos under the player (v1.13.3): the same cards as the
+     *  feed, fed by the already-resolved streams.relatedItems. */
+    private lateinit var relatedHeader: TextView
+    private lateinit var relatedList: RecyclerView
+    private lateinit var relatedAdapter: SearchResultsAdapter
+    /** Instant poster (v1.13.3): the tapped card's thumbnail, shown
+     *  while streams resolve; hidden on READY / first frame. */
+    private lateinit var playerPoster: ImageView
+    /** Playback error overlay + Retry (v1.13.3). */
+    private lateinit var playerErrorOverlay: View
+    private lateinit var playerErrorText: TextView
+    /** End screen (v1.13.3): next related video + 5 s countdown. */
+    private lateinit var endScreenOverlay: View
+    private lateinit var upNextTitle: TextView
+    private lateinit var upNextCountdown: TextView
+    private var endScreenJob: Job? = null
+    /** The video the end screen offers (v1.13.3). */
+    private var pendingNextVideo: VideoItem? = null
+    /** Volume/brightness swipe indicator (v1.13.3). */
+    private lateinit var gestureIndicator: TextView
+    private val hideGestureIndicatorRunnable = Runnable {
+        if (::gestureIndicator.isInitialized) gestureIndicator.visibility = View.GONE
+    }
+    /** Current playback quality + subtitle choice (v1.13.3): the
+     *  media item is rebuilt from these at the current position
+     *  whenever either changes. */
+    private var currentQuality: PlaybackQuality = PlaybackQuality.Auto
+    private var currentSubtitle: MediaItem.SubtitleConfiguration? = null
+    /** One automatic retry per resolve, on transient network errors
+     *  only (v1.13.3); reset by playBestStream for each new video. */
+    private var playerAutoRetried = false
+    /** Player pre-warm job (v1.13.3, §3): building the ExoPlayer on a
+     *  background thread after the home feed loads. */
+    private var prewarmJob: Job? = null
+    /** Position to seek to once the restored / retried video is Ready
+     *  (v1.13.3): rotation restore and mid-playback retry share it. */
+    private var pendingSeekMs: Long? = null
+    /** True when a restored video was fullscreen (v1.13.3). */
+    private var pendingRestoreFullscreen = false
+    /** Volume/brightness swipe state (v1.13.3): which third the drag
+     *  started in, and the values it started from. */
+    private var swipeGesture = SwipeGesture.NONE
+    private var swipePassedToParent = false
+    private var swipeStartX = 0f
+    private var swipeStartY = 0f
+    private var swipeStartVolume = 0
+    private var swipeStartBrightness = 0.5f
+    private var audioManager: AudioManager? = null
+    /** The Player.Listener (v1.13.3): first frame, end of video and
+     *  playback errors. Attached once per player in
+     *  attachPlayerListener(). */
+    private val playerListener = object : Player.Listener {
+        override fun onPlaybackStateChanged(playbackState: Int) {
+            if (playbackState == Player.STATE_READY) hidePlayerPoster()
+            if (playbackState == Player.STATE_ENDED) onVideoEnded()
+        }
+
+        override fun onRenderedFirstFrame() {
+            hidePlayerPoster()
+        }
+
+        override fun onPlayerError(error: PlaybackException) {
+            // One automatic retry on a transient network error (a
+            // dropped connection mid-video); anything else — a 403, a
+            // dead stream — shows the error overlay with Retry at once.
+            val transient = error.errorCode ==
+                PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
+                error.errorCode ==
+                PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT
+            if (transient && !playerAutoRetried && currentStreams != null) {
+                playerAutoRetried = true
+                lifecycleScope.launch {
+                    delay(1500)
+                    if (currentStreams != null && playerReady) retryCurrentVideo()
+                }
+            } else {
+                showPlayerError(getString(R.string.player_error_playback))
+            }
+        }
+    }
+
+    /** Playback quality choice (v1.13.3): Auto is the old behaviour
+     *  (best progressive ≤1080p, DASH manifest, first stream); a
+     *  Progressive height plays that exact combined stream; a Dash
+     *  height plays the DASH manifest with the track selector pinned
+     *  to that height (only offered when selectDash finds the pair);
+     *  AudioOnly plays the best audio stream. */
+    private sealed interface PlaybackQuality {
+        data object Auto : PlaybackQuality
+        data class Progressive(val height: Int) : PlaybackQuality
+        data class Dash(val height: Int) : PlaybackQuality
+        data object AudioOnly : PlaybackQuality
+    }
+
+    /** Volume/brightness swipe zones (v1.13.3). */
+    private enum class SwipeGesture { NONE, VOLUME, BRIGHTNESS }
 
     companion object {
         private const val LEGACY_STORAGE_REQUEST = 1001
@@ -280,8 +397,28 @@ class MainActivity : AppCompatActivity() {
         private const val QUERY_MUSIC = "music"
         private const val QUERY_ACTION = "action movie trailers"
         private const val QUERY_GAMING = "gaming videos"
-        /** Controller auto-hide (layout show_timeout="3000"). */
-        private const val CONTROLLER_TIMEOUT_MS = 3000
+        /** Controller auto-hide (layout show_timeout="2000"). */
+        private const val CONTROLLER_TIMEOUT_MS = 2000
+        /** "More" (⋮) menu item ids (v1.13.3): quality, subtitles, PiP. */
+        private const val MENU_QUALITY_AUTO = 101
+        private const val MENU_QUALITY_1080 = 102
+        private const val MENU_QUALITY_720 = 103
+        private const val MENU_QUALITY_480 = 104
+        private const val MENU_QUALITY_360 = 105
+        private const val MENU_QUALITY_AUDIO = 106
+        private const val MENU_SUBTITLE_OFF = 201
+        private const val MENU_SUBTITLE_BASE = 210
+        private const val MENU_PIP = 301
+        /** End-screen countdown before the next video plays (v1.13.3). */
+        private const val END_SCREEN_COUNTDOWN_SECONDS = 5
+        /** Saved-state keys for the rotation / process-death restore
+         *  (v1.13.3): the video URL + position + fullscreen flag. */
+        private const val KEY_RESTORE_URL = "restore_url"
+        private const val KEY_RESTORE_TITLE = "restore_title"
+        private const val KEY_RESTORE_UPLOADER = "restore_uploader"
+        private const val KEY_RESTORE_THUMBNAIL = "restore_thumbnail"
+        private const val KEY_RESTORE_POSITION_MS = "restore_position_ms"
+        private const val KEY_RESTORE_FULLSCREEN = "restore_fullscreen"
         /** "Continue watching" cards at the top of the home feed
          *  (v1.13.0, §4); the row is omitted when history is empty. */
         private const val MAX_CONTINUE_WATCHING = 5
@@ -316,6 +453,13 @@ class MainActivity : AppCompatActivity() {
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 when {
+                    // In picture-in-picture the system owns BACK (it
+                    // expands or closes the PiP window); never close
+                    // the player from here (v1.13.3).
+                    Build.VERSION.SDK_INT >= 26 && isInPictureInPictureMode -> {
+                        isEnabled = false
+                        onBackPressedDispatcher.onBackPressed()
+                    }
                     isFullscreen -> setFullscreen(false)
                     isVideoLoaded() -> closePlayer()
                     else -> { isEnabled = false; onBackPressedDispatcher.onBackPressed() }
@@ -329,6 +473,11 @@ class MainActivity : AppCompatActivity() {
         // frame. It is built lazily by ensurePlayerManager() on the
         // first video instead (playBestStream / handleLocalFileIntent).
         playerView = findViewById(R.id.playerView)
+        // Rebuffering shows the spinner while playing (v1.13.3): the
+        // layout never configured show_buffering, so a stall looked
+        // like a frozen player.
+        playerView.setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
+        audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         downloader = GalleryDownloader(this, okHttpClient)
         searchHistory = SearchHistory(this)
         watchHistory = WatchHistory(this)
@@ -351,16 +500,47 @@ class MainActivity : AppCompatActivity() {
         val resultsList = findViewById<RecyclerView>(R.id.resultsList)
         resultsList.layoutManager = LinearLayoutManager(this)
         resultsAdapter = SearchResultsAdapter(
-            onItemClick = { item ->
-                // The card's thumbnail is what the history entry shows.
-                currentThumbnailUrl = item.thumbnailUrl
-                lifecycleScope.launch { repository.loadStream(item.url) }
-            },
+            onItemClick = { item -> loadVideo(item) },
             onMenuClick = { item, anchor -> showRowMenu(item, anchor) },
             onDownloadClick = { item -> downloadRowVideo(item) },
             thumbnailLoader = thumbnailLoader
         )
         resultsList.adapter = resultsAdapter
+
+        // Related videos under the player (v1.13.3): the same cards as
+        // the feed, fed by streams.relatedItems in the Ready branch.
+        // A related tap is the same path as a feed tap (loadVideo).
+        relatedHeader = findViewById(R.id.relatedHeader)
+        relatedList = findViewById<RecyclerView>(R.id.relatedList)
+        relatedList.layoutManager = LinearLayoutManager(this)
+        relatedAdapter = SearchResultsAdapter(
+            onItemClick = { item -> loadVideo(item) },
+            onMenuClick = { item, anchor -> showRowMenu(item, anchor) },
+            onDownloadClick = { item -> downloadRowVideo(item) },
+            thumbnailLoader = thumbnailLoader
+        )
+        relatedList.adapter = relatedAdapter
+
+        // Instant poster + overlays (v1.13.3) inside the player frame.
+        playerPoster = findViewById(R.id.playerPoster)
+        playerErrorOverlay = findViewById(R.id.playerErrorOverlay)
+        playerErrorText = findViewById(R.id.playerErrorText)
+        findViewById<Button>(R.id.playerRetryButton).setOnClickListener {
+            retryCurrentVideo()
+        }
+        endScreenOverlay = findViewById(R.id.endScreenOverlay)
+        upNextTitle = findViewById(R.id.upNextTitle)
+        upNextCountdown = findViewById(R.id.upNextCountdown)
+        endScreenOverlay.setOnClickListener {
+            pendingNextVideo?.let { playRelatedVideo(it) }
+        }
+        findViewById<Button>(R.id.upNextPlayNowButton).setOnClickListener {
+            pendingNextVideo?.let { playRelatedVideo(it) }
+        }
+        findViewById<Button>(R.id.upNextCancelButton).setOnClickListener {
+            hideEndScreen()
+        }
+        gestureIndicator = findViewById(R.id.gestureIndicator)
 
         // VidMate-style scroll hide (v1.8.0): scrolling the home feed
         // down hides the search row, the category chips and the social
@@ -493,6 +673,60 @@ class MainActivity : AppCompatActivity() {
         }
         // Home feed: suggested videos on launch, YouTube/VidMate-style.
         loadHomeFeed()
+        // Rotation / process-death restore (v1.13.3): the activity was
+        // killed with a video loaded — show its poster at once and
+        // re-resolve it; the Ready branch seeks to the saved position
+        // and restores fullscreen.
+        savedInstanceState?.getString(KEY_RESTORE_URL)?.let { url ->
+            pendingSeekMs =
+                savedInstanceState.getLong(KEY_RESTORE_POSITION_MS, 0)
+                    .takeIf { it > 0 }
+            pendingRestoreFullscreen =
+                savedInstanceState.getBoolean(KEY_RESTORE_FULLSCREEN, false)
+            currentThumbnailUrl =
+                savedInstanceState.getString(KEY_RESTORE_THUMBNAIL).orEmpty()
+            videoTitle.text = savedInstanceState.getString(KEY_RESTORE_TITLE).orEmpty()
+            videoMeta.text = savedInstanceState.getString(KEY_RESTORE_UPLOADER).orEmpty()
+            playerView.visibility = View.VISIBLE
+            feedSection.visibility = View.GONE
+            playerSection.visibility = View.VISIBLE
+            showPlayerPoster(currentThumbnailUrl)
+            lifecycleScope.launch { repository.loadStream(url) }
+        }
+    }
+
+    /** Saves the playing video across rotation / process death
+     *  (v1.13.3): with configChanges the rotation itself no longer
+     *  recreates the activity, but a killed process still needs the
+     *  URL + position to resume the same video. */
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        val streams = currentStreams ?: return
+        outState.putString(KEY_RESTORE_URL, streams.pageUrl)
+        outState.putString(KEY_RESTORE_TITLE, streams.title)
+        outState.putString(KEY_RESTORE_UPLOADER, streams.uploader)
+        outState.putString(KEY_RESTORE_THUMBNAIL, currentThumbnailUrl)
+        if (playerReady) {
+            outState.putLong(
+                KEY_RESTORE_POSITION_MS,
+                playerManager.player.currentPosition
+            )
+        }
+        outState.putBoolean(KEY_RESTORE_FULLSCREEN, isFullscreen)
+    }
+
+    /** Rotation with configChanges (v1.13.3): the activity is NOT
+     *  recreated, so playback survives — only the fullscreen frame
+     *  height needs recomputing for the new screen size. */
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (isFullscreen) {
+            val metrics = resources.displayMetrics
+            val screenHeightDp = (metrics.heightPixels / metrics.density).toInt()
+            playerFrame.layoutParams.height =
+                dpToPx((screenHeightDp - 32).coerceAtLeast(PLAYER_HEIGHT_DP))
+            playerFrame.requestLayout()
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -533,6 +767,10 @@ class MainActivity : AppCompatActivity() {
         feedSection.visibility = View.GONE
         playerSection.visibility = View.VISIBLE
         playerView.findViewById<View>(R.id.playerDownloadButton)?.visibility = View.GONE
+        hidePlayerPoster()
+        hidePlayerError()
+        hideEndScreen()
+        hideRelatedSection()
         // First video: build the player now (v1.13.2, Issue 1).
         ensurePlayerManager()
         playerManager.playUrl(uriString)
@@ -686,7 +924,9 @@ class MainActivity : AppCompatActivity() {
             // The user may have searched (or loaded a video) while the
             // feed was loading: never let the late feed overwrite search
             // results or a loaded video — only show it on a still-empty home.
-            if (searchInput.text.isNullOrBlank()) {
+            if (searchInput.text.isNullOrBlank() &&
+                playerSection.visibility != View.VISIBLE
+            ) {
                 loadingBar.visibility = View.GONE
                 if (items.isEmpty()) {
                     if (cachedFeedItems.isEmpty()) {
@@ -700,6 +940,10 @@ class MainActivity : AppCompatActivity() {
                     showHomeFeed(items)
                 }
             }
+            // The feed is on screen: warm up the player in the
+            // background, so the first tap does not pay the build cost
+            // (v1.13.3).
+            prewarmPlayer()
         }
     }
 
@@ -713,9 +957,52 @@ class MainActivity : AppCompatActivity() {
      */
     private fun ensurePlayerManager() {
         if (playerReady) return
+        // A warm-up may be mid-build on its background thread: cancel
+        // it and build synchronously instead. Its finally block releases
+        // the half-built player when it never gets claimed, so nothing
+        // leaks and exactly one player ever exists.
+        prewarmJob?.cancel()
+        prewarmJob = null
         playerManager = PlayerManager(this, okHttpClient)
         playerManager.bind(playerView)
+        attachPlayerListener()
         playerReady = true
+    }
+
+    /**
+     * Pre-builds the ExoPlayer on a background thread once the home
+     * feed has loaded (v1.13.3): the lazy-init saving from v1.13.2 is
+     * kept (nothing is built in onCreate), but the first tap no longer
+     * pays the build cost. ExoPlayer creation is safe off the main
+     * thread (it dispatches events on the main looper); only the bind
+     * runs on the main thread. A tap before the warm-up finishes goes
+     * through ensurePlayerManager(), which cancels this job.
+     */
+    private fun prewarmPlayer() {
+        if (playerReady || prewarmJob?.isActive == true) return
+        prewarmJob = lifecycleScope.launch(Dispatchers.Default) {
+            val pm = PlayerManager(this@MainActivity, okHttpClient)
+            var claimed = false
+            try {
+                withContext(Dispatchers.Main) {
+                    if (!playerReady) {
+                        playerManager = pm
+                        pm.bind(playerView)
+                        attachPlayerListener()
+                        playerReady = true
+                        claimed = true
+                    }
+                }
+            } finally {
+                if (!claimed) pm.release()
+            }
+        }
+    }
+
+    /** Attaches the Player.Listener (first frame / end / errors,
+     *  v1.13.3) to the one player, whichever path built it. */
+    private fun attachPlayerListener() {
+        playerManager.player.addListener(playerListener)
     }
 
     /** Shows [items] as the home feed and remembers them for restore. */
@@ -822,6 +1109,12 @@ class MainActivity : AppCompatActivity() {
         playerFullscreenButton = findViewById(R.id.playerFullscreenButton)
         playerFullscreenButton.setOnClickListener { setFullscreen(!isFullscreen) }
 
+        // More options (v1.13.3): quality, subtitles and PiP in a popup
+        // menu — the bar is already full without three more buttons.
+        findViewById<ImageButton>(R.id.playerMoreButton).setOnClickListener {
+            showPlayerMoreMenu(it)
+        }
+
         // Player close × (v1.11.0, P0-3): stops the video, back to the feed.
         playerCloseButton = findViewById(R.id.playerCloseButton)
         playerCloseButton.setOnClickListener { closePlayer() }
@@ -832,25 +1125,47 @@ class MainActivity : AppCompatActivity() {
         // Keep the controller visible while a remote user is on it (P0-2).
         setupControllerFocusHandling()
 
-        // Natural player gestures (v1.9.0, YouTube/VidMate style): single
-        // tap on the video toggles play/pause; double-tap left seeks
-        // -10s, double-tap right seeks +10s, double-tap middle toggles
-        // play/pause. Every toggle also flashes the centre play/pause
-        // icon (v1.12.0) so the user sees what just happened. The
-        // controller bar (play/pause, seek bar, download, share) is the
-        // only place buttons live; the centre icon and the seek pills
+        // Natural player gestures (v1.9.0, YouTube/VidMate style):
+        // single tap on the video toggles play/pause; double-tap left
+        // seeks -10s, double-tap right seeks +10s, double-tap middle
+        // toggles play/pause. Every toggle also flashes the centre
+        // play/pause icon (v1.12.0) so the user sees what just happened.
+        // The controller bar (play/pause, seek bar, download, share) is
+        // the only place buttons live; the centre icon and the seek pills
         // are feedback-only overlays, never focusable, never clickable.
         // Touches on the bar's own buttons never reach this listener
         // (Android dispatches them to the button first), so tapping
         // Download or Share can never pause the video by accident.
         // controller_hide_on_touch is false in the layout, so this
         // listener owns showing the controller after every tap.
+        //
+        // v1.13.3: the first tap on a PLAYING video whose controls are
+        // hidden only reveals the controls (YouTube behaviour) — a tap
+        // to check the time no longer pauses the video by accident; a
+        // second tap then toggles. The D-Pad CENTER path is untouched
+        // (it is the only "tap" on TV, so it still toggles).
+        // Vertical swipes are volume (right third, AudioManager) and
+        // brightness (left third, window attributes) with a transient
+        // indicator; the middle third stays a page scroll. The drag is
+        // claimed on DOWN (requestDisallowInterceptTouchEvent) so the
+        // NestedScrollView cannot steal it, and handed back the moment
+        // it turns out to be a page scroll instead.
         seekBackLabel = findViewById(R.id.seekBackLabel)
         seekForwardLabel = findViewById(R.id.seekForwardLabel)
         centerPlayPauseIcon = findViewById(R.id.centerPlayPauseIcon)
         val playerGestures = GestureDetector(this,
             object : GestureDetector.SimpleOnGestureListener() {
                 override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
+                    if (!playerReady) return true
+                    // Controls hidden while playing: this tap only shows
+                    // them. (Paused: the controller stays visible, so a
+                    // tap always toggles back to playing.)
+                    if (!playerView.isControllerFullyVisible &&
+                        playerManager.player.isPlaying
+                    ) {
+                        playerView.showController()
+                        return true
+                    }
                     val willPlay = togglePlayPause()
                     showCenterPlayPauseIcon(willPlay)
                     playerView.showController()
@@ -858,6 +1173,7 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 override fun onDoubleTap(e: MotionEvent): Boolean {
+                    if (!playerReady) return true
                     val width = playerView.width.toFloat()
                     when {
                         e.x < width / 3f -> seekBy(-10_000, seekBackLabel)
@@ -871,7 +1187,71 @@ class MainActivity : AppCompatActivity() {
                     return true
                 }
             })
-        playerView.setOnTouchListener { _, event -> playerGestures.onTouchEvent(event) }
+        playerView.setOnTouchListener { _, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    swipeGesture = SwipeGesture.NONE
+                    swipePassedToParent = false
+                    swipeStartX = event.x
+                    swipeStartY = event.y
+                    swipeStartVolume = audioManager
+                        ?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: 0
+                    val brightness = window.attributes.screenBrightness
+                    swipeStartBrightness = if (brightness < 0) 0.5f else brightness
+                    // Claim the gesture first: the NestedScrollView
+                    // would otherwise steal every vertical drag before
+                    // the swipe zones can claim it. Handed back below
+                    // when the drag turns out to be a page scroll.
+                    playerView.parent?.requestDisallowInterceptTouchEvent(true)
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (!swipePassedToParent) {
+                        if (swipeGesture == SwipeGesture.NONE) {
+                            val dx = event.x - swipeStartX
+                            val dy = event.y - swipeStartY
+                            val slop = ViewConfiguration.get(this).scaledTouchSlop
+                            if (abs(dy) > slop || abs(dx) > slop) {
+                                if (abs(dy) > abs(dx) * 1.5f) {
+                                    val width = playerView.width.toFloat()
+                                    swipeGesture = when {
+                                        swipeStartX < width / 3f ->
+                                            SwipeGesture.BRIGHTNESS
+                                        swipeStartX > width * 2f / 3f ->
+                                            SwipeGesture.VOLUME
+                                        else -> SwipeGesture.NONE
+                                    }
+                                }
+                                if (swipeGesture == SwipeGesture.NONE) {
+                                    // Not a volume/brightness swipe:
+                                    // hand the gesture back to the
+                                    // scroll view.
+                                    swipePassedToParent = true
+                                    playerView.parent
+                                        ?.requestDisallowInterceptTouchEvent(false)
+                                }
+                            }
+                        }
+                        when (swipeGesture) {
+                            SwipeGesture.VOLUME -> applyVolumeSwipe(event.y)
+                            SwipeGesture.BRIGHTNESS -> applyBrightnessSwipe(event.y)
+                            SwipeGesture.NONE -> Unit
+                        }
+                    }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    swipeGesture = SwipeGesture.NONE
+                    swipePassedToParent = false
+                }
+            }
+            // A swipe owns the touch: the tap detector must not also
+            // see the sequence as a tap. A handed-back scroll belongs
+            // to the parent. Otherwise the gesture detector decides.
+            when {
+                swipeGesture != SwipeGesture.NONE -> true
+                swipePassedToParent -> false
+                else -> playerGestures.onTouchEvent(event)
+            }
+        }
 
         bottomTabLabels = listOf(
             findViewById(R.id.bottomHomeLabel),
@@ -914,7 +1294,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** Keeps the controller visible while a remote user is on it
-     *  (v1.11.0, P0-2): the 3-second timer only runs when no controller
+     *  (v1.11.0, P0-2): the 2-second timer only runs when no controller
      *  button holds focus. Media3: a show-timeout of 0 means never hide
      *  (verify against the 1.3.1 API at build time; fallback is a very
      *  large timeout). The currentFocus guard matters: when the controller
@@ -929,7 +1309,8 @@ class MainActivity : AppCompatActivity() {
             playerView.findViewById<View>(R.id.playerFullscreenButton),
             playerView.findViewById<View>(R.id.playerSpeedButton),
             playerView.findViewById<View>(R.id.playerLockButton),
-            playerView.findViewById<View>(R.id.playerMusicButton)
+            playerView.findViewById<View>(R.id.playerMusicButton),
+            playerView.findViewById<View>(R.id.playerMoreButton)
         )
         val focusListener = View.OnFocusChangeListener { _, hasFocus ->
             if (hasFocus) {
@@ -938,7 +1319,7 @@ class MainActivity : AppCompatActivity() {
             } else {
                 val next = currentFocus
                 // Focus moved to another control (not just lost because
-                // the controller hid): restart the 3-second timer.
+                // the controller hid): restart the 2-second timer.
                 if (next != null && controllerButtons.none { it === next || it.hasFocus() }) {
                     playerView.setControllerShowTimeoutMs(CONTROLLER_TIMEOUT_MS)
                     playerView.showController()
@@ -1041,7 +1422,14 @@ class MainActivity : AppCompatActivity() {
             playerLockButton.contentDescription = getString(R.string.player_unlock)
             Toast.makeText(this, R.string.player_locked, Toast.LENGTH_SHORT).show()
         } else {
-            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            // Unlocking while still fullscreen returns to the sensor
+            // landscape the fullscreen button asked for (v1.13.3);
+            // otherwise orientation goes back to free.
+            requestedOrientation = if (isFullscreen && !isTelevision) {
+                ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            } else {
+                ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            }
             playerView.setControllerShowTimeoutMs(CONTROLLER_TIMEOUT_MS)
             playerLockButton.setImageResource(R.drawable.ic_lock_open)
             playerLockButton.contentDescription = getString(R.string.player_lock)
@@ -1050,7 +1438,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** Quietly clears a lock (no toast): the player is closing, so the
-     *  orientation must go back to free and the timeout to 3s. */
+     *  orientation must go back to free and the timeout to 2s. */
     private fun clearPlayerLockQuietly() {
         if (!isControllerLocked) return
         isControllerLocked = false
@@ -1096,10 +1484,16 @@ class MainActivity : AppCompatActivity() {
 
     /** Fullscreen player (v1.11.0, P0-2): the player fills the screen
      *  and every other control hides; BACK or the button again exits.
-     *  Layout-only (no orientation change, so no activity restart and
-     *  no manifest change): the frame height is computed from the screen
-     *  at runtime because a MATCH_PARENT child inside the scroll view
-     *  would measure to its content height instead of the screen. */
+     *  The frame height is computed from the screen at runtime because
+     *  a MATCH_PARENT child inside the scroll view would measure to its
+     *  content height instead of the screen.
+     *
+     *  v1.13.3: entering fullscreen also rotates a phone to landscape
+     *  (sensor) and exiting restores free orientation — rotation no
+     *  longer kills playback (configChanges + onConfigurationChanged),
+     *  and the TV layout-only path is kept (orientation is meaningless
+     *  there, and a locked screen is never overridden). */
+    @SuppressLint("SourceLockedOrientationActivity")
     private fun setFullscreen(fullscreen: Boolean) {
         isFullscreen = fullscreen
         if (fullscreen) {
@@ -1109,6 +1503,7 @@ class MainActivity : AppCompatActivity() {
             dismissQualitySheet()
             videoTitle.visibility = View.GONE
             videoMeta.visibility = View.GONE
+            hideRelatedSection()
             bottomNav.visibility = View.GONE
             val metrics = resources.displayMetrics
             val screenHeightDp = (metrics.heightPixels / metrics.density).toInt()
@@ -1116,14 +1511,21 @@ class MainActivity : AppCompatActivity() {
                 dpToPx((screenHeightDp - 32).coerceAtLeast(PLAYER_HEIGHT_DP))
             playerFrame.requestLayout()
             playerFullscreenButton.setImageResource(R.drawable.ic_fullscreen_exit)
+            if (!isTelevision && !isControllerLocked) {
+                requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            }
             hideSystemBars()
         } else {
             playerFrame.layoutParams.height = dpToPx(PLAYER_HEIGHT_DP)
             playerFrame.requestLayout()
             videoTitle.visibility = View.VISIBLE
             videoMeta.visibility = View.VISIBLE
+            showRelatedSectionIfAny()
             bottomNav.visibility = View.VISIBLE
             playerFullscreenButton.setImageResource(R.drawable.ic_fullscreen)
+            if (!isControllerLocked) {
+                requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            }
             showSystemBars()
         }
         playerView.showController()
@@ -1168,6 +1570,10 @@ class MainActivity : AppCompatActivity() {
         if (isFullscreen) setFullscreen(false)
         clearPlayerLockQuietly()
         dismissQualitySheet()
+        hidePlayerPoster()
+        hidePlayerError()
+        hideEndScreen()
+        hideRelatedSection()
         // Save the position before the player is stopped (§4).
         saveWatchPosition()
         stopHistorySaving()
@@ -1828,27 +2234,46 @@ class MainActivity : AppCompatActivity() {
                         feedSection.visibility = View.GONE
                         playerSection.visibility = View.VISIBLE
                         playBestStream(state.streams)
+                        // Related videos (v1.13.3): already resolved with
+                        // the streams — submit them under the player;
+                        // hidden when the video has none.
+                        relatedAdapter.submit(state.streams.relatedItems)
+                        showRelatedSectionIfAny()
                         // Resume (v1.13.0, §4): a saved position past
                         // 10 s (and not near the end) seeks there with
                         // a toast — automatic, no prompt, TV-friendly.
                         // seekTo before the player is ready is queued
                         // by ExoPlayer and applied on prepare.
-                        val saved = watchHistory.find(state.streams.pageUrl)
-                        if (saved != null &&
-                            saved.positionSeconds >= WatchHistory.MIN_RESUME_POSITION_SECONDS &&
-                            (state.streams.durationSeconds <= 0 ||
-                                saved.positionSeconds <
-                                state.streams.durationSeconds - WatchHistory.END_MARGIN_SECONDS)
-                        ) {
-                            playerManager.player.seekTo(saved.positionSeconds * 1000)
-                            Toast.makeText(
-                                this@MainActivity,
-                                getString(
-                                    R.string.history_resumed,
-                                    formatDuration(saved.positionSeconds)
-                                ),
-                                Toast.LENGTH_SHORT
-                            ).show()
+                        // A pending seek (rotation restore / retry,
+                        // v1.13.3) wins over the history position.
+                        val pendingSeek = pendingSeekMs
+                        pendingSeekMs = null
+                        if (pendingSeek != null && pendingSeek > 0) {
+                            playerManager.player.seekTo(pendingSeek)
+                        } else {
+                            val saved = watchHistory.find(state.streams.pageUrl)
+                            if (saved != null &&
+                                saved.positionSeconds >= WatchHistory.MIN_RESUME_POSITION_SECONDS &&
+                                (state.streams.durationSeconds <= 0 ||
+                                    saved.positionSeconds <
+                                    state.streams.durationSeconds - WatchHistory.END_MARGIN_SECONDS)
+                            ) {
+                                playerManager.player.seekTo(saved.positionSeconds * 1000)
+                                Toast.makeText(
+                                    this@MainActivity,
+                                    getString(
+                                        R.string.history_resumed,
+                                        formatDuration(saved.positionSeconds)
+                                    ),
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        }
+                        // A restored video that was fullscreen goes back
+                        // to fullscreen (v1.13.3).
+                        if (pendingRestoreFullscreen) {
+                            pendingRestoreFullscreen = false
+                            setFullscreen(true)
                         }
                         startHistorySaving()
                     }
@@ -1858,7 +2283,15 @@ class MainActivity : AppCompatActivity() {
                         // on screen (v1.13.2, Issue 1). The previous
                         // list is NOT cleared — only skeletons are.
                         resultsAdapter.hideSkeletons()
-                        statusText.text = getString(R.string.status_error)
+                        // A failed video load (the player section is up)
+                        // shows the error overlay with Retry over the
+                        // poster; a failed search keeps the old status
+                        // line (v1.13.3).
+                        if (playerSection.visibility == View.VISIBLE) {
+                            showPlayerError(getString(R.string.status_error))
+                        } else {
+                            statusText.text = getString(R.string.status_error)
+                        }
                     }
                 }
             }
@@ -2502,6 +2935,11 @@ class MainActivity : AppCompatActivity() {
      * otherwise the first video stream as a last resort.
      * Subtitles (§6b): the best caption for the device locale rides
      * along — playback never waits for subtitle resolution.
+     *
+     * v1.13.3: the URL choice lives in playbackUrlFor() (shared with
+     * quality switching); a video with no playable URL at all shows the
+     * error overlay with Retry instead of silently returning to a black
+     * player; the quality/subtitle state resets for the new video.
      */
     private fun playBestStream(streams: StreamSet) {
         // First video: build the player now (v1.13.2, Issue 1 — it is
@@ -2513,14 +2951,175 @@ class MainActivity : AppCompatActivity() {
         // New video starts at 1× speed (v1.11.0, P0-2): Media3 keeps the
         // speed across media items.
         resetPlaybackSpeed()
-        val progressive = QualitySelector.selectVideo(streams.videoStreams, DownloadQuality.P1080)
-        val url = progressive?.stream?.url
-            ?: streams.dashMpdUrl
-            ?: streams.videoStreams.firstOrNull()?.url
-            ?: return
-        val subtitle = pickSubtitleForPlayback(streams.subtitles)
-        playerManager.playUrl(url, listOfNotNull(subtitle))
+        currentQuality = PlaybackQuality.Auto
+        currentSubtitle = pickSubtitleForPlayback(streams.subtitles)
+        playerAutoRetried = false
+        hidePlayerError()
+        hideEndScreen()
+        val url = playbackUrlFor(PlaybackQuality.Auto, streams)
+        if (url == null) {
+            showPlayerError(getString(R.string.player_error_playback))
+            return
+        }
+        playerManager.playUrl(url, listOfNotNull(currentSubtitle))
+        applyQualityTrackConstraints(PlaybackQuality.Auto)
     }
+
+    /** The playable URL for [quality] from already-resolved [streams],
+     *  or null when nothing can play (v1.13.3). */
+    private fun playbackUrlFor(quality: PlaybackQuality, streams: StreamSet): String? {
+        return when (quality) {
+            PlaybackQuality.Auto ->
+                QualitySelector.selectVideo(streams.videoStreams, DownloadQuality.P1080)
+                    ?.stream?.url
+                    ?: streams.dashMpdUrl
+                    ?: streams.videoStreams.firstOrNull()?.url
+            is PlaybackQuality.Progressive ->
+                QualitySelector.selectVideo(
+                    streams.videoStreams,
+                    downloadQualityForHeight(quality.height)
+                )?.stream?.url
+            is PlaybackQuality.Dash -> streams.dashMpdUrl
+            PlaybackQuality.AudioOnly ->
+                QualitySelector.selectAudioOptions(streams.audioStreams)
+                    .firstOrNull()?.url
+                    ?: streams.audioStreams.firstOrNull()?.url
+        }
+    }
+
+    private fun downloadQualityForHeight(height: Int): DownloadQuality = when (height) {
+        1080 -> DownloadQuality.P1080
+        720 -> DownloadQuality.P720
+        480 -> DownloadQuality.P480
+        360 -> DownloadQuality.P360
+        else -> DownloadQuality.BEST
+    }
+
+    /**
+     * Rebuilds the CURRENT media item at the current position with the
+     * current quality + subtitle choice (v1.13.3): quality and subtitle
+     * switches never restart the video and never flip a paused video
+     * back to playing.
+     */
+    private fun reapplyPlaybackAtCurrentPosition() {
+        val streams = currentStreams ?: return
+        if (!playerReady) return
+        val url = playbackUrlFor(currentQuality, streams) ?: return
+        val position = playerManager.player.currentPosition
+        val wasPlaying = playerManager.player.isPlaying
+        playerManager.playUrl(url, listOfNotNull(currentSubtitle), position, wasPlaying)
+        applyQualityTrackConstraints(currentQuality)
+    }
+
+    /**
+     * Track-selector constraints for a DASH quality (v1.13.3): pinning
+     * min == max to the height forces the manifest's track at that
+     * height. Anything else clears the constraints back to the
+     * defaults (progressive URLs are single tracks, so constraints
+     * would do nothing there anyway).
+     */
+    private fun applyQualityTrackConstraints(quality: PlaybackQuality) {
+        if (!playerReady) return
+        val params = playerManager.player.trackSelectionParameters.buildUpon()
+        if (quality is PlaybackQuality.Dash) {
+            val (width, height) = videoSizeForHeight(quality.height)
+            params.setMinVideoSize(width, height).setMaxVideoSize(width, height)
+        } else {
+            params.setMinVideoSize(0, 0)
+                .setMaxVideoSize(Int.MAX_VALUE, Int.MAX_VALUE)
+        }
+        playerManager.player.trackSelectionParameters = params.build()
+    }
+
+    private fun videoSizeForHeight(height: Int): Pair<Int, Int> = when (height) {
+        1080 -> 1920 to 1080
+        720 -> 1280 to 720
+        480 -> 854 to 480
+        360 -> 640 to 360
+        else -> 1920 to 1080
+    }
+
+    /** Qualities the ⋮ menu can offer for [streams] (v1.13.3): Auto
+     *  always, then each height that exists as a progressive stream —
+     *  or, for 1080p only, as a DASH pair — then Audio only. */
+    private fun qualityMenuOptions(streams: StreamSet): List<PlaybackQuality> {
+        val options = mutableListOf<PlaybackQuality>(PlaybackQuality.Auto)
+        for (height in listOf(1080, 720, 480, 360)) {
+            if (QualitySelector.selectVideo(
+                    streams.videoStreams,
+                    downloadQualityForHeight(height)
+                ) != null
+            ) {
+                options.add(PlaybackQuality.Progressive(height))
+            } else if (height == 1080 && QualitySelector.selectDash(
+                    streams.videoStreams,
+                    streams.audioStreams,
+                    1080
+                ) != null
+            ) {
+                options.add(PlaybackQuality.Dash(1080))
+            }
+        }
+        if (streams.audioStreams.isNotEmpty()) options.add(PlaybackQuality.AudioOnly)
+        return options
+    }
+
+    private fun qualityLabel(option: PlaybackQuality): String = when (option) {
+        PlaybackQuality.Auto -> getString(R.string.player_quality_auto)
+        is PlaybackQuality.Progressive -> "${option.height}p"
+        is PlaybackQuality.Dash -> "${option.height}p"
+        PlaybackQuality.AudioOnly -> getString(R.string.quality_audio)
+    }
+
+    private fun qualityMenuItemId(option: PlaybackQuality): Int = when (option) {
+        PlaybackQuality.Auto -> MENU_QUALITY_AUTO
+        is PlaybackQuality.Progressive -> qualityMenuItemIdForHeight(option.height)
+        is PlaybackQuality.Dash -> qualityMenuItemIdForHeight(option.height)
+        PlaybackQuality.AudioOnly -> MENU_QUALITY_AUDIO
+    }
+
+    private fun qualityMenuItemIdForHeight(height: Int): Int = when (height) {
+        1080 -> MENU_QUALITY_1080
+        720 -> MENU_QUALITY_720
+        480 -> MENU_QUALITY_480
+        360 -> MENU_QUALITY_360
+        else -> MENU_QUALITY_AUTO
+    }
+
+    /** Switches quality at the current position (v1.13.3). */
+    private fun switchQuality(option: PlaybackQuality) {
+        currentQuality = option
+        reapplyPlaybackAtCurrentPosition()
+    }
+
+    /** Subtitle tracks for the ⋮ menu (v1.13.3): one entry per
+     *  language, human-made track preferred over auto-generated. */
+    private fun subtitleTracks(streams: StreamSet): List<SubtitlesStream> {
+        return streams.subtitles.groupBy { it.languageTag }.values
+            .mapNotNull { tracks ->
+                tracks.firstOrNull { !it.isAutoGenerated } ?: tracks.firstOrNull()
+            }
+            .sortedBy { it.languageTag }
+    }
+
+    private fun subtitleLabel(track: SubtitlesStream): String =
+        if (track.isAutoGenerated) "${track.languageTag} (auto)" else track.languageTag
+
+    /** Applies a subtitle choice (null = off) at the current position
+     *  (v1.13.3). */
+    private fun applySubtitleChoice(track: SubtitlesStream?) {
+        currentSubtitle = track?.let { buildSubtitleConfig(it) }
+        reapplyPlaybackAtCurrentPosition()
+    }
+
+    private fun buildSubtitleConfig(
+        track: SubtitlesStream
+    ): MediaItem.SubtitleConfiguration =
+        MediaItem.SubtitleConfiguration.Builder(Uri.parse(track.url))
+            .setMimeType(MimeTypes.TEXT_VTT)
+            .setLanguage(track.languageTag)
+            .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
+            .build()
 
     /**
      * Subtitle choice for playback (v1.13.0, §6b): the device locale
@@ -2541,11 +3140,7 @@ class MainActivity : AppCompatActivity() {
             ?: subtitles.firstOrNull { !it.isAutoGenerated }
             ?: subtitles.firstOrNull()
             ?: return null
-        return MediaItem.SubtitleConfiguration.Builder(Uri.parse(chosen.url))
-            .setMimeType(MimeTypes.TEXT_VTT)
-            .setLanguage(chosen.languageTag)
-            .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
-            .build()
+        return buildSubtitleConfig(chosen)
     }
 
     /**
@@ -2621,6 +3216,277 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
+     * Loads a video from any card — feed, related list, end screen
+     * (v1.13.3): the player section and the card's thumbnail poster
+     * show AT ONCE, and the streams resolve in the background. The
+     * Ready branch then plays them; the Error branch shows the retry
+     * overlay over the poster.
+     */
+    private fun loadVideo(item: VideoItem) {
+        // The card's thumbnail is what the history entry shows, and
+        // the poster while the streams resolve.
+        currentThumbnailUrl = item.thumbnailUrl
+        videoTitle.text = item.title
+        videoMeta.text = item.uploader
+        hideSuggestions()
+        hidePlayerError()
+        hideEndScreen()
+        playerView.visibility = View.VISIBLE
+        feedSection.visibility = View.GONE
+        playerSection.visibility = View.VISIBLE
+        showPlayerPoster(item.thumbnailUrl)
+        lifecycleScope.launch { repository.loadStream(item.url) }
+    }
+
+    /** End screen / related tap: same path as a feed card (v1.13.3). */
+    private fun playRelatedVideo(item: VideoItem) {
+        hideEndScreen()
+        loadVideo(item)
+    }
+
+    /** Shows the tapped thumbnail as the player poster (v1.13.3);
+     *  empty URL: no poster, just the black player frame. */
+    private fun showPlayerPoster(thumbnailUrl: String) {
+        if (thumbnailUrl.isEmpty()) {
+            playerPoster.visibility = View.GONE
+            return
+        }
+        thumbnailLoader.load(thumbnailUrl, playerPoster)
+        playerPoster.visibility = View.VISIBLE
+    }
+
+    private fun hidePlayerPoster() {
+        if (::playerPoster.isInitialized) playerPoster.visibility = View.GONE
+    }
+
+    /** Related list visibility (v1.13.3): shown only while the current
+     *  video actually has related items. */
+    private fun showRelatedSectionIfAny() {
+        val visible = currentStreams?.relatedItems.orEmpty().isNotEmpty()
+        relatedHeader.visibility = if (visible) View.VISIBLE else View.GONE
+        relatedList.visibility = if (visible) View.VISIBLE else View.GONE
+    }
+
+    private fun hideRelatedSection() {
+        if (::relatedHeader.isInitialized) relatedHeader.visibility = View.GONE
+        if (::relatedList.isInitialized) relatedList.visibility = View.GONE
+    }
+
+    /** Playback error overlay (v1.13.3): a message + Retry over the
+     *  player, instead of a black player or a silent stall. */
+    private fun showPlayerError(message: String) {
+        if (!::playerErrorOverlay.isInitialized) return
+        playerErrorText.text = message
+        playerErrorOverlay.visibility = View.VISIBLE
+        playerView.hideController()
+    }
+
+    private fun hidePlayerError() {
+        if (::playerErrorOverlay.isInitialized) playerErrorOverlay.visibility = View.GONE
+    }
+
+    /**
+     * Retries the current video (v1.13.3): re-resolves the streams and
+     * resumes at the position the error interrupted. A local file has
+     * no streams to resolve — it just replays its URI.
+     */
+    private fun retryCurrentVideo() {
+        val streams = currentStreams ?: return
+        hidePlayerError()
+        val url = streams.pageUrl
+        if (url.startsWith("content://") || url.startsWith("file://")) {
+            ensurePlayerManager()
+            playerManager.playUrl(url)
+            return
+        }
+        if (playerReady) pendingSeekMs = playerManager.player.currentPosition
+        showPlayerPoster(currentThumbnailUrl)
+        lifecycleScope.launch { repository.loadStream(url) }
+    }
+
+    /** A video ended (v1.13.3): offer the first related video on an
+     *  end screen. No related video: nothing happens (the controller's
+     *  play button replays, as before). */
+    private fun onVideoEnded() {
+        val next = currentStreams?.relatedItems?.firstOrNull() ?: return
+        showEndScreen(next)
+    }
+
+    /** End screen (v1.13.3): the next video with a visible 5 s
+     *  countdown the user can cancel, or tap to play now. The
+     *  countdown job is cancelled by hideEndScreen / closePlayer /
+     *  the next load — the video never autoplays silently. */
+    private fun showEndScreen(next: VideoItem) {
+        if (!::endScreenOverlay.isInitialized) return
+        hidePlayerPoster()
+        endScreenJob?.cancel()
+        pendingNextVideo = next
+        upNextTitle.text = next.title
+        endScreenOverlay.visibility = View.VISIBLE
+        playerView.hideController()
+        endScreenJob = lifecycleScope.launch {
+            for (remaining in END_SCREEN_COUNTDOWN_SECONDS downTo 1) {
+                upNextCountdown.text =
+                    getString(R.string.player_up_next_in, remaining)
+                delay(1000)
+            }
+            playRelatedVideo(next)
+        }
+    }
+
+    private fun hideEndScreen() {
+        endScreenJob?.cancel()
+        endScreenJob = null
+        pendingNextVideo = null
+        if (::endScreenOverlay.isInitialized) endScreenOverlay.visibility = View.GONE
+    }
+
+    /**
+     * The ⋮ menu (v1.13.3): Quality (only qualities that actually
+     * exist for this video, current one checked), Subtitles (Off +
+     * one entry per language, current one checked) and Picture in
+     * picture. Quality and subtitles rebuild the media item at the
+     * current position — no restart, no play-state flip.
+     */
+    private fun showPlayerMoreMenu(anchor: View) {
+        val streams = currentStreams ?: return
+        val popup = PopupMenu(this, anchor)
+        val qualityMenu = popup.menu.addSubMenu(
+            0, 0, 0, getString(R.string.player_quality)
+        )
+        for (option in qualityMenuOptions(streams)) {
+            val item = qualityMenu.add(
+                0, qualityMenuItemId(option), 0, qualityLabel(option)
+            )
+            item.isCheckable = true
+            item.isChecked = option == currentQuality
+        }
+        val subtitleMenu = popup.menu.addSubMenu(
+            0, 0, 1, getString(R.string.player_subtitles)
+        )
+        val offItem = subtitleMenu.add(
+            0, MENU_SUBTITLE_OFF, 0, getString(R.string.player_subtitles_off)
+        )
+        offItem.isCheckable = true
+        offItem.isChecked = currentSubtitle == null
+        subtitleTracks(streams).forEachIndexed { index, track ->
+            val item = subtitleMenu.add(
+                0, MENU_SUBTITLE_BASE + index, 0, subtitleLabel(track)
+            )
+            item.isCheckable = true
+            item.isChecked = currentSubtitle?.language == track.languageTag
+        }
+        val pipItem = popup.menu.add(0, MENU_PIP, 2, getString(R.string.player_pip))
+        pipItem.isEnabled = Build.VERSION.SDK_INT >= 26
+        popup.setOnMenuItemClickListener { menuItem ->
+            val qualityOption = qualityMenuOptions(streams)
+                .firstOrNull { qualityMenuItemId(it) == menuItem.itemId }
+            if (qualityOption != null) {
+                switchQuality(qualityOption)
+                return@setOnMenuItemClickListener true
+            }
+            when (menuItem.itemId) {
+                MENU_SUBTITLE_OFF -> {
+                    applySubtitleChoice(null)
+                    true
+                }
+                MENU_PIP -> {
+                    enterPipMode()
+                    true
+                }
+                else -> {
+                    val track = subtitleTracks(streams)
+                        .getOrNull(menuItem.itemId - MENU_SUBTITLE_BASE)
+                    if (track != null) {
+                        applySubtitleChoice(track)
+                        true
+                    } else {
+                        false
+                    }
+                }
+            }
+        }
+        popup.show()
+    }
+
+    /** Volume swipe (v1.13.3): right third, vertical drag — full
+     *  player height maps to the whole stream volume range. */
+    private fun applyVolumeSwipe(currentY: Float) {
+        val manager = audioManager ?: return
+        val max = manager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+        if (max <= 0 || playerView.height <= 0) return
+        val delta = -(currentY - swipeStartY) / playerView.height.toFloat()
+        val volume = (swipeStartVolume + delta * max).toInt().coerceIn(0, max)
+        manager.setStreamVolume(AudioManager.STREAM_MUSIC, volume, 0)
+        showGestureIndicator(getString(R.string.player_gesture_volume, volume * 100 / max))
+    }
+
+    /** Brightness swipe (v1.13.3): left third, vertical drag — full
+     *  player height maps to 0–100%. Window attribute only: the
+     *  system brightness is never touched. */
+    private fun applyBrightnessSwipe(currentY: Float) {
+        if (playerView.height <= 0) return
+        val delta = -(currentY - swipeStartY) / playerView.height.toFloat()
+        val brightness = (swipeStartBrightness + delta).coerceIn(0.01f, 1f)
+        val attrs = window.attributes
+        attrs.screenBrightness = brightness
+        window.attributes = attrs
+        showGestureIndicator(
+            getString(R.string.player_gesture_brightness, (brightness * 100).toInt())
+        )
+    }
+
+    /** Transient gesture indicator (v1.13.3): shows for 800 ms after
+     *  the last swipe move. */
+    private fun showGestureIndicator(text: String) {
+        if (!::gestureIndicator.isInitialized) return
+        gestureIndicator.text = text
+        gestureIndicator.visibility = View.VISIBLE
+        gestureIndicator.removeCallbacks(hideGestureIndicatorRunnable)
+        gestureIndicator.postDelayed(hideGestureIndicatorRunnable, 800)
+    }
+
+    /** Enters picture-in-picture (v1.13.3): from the ⋮ menu, or
+     *  automatically on Home while a video plays (onUserLeaveHint).
+     *  API 26+ only; silently ignored below that and when PiP is
+     *  unavailable (disabled in settings). */
+    private fun enterPipMode() {
+        if (Build.VERSION.SDK_INT < 26) return
+        if (!isVideoLoaded()) return
+        try {
+            enterPictureInPictureMode(PictureInPictureParams.Builder().build())
+        } catch (e: Exception) {
+            // PiP unavailable: stay on the player, no crash.
+        }
+    }
+
+    /** PiP chrome (v1.13.3): in the small window only the video shows
+     *  — no controller, close button, title, meta, related list or
+     *  bottom nav. Everything comes back on exit (except in
+     *  fullscreen, where title/meta stay hidden). */
+    private fun setPictureInPictureUi(inPip: Boolean) {
+        if (inPip) {
+            playerView.hideController()
+            playerCloseButton.visibility = View.GONE
+            videoTitle.visibility = View.GONE
+            videoMeta.visibility = View.GONE
+            hideRelatedSection()
+            bottomNav.visibility = View.GONE
+            hideEndScreen()
+            hidePlayerError()
+        } else {
+            playerCloseButton.visibility = View.VISIBLE
+            bottomNav.visibility = View.VISIBLE
+            if (!isFullscreen) {
+                videoTitle.visibility = View.VISIBLE
+                videoMeta.visibility = View.VISIBLE
+                showRelatedSectionIfAny()
+            }
+            playerView.showController()
+        }
+    }
+
+    /**
      * Accepts a full watch URL, a youtu.be short link, or a bare 11-character
      * video id. Anything else is treated as a search term (returns null).
      * (v1.13.0, §7: Shorts / embed / live / YouTube Music links also
@@ -2682,6 +3548,26 @@ class MainActivity : AppCompatActivity() {
         )
     }
 
+    /** Home while a video plays (v1.13.3): drop into picture-in-
+     *  picture instead of leaving the video behind. TV skips this
+     *  (no PiP window there). */
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (!isTelevision && playerReady && playerManager.player.isPlaying) {
+            enterPipMode()
+        }
+    }
+
+    /** PiP mode changed (v1.13.3): hide the player chrome in the
+     *  small window, restore it on exit. */
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: Configuration
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        setPictureInPictureUi(isInPictureInPictureMode)
+    }
+
     override fun onResume() {
         super.onResume()
         // Returning from the "Install unknown apps" settings screen?
@@ -2706,7 +3592,13 @@ class MainActivity : AppCompatActivity() {
         // may come back hours later and resume from here.
         saveWatchPosition()
         // The player may never have been created (no video played yet).
-        if (playerReady) playerManager.pause()
+        // In picture-in-picture the activity pauses but playback must
+        // keep going (v1.13.3).
+        if (playerReady &&
+            !(Build.VERSION.SDK_INT >= 26 && isInPictureInPictureMode)
+        ) {
+            playerManager.pause()
+        }
     }
 
     override fun onDestroy() {

@@ -108,8 +108,10 @@
 
         <activity
             android:name=".MainActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout"
             android:exported="true"
-            android:screenOrientation="unspecified" />
+            android:screenOrientation="unspecified"
+            android:supportsPictureInPicture="true" />
 
         <!-- Settings screen (v1.5.0): updates, downloads, about.
              Internal only — never launched from outside the app. -->

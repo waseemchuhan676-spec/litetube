@@ -13,9 +13,11 @@ import okhttp3.OkHttpClient
 /**
  * Thin Media3 wrapper. The only tuning that matters on 1–2 GB TV boxes is
  * the buffer: small enough to never OOM, large enough to survive slow
- * connections. 15s min / 30s max / 2.5s to start / 5s after a rebuffer is
- * the balance used here. Playback itself is hardware-accelerated
- * MediaCodec rendering via ExoPlayer — no WebView anywhere in the app.
+ * connections. 15s min / 30s max / 1s to start / 5s after a rebuffer is
+ * the balance used here (v1.13.3: bufferForPlaybackMs cut from 2.5s so
+ * the first frame arrives faster on a decent connection). Playback itself
+ * is hardware-accelerated MediaCodec rendering via ExoPlayer — no WebView
+ * anywhere in the app.
  */
 class PlayerManager(context: Context, okHttpClient: OkHttpClient) {
 
@@ -40,7 +42,7 @@ class PlayerManager(context: Context, okHttpClient: OkHttpClient) {
                 .setBufferDurationsMs(
                     /* minBufferMs = */ 15_000,
                     /* maxBufferMs = */ 30_000,
-                    /* bufferForPlaybackMs = */ 2_500,
+                    /* bufferForPlaybackMs = */ 1_000,
                     /* bufferForPlaybackAfterRebufferMs = */ 5_000
                 )
                 .build()
@@ -64,13 +66,30 @@ class PlayerManager(context: Context, okHttpClient: OkHttpClient) {
      *  VTT only (what the extractor returns); the first config is the
      *  default (C.SELECTION_FLAG_DEFAULT). */
     fun playUrl(url: String, subtitles: List<MediaItem.SubtitleConfiguration>) {
+        playUrl(url, subtitles, positionMs = 0, playWhenReady = true)
+    }
+
+    /**
+     * Same as [playUrl] but resumes at [positionMs] and keeps the
+     * caller's play/pause state (v1.13.3): quality and subtitle
+     * switches re-set the media item without restarting the video or
+     * flipping a paused video back to playing. seekTo before prepare
+     * is queued by ExoPlayer and applied on prepare.
+     */
+    fun playUrl(
+        url: String,
+        subtitles: List<MediaItem.SubtitleConfiguration>,
+        positionMs: Long,
+        playWhenReady: Boolean
+    ) {
         val mediaItem = MediaItem.Builder()
             .setUri(url)
             .setSubtitleConfigurations(subtitles)
             .build()
         player.setMediaItem(mediaItem)
+        player.seekTo(positionMs)
         player.prepare()
-        player.play()
+        player.playWhenReady = playWhenReady
     }
 
     fun pause() {

@@ -243,6 +243,26 @@
             android:nextFocusUp="@+id/playerCloseButton"
             android:padding="8dp"
             android:src="@drawable/ic_share" />
+
+        <!-- More options (v1.13.3): quality, subtitles and
+             picture-in-picture live in a popup menu here instead of
+             three more fixed buttons — the bar is already full on
+             narrow phones, and the seek bar (weight 1) would be
+             squeezed to nothing by an 11th fixed control. -->
+        <ImageButton
+            android:id="@+id/playerMoreButton"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
+            android:layout_marginStart="4dp"
+            android:background="@android:color/transparent"
+            android:contentDescription="@string/player_more"
+            android:focusable="true"
+            android:focusableInTouchMode="true"
+            android:nextFocusDown="@+id/bottomHome"
+            android:nextFocusUp="@+id/playerCloseButton"
+            android:padding="8dp"
+            android:src="@drawable/ic_more_vert"
+            android:tint="@color/lt_surface" />
     </LinearLayout>
 
 </FrameLayout>

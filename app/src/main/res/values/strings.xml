@@ -177,4 +177,20 @@
     <string name="subtitle_no_captions">No subtitles for this video.</string>
     <string name="subtitle_saved">Subtitles saved.</string>
     <string name="subtitle_downloading">Downloading subtitles…</string>
+    <!-- Player extras (v1.13.3): quality menu, subtitles menu, PiP,
+         error/retry, end screen, gesture indicator. -->
+    <string name="player_more">More options</string>
+    <string name="player_quality">Quality</string>
+    <string name="player_quality_auto">Auto</string>
+    <string name="player_subtitles">Subtitles</string>
+    <string name="player_subtitles_off">Off</string>
+    <string name="player_pip">Picture in picture</string>
+    <string name="player_retry">Retry</string>
+    <string name="player_error_playback">Playback error. Check your connection and try again.</string>
+    <string name="player_up_next">Up next</string>
+    <string name="player_up_next_in">Playing in %1$d s</string>
+    <string name="player_up_next_play_now">Play now</string>
+    <string name="player_up_next_cancel">Cancel</string>
+    <string name="player_gesture_volume">Volume %1$d%%</string>
+    <string name="player_gesture_brightness">Brightness %1$d%%</string>
 </resources>

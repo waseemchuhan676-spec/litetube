@@ -503,11 +503,11 @@
 
     <!-- Player state (v1.11.0, P0-1): dedicated player state, visible
          only while a video is loaded. Scrollable so every child (player,
-         title, meta) is reachable on any screen height; the bottom nav
-         stays pinned outside it and is always visible. Below the video
-         there is ONLY the title + uploader meta (v1.12.0): the download
-         popup, the status line and the related list are gone — download
-         opens a tap-to-open quality sheet instead. -->
+         title, meta, related videos) is reachable on any screen height;
+         the bottom nav stays pinned outside it and is always visible.
+         Below the video: title + uploader meta + the related-videos list
+         (v1.13.3 — back after its v1.12.0 removal; download still opens
+         a tap-to-open quality sheet instead of a popup). -->
     <androidx.core.widget.NestedScrollView
         android:id="@+id/playerSection"
         android:layout_width="match_parent"
@@ -532,7 +532,7 @@
                 <!-- PlayerView: height is match_parent here (the
                      FrameLayout carries the 220dp); all other attrs
                      UNCHANGED (controller_layout_id, hide_on_touch=false,
-                     show_timeout=3000, use_controller=true,
+                     show_timeout=2000, use_controller=true,
                      focusable=false). Deliberately NOT focusable: the
                      remote must never land here, playback is controlled
                      through the buttons. GONE until the first video
@@ -548,8 +548,146 @@
                     android:visibility="gone"
                     app:controller_layout_id="@layout/player_controls"
                     app:hide_on_touch="false"
-                    app:show_timeout="3000"
+                    app:show_timeout="2000"
                     app:use_controller="true" />
+
+                <!-- Instant poster (v1.13.3): the tapped card's thumbnail
+                     shows at once while streams resolve in the background;
+                     hidden when the player is READY / first frame renders.
+                     Not clickable or focusable, so touches fall through to
+                     the PlayerView gesture detector below it. -->
+                <ImageView
+                    android:id="@+id/playerPoster"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:background="@android:color/black"
+                    android:contentDescription="@string/thumbnail"
+                    android:focusable="false"
+                    android:focusableInTouchMode="false"
+                    android:scaleType="centerCrop"
+                    android:visibility="gone" />
+
+                <!-- Playback error overlay (v1.13.3): a dead stream shows
+                     this with a Retry button instead of a black player.
+                     Clickable so taps do not reach the player beneath it. -->
+                <LinearLayout
+                    android:id="@+id/playerErrorOverlay"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:background="#CC000000"
+                    android:clickable="true"
+                    android:gravity="center"
+                    android:orientation="vertical"
+                    android:padding="16dp"
+                    android:visibility="gone">
+
+                    <TextView
+                        android:id="@+id/playerErrorText"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:focusable="false"
+                        android:gravity="center"
+                        android:text="@string/player_error_playback"
+                        android:textColor="@color/lt_surface"
+                        android:textSize="15sp" />
+
+                    <Button
+                        android:id="@+id/playerRetryButton"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="12dp"
+                        android:focusable="true"
+                        android:focusableInTouchMode="true"
+                        android:text="@string/player_retry" />
+                </LinearLayout>
+
+                <!-- End screen (v1.13.3): when a video ends, the next
+                     related video with a 5 s countdown the user can
+                     cancel, or tap to play now. No autoplay without
+                     the visible countdown. -->
+                <LinearLayout
+                    android:id="@+id/endScreenOverlay"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:background="#CC000000"
+                    android:clickable="true"
+                    android:gravity="center"
+                    android:orientation="vertical"
+                    android:padding="16dp"
+                    android:visibility="gone">
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:focusable="false"
+                        android:text="@string/player_up_next"
+                        android:textColor="@color/lt_surface"
+                        android:textSize="13sp" />
+
+                    <TextView
+                        android:id="@+id/upNextTitle"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:ellipsize="end"
+                        android:focusable="false"
+                        android:gravity="center"
+                        android:maxLines="2"
+                        android:textColor="@color/lt_surface"
+                        android:textSize="16sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/upNextCountdown"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:focusable="false"
+                        android:textColor="@color/lt_surface"
+                        android:textSize="14sp" />
+
+                    <LinearLayout
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="12dp"
+                        android:orientation="horizontal">
+
+                        <Button
+                            android:id="@+id/upNextPlayNowButton"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:focusable="true"
+                            android:focusableInTouchMode="true"
+                            android:text="@string/player_up_next_play_now" />
+
+                        <Button
+                            android:id="@+id/upNextCancelButton"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="12dp"
+                            android:focusable="true"
+                            android:focusableInTouchMode="true"
+                            android:text="@string/player_up_next_cancel" />
+                    </LinearLayout>
+                </LinearLayout>
+
+                <!-- Volume/brightness swipe indicator (v1.13.3): transient,
+                     centre, same pill style as the seek feedback. -->
+                <TextView
+                    android:id="@+id/gestureIndicator"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_gravity="center"
+                    android:background="@drawable/seek_feedback_bg"
+                    android:focusable="false"
+                    android:paddingBottom="8dp"
+                    android:paddingLeft="14dp"
+                    android:paddingRight="14dp"
+                    android:paddingTop="8dp"
+                    android:textColor="@color/lt_surface"
+                    android:textSize="16sp"
+                    android:textStyle="bold"
+                    android:visibility="gone" />
 
                 <ImageButton
                     android:id="@+id/playerCloseButton"
@@ -567,11 +705,9 @@
                     android:tint="@color/lt_surface" />
             </FrameLayout>
 
-            <!-- Title + metadata (not focusable). Below the video there
-                 is ONLY this (v1.12.0): the download popup, the status
-                 line and the related list were removed — download opens
-                 a tap-to-open quality sheet, progress/completion are
-                 toasts, and the feed already shows videos. -->
+            <!-- Title + metadata (not focusable), then the related
+                 videos list (v1.13.3). Download opens a tap-to-open
+                 quality sheet, progress/completion are toasts. -->
             <TextView
                 android:id="@+id/videoTitle"
                 android:layout_width="match_parent"
@@ -589,6 +725,32 @@
                 android:focusable="false"
                 android:textColor="@color/lt_text_secondary"
                 android:textSize="14sp" />
+
+            <!-- Related videos (v1.13.3): the extractor already returns
+                 them with the streams — shown under the title/meta again
+                 (they were removed in v1.12.0). Nested scrolling off: the
+                 playerSection NestedScrollView owns the scroll, so the
+                 list measures its cards inside it. -->
+            <TextView
+                android:id="@+id/relatedHeader"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:focusable="false"
+                android:paddingTop="12dp"
+                android:text="@string/related_header"
+                android:textColor="@color/lt_text_primary"
+                android:textSize="16sp"
+                android:textStyle="bold"
+                android:visibility="gone" />
+
+            <androidx.recyclerview.widget.RecyclerView
+                android:id="@+id/relatedList"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:focusable="true"
+                android:focusableInTouchMode="true"
+                android:nestedScrollingEnabled="false"
+                android:visibility="gone" />
         </LinearLayout>
     </androidx.core.widget.NestedScrollView>
 
