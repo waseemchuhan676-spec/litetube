@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Grey bar for skeleton loading cards (v1.13.2): the title/meta
+     placeholder lines in item_skeleton.xml. Same grey as the
+     thumbnail placeholder (#E0E0E0), small rounded corners. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <solid android:color="#E0E0E0" />
+    <corners android:radius="4dp" />
+</shape>

@@ -98,6 +98,14 @@ class UpdateManager(
     private var lastAutoCheckMs: Long = 0L
     private var currentDownloadId: Long = -1L
 
+    companion object {
+        /** Automatic update checks wait this long after app start /
+         *  connectivity before running (v1.13.2, Issue 1): the check
+         *  must not compete with the home feed on the first frame.
+         *  Manual checkNow() calls are never delayed. */
+        private const val STARTUP_CHECK_DELAY_MS = 5000L
+    }
+
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
             // Auto-update off (Settings): no automatic checks at all.
@@ -110,7 +118,13 @@ class UpdateManager(
             // (captive portal, glitch) does not eat the 6-hour window.
             val now = System.currentTimeMillis()
             if (now - lastAutoCheckMs < 6 * 60 * 60 * 1000L) return
-            scope.launch { checkForUpdate() }
+            // Deferred (v1.13.2, Issue 1): the update check is a network
+            // fetch that must not compete with the home feed on the first
+            // frame — wait a few seconds after launch/connectivity.
+            scope.launch {
+                delay(STARTUP_CHECK_DELAY_MS)
+                checkForUpdate()
+            }
         }
     }
 
@@ -121,9 +135,14 @@ class UpdateManager(
             .build()
         connectivityManager.registerNetworkCallback(request, networkCallback)
         // Also check immediately: the device may already be online —
-        // but only when auto-update is on (Settings, v1.5.0).
+        // but only when auto-update is on (Settings, v1.5.0). Deferred
+        // a few seconds (v1.13.2, Issue 1) so the check does not run
+        // while the home feed is still loading.
         if (settings.autoUpdateEnabled) {
-            scope.launch { checkForUpdate() }
+            scope.launch {
+                delay(STARTUP_CHECK_DELAY_MS)
+                checkForUpdate()
+            }
         }
     }
 

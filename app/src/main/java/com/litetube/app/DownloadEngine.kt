@@ -1,10 +1,13 @@
 package com.litetube.app
 
 import android.content.Context
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
 import java.io.FileOutputStream
+import java.util.concurrent.TimeUnit
 
 /**
  * Sequential queue download engine (v1.13.0, §5): one file at a time,
@@ -54,6 +57,191 @@ object DownloadEngine {
         } else if (tempFile.exists()) {
             tempFile.delete()
         }
+        return when (val fetched = fetchToFile(
+            okHttpClient, url, tempFile, startAt, onProgress, isCancelled
+        )) {
+            FetchResult.Success -> {
+                // Publish the finished file to the public library.
+                val published = GalleryDownloader(context, okHttpClient)
+                    .publishTempFile(tempFile, fileName, mimeType, isAudio, subfolder)
+                tempFile.delete()
+                if (published) {
+                    EngineResult.Success
+                } else {
+                    EngineResult.Failed("Could not save file")
+                }
+            }
+            FetchResult.Cancelled -> EngineResult.Cancelled
+            is FetchResult.Failed -> EngineResult.Failed(fetched.reason)
+        }
+    }
+
+    /**
+     * Two-part DASH download (v1.13.2): the video-only and audio-only
+     * streams for a 1080p/1440p MP4, muxed into one file.
+     *
+     * Parts live in the app cache: "<name>.video.part" / ".done" and
+     * "<name>.audio.part" / ".done". A finished part is renamed to
+     * ".done", so a paused download resumes only the unfinished half
+     * — the queue worker re-enters here with the same file name. On
+     * any FAILURE the parts and the muxed temp are deleted (never a
+     * half-combined file); on CANCEL (pause/remove) they stay for
+     * resume. There is no alreadyDownloaded parameter: the part
+     * files on disk are the source of truth for resume.
+     *
+     * Progress is combined across both parts: downloaded = video
+     * bytes + audio bytes. The total is the sum of both HEAD-probed
+     * lengths when both answer (1.5 s timeout each), else -1 until
+     * the audio phase, when both lengths are known from the fetches.
+     * Blocking I/O: the caller runs this on Dispatchers.IO.
+     */
+    suspend fun downloadDash(
+        context: Context,
+        okHttpClient: OkHttpClient,
+        videoUrl: String,
+        audioUrl: String,
+        fileName: String,
+        mimeType: String,
+        subfolder: String,
+        onProgress: (downloaded: Long, total: Long) -> Unit,
+        isCancelled: () -> Boolean = { false }
+    ): EngineResult {
+        val videoPart = File(context.cacheDir, "$fileName.video.part")
+        val videoDone = File(context.cacheDir, "$fileName.video.done")
+        val audioPart = File(context.cacheDir, "$fileName.audio.part")
+        val audioDone = File(context.cacheDir, "$fileName.audio.done")
+        val muxed = File(context.cacheDir, "$fileName.muxed.part")
+        fun cleanup() {
+            videoPart.delete()
+            videoDone.delete()
+            audioPart.delete()
+            audioDone.delete()
+            muxed.delete()
+        }
+        // Combined total up front when both servers answer HEAD
+        // (short timeouts — a silent server just means unknown).
+        val knownTotal = probeDashTotal(videoUrl, audioUrl)
+        var videoBytes = if (videoDone.exists()) videoDone.length() else 0L
+        if (!videoDone.exists()) {
+            val startAt = if (videoPart.exists()) videoPart.length() else 0L
+            when (val fetched = fetchToFile(
+                okHttpClient, videoUrl, videoPart, startAt,
+                { downloaded, _ -> onProgress(downloaded, knownTotal) },
+                isCancelled
+            )) {
+                FetchResult.Success -> {
+                    videoBytes = videoPart.length()
+                    if (!videoPart.renameTo(videoDone)) {
+                        cleanup()
+                        return EngineResult.Failed("Could not stage video part")
+                    }
+                }
+                FetchResult.Cancelled -> return EngineResult.Cancelled
+                is FetchResult.Failed -> {
+                    cleanup()
+                    return EngineResult.Failed(fetched.reason)
+                }
+            }
+        }
+        var audioBytes = if (audioDone.exists()) audioDone.length() else 0L
+        if (!audioDone.exists()) {
+            val startAt = if (audioPart.exists()) audioPart.length() else 0L
+            when (val fetched = fetchToFile(
+                okHttpClient, audioUrl, audioPart, startAt,
+                { downloaded, audioTotal ->
+                    audioBytes = downloaded
+                    val combinedTotal = if (knownTotal > 0) {
+                        knownTotal
+                    } else if (audioTotal > 0) {
+                        videoBytes + audioTotal
+                    } else {
+                        -1L
+                    }
+                    onProgress(videoBytes + audioBytes, combinedTotal)
+                },
+                isCancelled
+            )) {
+                FetchResult.Success -> {
+                    audioBytes = audioPart.length()
+                    if (!audioPart.renameTo(audioDone)) {
+                        cleanup()
+                        return EngineResult.Failed("Could not stage audio part")
+                    }
+                }
+                FetchResult.Cancelled -> return EngineResult.Cancelled
+                is FetchResult.Failed -> {
+                    cleanup()
+                    return EngineResult.Failed(fetched.reason)
+                }
+            }
+        }
+        // Both halves are staged: combine into one MP4.
+        if (isCancelled()) return EngineResult.Cancelled
+        when (val muxedResult = DashMuxer.mux(videoDone, audioDone, muxed)) {
+            DashMuxer.MuxResult.Success -> Unit
+            is DashMuxer.MuxResult.Failed -> {
+                cleanup()
+                return EngineResult.Failed(muxedResult.reason)
+            }
+        }
+        val published = GalleryDownloader(context, okHttpClient)
+            .publishTempFile(muxed, fileName, mimeType, isAudio = false, subfolder)
+        cleanup()
+        return if (published) {
+            EngineResult.Success
+        } else {
+            EngineResult.Failed("Could not save file")
+        }
+    }
+
+    /** Combined Content-Length for a DASH pair via two short-timeout
+     *  HEADs, in parallel. Returns -1 when either half does not
+     *  answer with a length — the download still proceeds, with an
+     *  unknown total. */
+    private suspend fun probeDashTotal(videoUrl: String, audioUrl: String): Long {
+        return try {
+            val probeClient = OkHttpClient.Builder()
+                .callTimeout(1500, TimeUnit.MILLISECONDS)
+                .connectTimeout(1500, TimeUnit.MILLISECONDS)
+                .readTimeout(1500, TimeUnit.MILLISECONDS)
+                .build()
+            coroutineScope {
+                val video = async {
+                    QualitySelector.probeContentLength(probeClient, videoUrl)
+                }
+                val audio = async {
+                    QualitySelector.probeContentLength(probeClient, audioUrl)
+                }
+                val v = video.await()
+                val a = audio.await()
+                if (v > 0 && a > 0) v + a else -1L
+            }
+        } catch (e: Exception) {
+            -1L
+        }
+    }
+
+    /** One URL into one temp file, with Range resume. The shared
+     *  fetch behind both download() and downloadDash(): at most one
+     *  restart-from-zero when the server refuses Range, one retry on
+     *  a fresh (non-resumed) failure (v1.7.0 rule). Never publishes
+     *  anything — the caller decides what happens to the file. */
+    private sealed interface FetchResult {
+        data object Success : FetchResult
+        /** Paused or removed mid-download: the temp file stays. */
+        data object Cancelled : FetchResult
+        data class Failed(val reason: String) : FetchResult
+    }
+
+    private fun fetchToFile(
+        okHttpClient: OkHttpClient,
+        url: String,
+        tempFile: File,
+        startAt: Long,
+        onProgress: (downloaded: Long, total: Long) -> Unit,
+        isCancelled: () -> Boolean
+    ): FetchResult {
+        var start = startAt
         // At most one restart-from-zero when the server refuses Range.
         repeat(2) { attempt ->
             try {
@@ -61,8 +249,8 @@ object DownloadEngine {
                     .url(url)
                     .header("User-Agent", "Mozilla/5.0 (Linux; Android 10) LittleTube/1.0")
                     .header("Referer", "https://www.youtube.com/")
-                if (startAt > 0) {
-                    requestBuilder.header("Range", "bytes=$startAt-")
+                if (start > 0) {
+                    requestBuilder.header("Range", "bytes=$start-")
                 }
                 okHttpClient.newCall(requestBuilder.build()).execute().use { response ->
                     if (response.code == 416) {
@@ -70,38 +258,38 @@ object DownloadEngine {
                         // restart from 0 once.
                         if (attempt == 0) {
                             tempFile.delete()
-                            startAt = 0
+                            start = 0
                             return@repeat
                         }
-                        return EngineResult.Failed("Server refused resume")
+                        return FetchResult.Failed("Server refused resume")
                     }
                     if (!response.isSuccessful) {
-                        return EngineResult.Failed("HTTP ${response.code}")
+                        return FetchResult.Failed("HTTP ${response.code}")
                     }
                     val body = response.body
-                        ?: return EngineResult.Failed("Empty response")
-                    if (startAt > 0 && response.code != 206) {
+                        ?: return FetchResult.Failed("Empty response")
+                    if (start > 0 && response.code != 206) {
                         // Server ignored Range and sent the whole file:
                         // restart from 0 once, never append a full file
                         // onto a partial one.
                         if (attempt == 0) {
                             tempFile.delete()
-                            startAt = 0
+                            start = 0
                             return@repeat
                         }
-                        return EngineResult.Failed("Server ignored resume")
+                        return FetchResult.Failed("Server ignored resume")
                     }
                     val total = if (body.contentLength() > 0) {
-                        body.contentLength() + startAt
+                        body.contentLength() + start
                     } else {
                         -1L
                     }
-                    FileOutputStream(tempFile, startAt > 0).use { out ->
+                    FileOutputStream(tempFile, start > 0).use { out ->
                         body.byteStream().use { input ->
                             val buffer = ByteArray(64 * 1024)
-                            var downloaded = startAt
+                            var downloaded = start
                             while (true) {
-                                if (isCancelled()) return EngineResult.Cancelled
+                                if (isCancelled()) return FetchResult.Cancelled
                                 val read = input.read(buffer)
                                 if (read < 0) break
                                 out.write(buffer, 0, read)
@@ -111,24 +299,16 @@ object DownloadEngine {
                         }
                     }
                 }
-                // Publish the finished file to the public library.
-                val published = GalleryDownloader(context, okHttpClient)
-                    .publishTempFile(tempFile, fileName, mimeType, isAudio, subfolder)
-                tempFile.delete()
-                return if (published) {
-                    EngineResult.Success
-                } else {
-                    EngineResult.Failed("Could not save file")
-                }
+                return FetchResult.Success
             } catch (e: Exception) {
-                if (attempt == 0 && startAt == 0L) {
+                if (attempt == 0 && start == 0L) {
                     // One retry on a fresh (non-resumed) failure, same
                     // as a single download (v1.7.0 rule).
                     return@repeat
                 }
-                return EngineResult.Failed(e.message ?: "Download failed")
+                return FetchResult.Failed(e.message ?: "Download failed")
             }
         }
-        return EngineResult.Failed("Download failed")
+        return FetchResult.Failed("Download failed")
     }
 }

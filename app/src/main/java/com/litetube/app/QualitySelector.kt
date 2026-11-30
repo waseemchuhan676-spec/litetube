@@ -9,7 +9,14 @@ import org.schabi.newpipe.extractor.stream.VideoStream
 
 enum class DownloadQuality {
     /** Best progressive stream available, whatever its height. */
-    BEST, P1080, P720, P480, P360, P144, AUDIO
+    BEST, P1080, P720, P480, P360, P144, AUDIO,
+    /**
+     * DASH (video-only + audio-only) muxed into one MP4: real 1080p /
+     * 1440p. Unlike the progressive values these are NOT single
+     * streams — QualitySelector.selectDash() resolves the pair and
+     * DownloadEngine.downloadDash() downloads + muxes it.
+     */
+    DASH_1080, DASH_1440
 }
 
 /** A progressive (combined audio+video) stream plus the label to show. */
@@ -47,7 +54,10 @@ object QualitySelector {
             DownloadQuality.P480 -> 480
             DownloadQuality.P360 -> 360
             DownloadQuality.P144 -> 144
-            DownloadQuality.BEST, DownloadQuality.AUDIO -> return null
+            // DASH qualities are not progressive streams — use
+            // selectDash() for them.
+            DownloadQuality.BEST, DownloadQuality.AUDIO,
+            DownloadQuality.DASH_1080, DownloadQuality.DASH_1440 -> return null
         }
         val fitting = progressive.filter { heightOf(it) <= wantedHeight }
         val chosen = fitting.maxByOrNull { heightOf(it) }
@@ -58,6 +68,58 @@ object QualitySelector {
 
     fun selectAudio(streams: List<AudioStream>): AudioStream? =
         streams.maxByOrNull { it.averageBitrate }
+
+    /**
+     * One DASH pair for a real 1080p / 1440p MP4 (v1.13.2): a
+     * video-only stream at exactly [wantedHeight] plus the best AAC
+     * audio stream, muxed into one MP4 by DashMuxer. Returns null
+     * when either half is missing — the caller then simply does not
+     * offer that height, never a lower height under its name.
+     *
+     * Honest by construction: the video half must be AVC in an MP4
+     * container (suffix "mp4") — VP9/WebM video-only streams cannot
+     * be muxed into MP4 by Android's MediaMuxer, so they are never
+     * offered as "1080p MP4". The audio half must be AAC (suffix
+     * "m4a") for the same reason — Opus cannot go into an MP4
+     * container. Among matching video streams the highest bitrate
+     * wins (e.g. 60 fps over 30 fps at the same height).
+     */
+    data class DashSelection(
+        val video: VideoStream,
+        val audio: AudioStream,
+        val actualLabel: String
+    )
+
+    fun selectDash(
+        videoStreams: List<VideoStream>,
+        audioStreams: List<AudioStream>,
+        wantedHeight: Int
+    ): DashSelection? {
+        val video = videoStreams
+            .filter {
+                it.isVideoOnly && heightOf(it) == wantedHeight &&
+                    videoExtension(it) == "mp4"
+            }
+            .maxByOrNull { it.bitrate } ?: return null
+        val audio = audioStreams
+            .filter { audioExtension(it) == "m4a" }
+            .maxByOrNull { it.averageBitrate } ?: return null
+        return DashSelection(video, audio, video.resolution)
+    }
+
+    /** Combined estimate for a DASH pair (video + audio bitrates ×
+     *  duration). Returns -1 only when neither half has a usable
+     *  bitrate — the download gate never blocks on an unknown size. */
+    fun estimateDashSizeBytes(
+        video: VideoStream,
+        audio: AudioStream,
+        durationSeconds: Long
+    ): Long {
+        val v = estimateVideoSizeBytes(video, durationSeconds)
+        val a = estimateAudioSizeBytes(audio, durationSeconds)
+        if (v < 0 && a < 0) return -1L
+        return (if (v < 0) 0 else v) + (if (a < 0) 0 else a)
+    }
 
     /**
      * One row per distinct audio stream the extractor returned, best

@@ -69,10 +69,14 @@ class DownloadWorker(
 
         // Resolve the stream for the queued quality (fresh URLs).
         val isAudio = item.quality == DownloadQuality.AUDIO
+        val isDash = item.quality == DownloadQuality.DASH_1080 ||
+            item.quality == DownloadQuality.DASH_1440
         val url: String?
         val extension: String
         val mimeType: String
         val estimatedBytes: Long
+        // DASH pair, resolved here so the engine call below can use it.
+        var dashAudioUrl: String? = null
         if (isAudio) {
             val audio = QualitySelector.selectAudio(streams.audioStreams)
             url = audio?.url
@@ -80,6 +84,25 @@ class DownloadWorker(
             mimeType = QualitySelector.audioMimeType(extension)
             estimatedBytes = if (audio != null) {
                 QualitySelector.estimateAudioSizeBytes(audio, streams.durationSeconds)
+            } else {
+                -1L
+            }
+        } else if (isDash) {
+            // DASH pair (v1.13.2): real 1080p/1440p MP4. Either half
+            // missing means no honest download at this height.
+            val wantedHeight =
+                if (item.quality == DownloadQuality.DASH_1440) 1440 else 1080
+            val dash = QualitySelector.selectDash(
+                streams.videoStreams, streams.audioStreams, wantedHeight
+            )
+            url = dash?.video?.url
+            dashAudioUrl = dash?.audio?.url
+            extension = "mp4"
+            mimeType = "video/mp4"
+            estimatedBytes = if (dash != null) {
+                QualitySelector.estimateDashSizeBytes(
+                    dash.video, dash.audio, streams.durationSeconds
+                )
             } else {
                 -1L
             }
@@ -98,7 +121,7 @@ class DownloadWorker(
                 -1L
             }
         }
-        if (url.isNullOrBlank()) {
+        if (url.isNullOrBlank() || (isDash && dashAudioUrl.isNullOrBlank())) {
             queue.update(item.id) {
                 it.copy(
                     status = QueueStatus.FAILED,
@@ -131,39 +154,61 @@ class DownloadWorker(
 
         // Throttled progress writes: every ~2 s or 5% of the total,
         // so the SharedPreferences JSON is not rewritten per buffer.
+        // Shared by both engine calls below (single file and DASH).
         var lastPersistedBytes = item.bytesDownloaded
         var lastPersistedAt = 0L
-        val result = withContext(Dispatchers.IO) {
-            DownloadEngine.download(
-                context = applicationContext,
-                okHttpClient = okHttpClient,
-                url = url,
-                fileName = fileName,
-                mimeType = mimeType,
-                isAudio = isAudio,
-                subfolder = item.subfolder,
-                alreadyDownloaded = item.bytesDownloaded,
-                onProgress = { downloaded, total ->
-                    val now = System.currentTimeMillis()
-                    val fivePercent = if (total > 0) total / 20 else Long.MAX_VALUE
-                    if (downloaded - lastPersistedBytes >= fivePercent ||
-                        now - lastPersistedAt >= 2000
-                    ) {
-                        lastPersistedBytes = downloaded
-                        lastPersistedAt = now
-                        queue.update(item.id) {
-                            it.copy(bytesDownloaded = downloaded, totalBytes = total)
-                        }
+        val reportProgress: (downloaded: Long, total: Long) -> Unit =
+            { downloaded, total ->
+                val now = System.currentTimeMillis()
+                val fivePercent = if (total > 0) total / 20 else Long.MAX_VALUE
+                if (downloaded - lastPersistedBytes >= fivePercent ||
+                    now - lastPersistedAt >= 2000
+                ) {
+                    lastPersistedBytes = downloaded
+                    lastPersistedAt = now
+                    queue.update(item.id) {
+                        it.copy(bytesDownloaded = downloaded, totalBytes = total)
                     }
-                },
-                // Pause / remove while downloading: the row's status
-                // changes (or the row disappears), and the engine
-                // aborts at the next buffer, keeping the .part file.
-                isCancelled = {
-                    val current = queue.load().firstOrNull { it.id == item.id }
-                    current == null || current.status != QueueStatus.DOWNLOADING
                 }
-            )
+            }
+        // Pause / remove while downloading: the row's status changes
+        // (or the row disappears), and the engine aborts at the next
+        // buffer, keeping the .part file.
+        val isCancelled: () -> Boolean = {
+            val current = queue.load().firstOrNull { it.id == item.id }
+            current == null || current.status != QueueStatus.DOWNLOADING
+        }
+        val result = withContext(Dispatchers.IO) {
+            if (isDash) {
+                // DASH parts resume from the part files on disk, not
+                // from the stored byte count — report from 0 so the
+                // combined progress persists from the first buffer.
+                lastPersistedBytes = 0L
+                DownloadEngine.downloadDash(
+                    context = applicationContext,
+                    okHttpClient = okHttpClient,
+                    videoUrl = url,
+                    audioUrl = dashAudioUrl!!,
+                    fileName = fileName,
+                    mimeType = mimeType,
+                    subfolder = item.subfolder,
+                    onProgress = reportProgress,
+                    isCancelled = isCancelled
+                )
+            } else {
+                DownloadEngine.download(
+                    context = applicationContext,
+                    okHttpClient = okHttpClient,
+                    url = url,
+                    fileName = fileName,
+                    mimeType = mimeType,
+                    isAudio = isAudio,
+                    subfolder = item.subfolder,
+                    alreadyDownloaded = item.bytesDownloaded,
+                    onProgress = reportProgress,
+                    isCancelled = isCancelled
+                )
+            }
         }
 
         when (result) {

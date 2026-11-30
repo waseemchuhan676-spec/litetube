@@ -47,6 +47,7 @@ import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.lifecycleScope
@@ -59,6 +60,7 @@ import androidx.recyclerview.widget.RecyclerView
 import androidx.work.WorkManager
 import com.google.android.material.bottomsheet.BottomSheetDialog
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -67,6 +69,7 @@ import java.util.Locale
 import java.util.concurrent.TimeUnit
 import org.schabi.newpipe.extractor.stream.AudioStream
 import org.schabi.newpipe.extractor.stream.SubtitlesStream
+import org.schabi.newpipe.extractor.stream.VideoStream
 
 /**
  * Orchestrates everything, in this order:
@@ -136,6 +139,10 @@ class MainActivity : AppCompatActivity() {
     private val okHttpClient = OkHttpClient()
     private lateinit var repository: YoutubeRepository
     private lateinit var playerManager: PlayerManager
+    /** True once the ExoPlayer has been created (v1.13.2, Issue 1):
+     *  the player is built lazily on the first video instead of in
+     *  onCreate, so the first frame is not delayed by player setup. */
+    private var playerReady = false
     private lateinit var downloader: GalleryDownloader
     private lateinit var resultsAdapter: SearchResultsAdapter
     private lateinit var suggestionsAdapter: SuggestionAdapter
@@ -153,6 +160,10 @@ class MainActivity : AppCompatActivity() {
     /** True while the code itself sets the search text (picking a
      *  suggestion): the TextWatcher must not re-fire a suggestion fetch. */
     private var suppressSuggestionRefresh = false
+    /** True once the user has tapped the search field themselves
+     *  (v1.13.2, Issue 2): only then may a focus gain show the recent
+     *  searches — a programmatic focus (e.g. at launch) must not. */
+    private var searchFieldTapped = false
     /** Voice search state: the live recognizer, if one is listening. */
     private var speechRecognizer: SpeechRecognizer? = null
     private var listening = false
@@ -176,6 +187,9 @@ class MainActivity : AppCompatActivity() {
     /** Download quality sheet (v1.12.0): the BottomSheetDialog opened by
      *  any Download control; null while closed. */
     private var qualitySheetDialog: BottomSheetDialog? = null
+    /** Last home feed on disk (v1.13.2, Issue 1): shown instantly on
+     *  launch while the fresh feed loads in the background. */
+    private lateinit var homeFeedCache: HomeFeedCache
     /** Watch history (v1.13.0, §4): SharedPreferences, same pattern
      *  as SearchHistory. */
     private lateinit var watchHistory: WatchHistory
@@ -281,6 +295,9 @@ class MainActivity : AppCompatActivity() {
          *  extended to 0.25×–3× in v1.13.0, §6a — VidMate's range).
          *  Long-press opens the custom-speed dialog. */
         private val PLAYBACK_SPEEDS = floatArrayOf(0.25f, 0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f, 3f)
+        /** Skeleton cards shown while the home feed loads with no
+         *  disk-cached feed to show (v1.13.2, Issue 1). */
+        private const val SKELETON_CARD_COUNT = 4
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -307,12 +324,15 @@ class MainActivity : AppCompatActivity() {
         })
 
         repository = YoutubeRepository()
-        playerManager = PlayerManager(this, okHttpClient)
+        // PlayerManager is NOT created here anymore (v1.13.2, Issue 1):
+        // ExoPlayer setup is heavy and used to run before the first
+        // frame. It is built lazily by ensurePlayerManager() on the
+        // first video instead (playBestStream / handleLocalFileIntent).
         playerView = findViewById(R.id.playerView)
-        playerManager.bind(playerView)
         downloader = GalleryDownloader(this, okHttpClient)
         searchHistory = SearchHistory(this)
         watchHistory = WatchHistory(this)
+        homeFeedCache = HomeFeedCache(this)
         settings = AppSettings(this)
         // One shared thumbnail loader (one 4 MB cache) for both lists.
         thumbnailLoader = ThumbnailLoader(okHttpClient, lifecycleScope)
@@ -356,15 +376,15 @@ class MainActivity : AppCompatActivity() {
                     // scroll into; a short list never hides the top.
                     if (recyclerView.canScrollVertically(1)) {
                         // Scrolling is an explicit "I'm done typing"
-                        // signal (v1.12.0 fix): clear the search focus
-                        // and hide the suggestions so the top section
-                        // CAN hide — unless the keyboard is actually
-                        // open, in which case the user is still typing
-                        // and setTopSectionHidden keeps its guard.
-                        if (!isKeyboardOpen()) {
-                            searchInput.clearFocus()
-                            hideSuggestions()
-                        }
+                        // signal: ALWAYS clear the search focus, hide
+                        // the suggestions and dismiss the keyboard
+                        // first (v1.13.2, Issue 3). The old code gated
+                        // this on isKeyboardOpen(), which was true from
+                        // launch on phones (focused field bound to the
+                        // IME), so the hero could never collapse.
+                        searchInput.clearFocus()
+                        hideSuggestions()
+                        hideKeyboard()
                         setTopSectionHidden(true)
                     }
                 } else if (dy < 0 || !recyclerView.canScrollVertically(-1)) {
@@ -401,9 +421,22 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         })
+        // A tap on the field (phones): marks the focus as user-initiated
+        // (v1.13.2, Issue 2). The touch event is delivered before the
+        // focus change, so the flag is set in time. Returning false lets
+        // the event continue to the normal focus handling.
+        searchInput.setOnTouchListener { _, event ->
+            if (event.action == MotionEvent.ACTION_DOWN) searchFieldTapped = true
+            false
+        }
         searchInput.setOnFocusChangeListener { _, hasFocus ->
             if (hasFocus) {
-                refreshSuggestions()
+                // Phones: only show recent searches after the user
+                // actually tapped the field (or typed); a programmatic
+                // focus — e.g. at launch — must not pop them up. TV
+                // keeps the old behaviour: the remote moves focus
+                // without touch.
+                if (isTelevision || searchFieldTapped) refreshSuggestions()
             } else {
                 // Don't hide while the user moves focus into the suggestions
                 // themselves (D-Pad DOWN from the field): the list must stay
@@ -445,8 +478,19 @@ class MainActivity : AppCompatActivity() {
         // A downloaded file tapped in My Files (§2) plays immediately.
         handleLocalFileIntent(intent)
         statusText.text = getString(R.string.status_idle)
-        // TV first focus: the remote starts on the search field.
-        searchInput.requestFocus()
+        // TV first focus (v1.13.2, Issue 2 + 3 — TV only): the remote
+        // starts on the search field. On a phone the field must stay
+        // unfocused until the user taps it — auto-focus at launch used
+        // to pop up recent searches AND bind the IME, which locked the
+        // hero collapse (Issue 3) and pushed videos below the fold.
+        if (isTelevision) searchInput.requestFocus()
+        // Disk-cached feed (v1.13.2, Issue 1): show last time's videos
+        // instantly; loadHomeFeed() refreshes them in the background.
+        val diskCached = homeFeedCache.load()
+        if (diskCached.isNotEmpty()) {
+            cachedFeedItems = diskCached
+            showHomeFeed(diskCached)
+        }
         // Home feed: suggested videos on launch, YouTube/VidMate-style.
         loadHomeFeed()
     }
@@ -489,6 +533,8 @@ class MainActivity : AppCompatActivity() {
         feedSection.visibility = View.GONE
         playerSection.visibility = View.VISIBLE
         playerView.findViewById<View>(R.id.playerDownloadButton)?.visibility = View.GONE
+        // First video: build the player now (v1.13.2, Issue 1).
+        ensurePlayerManager()
         playerManager.playUrl(uriString)
     }
 
@@ -607,8 +653,16 @@ class MainActivity : AppCompatActivity() {
     private fun loadHomeFeed() {
         lifecycleScope.launch {
             feedLoading = true
-            loadingBar.visibility = View.VISIBLE
-            statusText.text = getString(R.string.status_loading)
+            // A disk-cached feed is already on screen (shown in
+            // onCreate): refresh it silently instead of flashing the
+            // spinner over the videos. No cache: show skeleton cards
+            // so the home reads as "videos loading", not empty.
+            val hadCachedFeed = cachedFeedItems.isNotEmpty()
+            if (!hadCachedFeed) {
+                loadingBar.visibility = View.VISIBLE
+                statusText.text = getString(R.string.status_loading)
+                resultsAdapter.showSkeletons(SKELETON_CARD_COUNT)
+            }
             val history = searchHistory.load()
             var items = if (history.isEmpty()) {
                 repository.loadHomeFeed()
@@ -623,7 +677,11 @@ class MainActivity : AppCompatActivity() {
             }
             // Remember the feed even if it arrives too late to show: the
             // user may still clear the field later and restore it.
-            if (items.isNotEmpty()) cachedFeedItems = items
+            // Also save it on disk so the next launch shows it instantly.
+            if (items.isNotEmpty()) {
+                cachedFeedItems = items
+                homeFeedCache.save(items)
+            }
             feedLoading = false
             // The user may have searched (or loaded a video) while the
             // feed was loading: never let the late feed overwrite search
@@ -631,12 +689,33 @@ class MainActivity : AppCompatActivity() {
             if (searchInput.text.isNullOrBlank()) {
                 loadingBar.visibility = View.GONE
                 if (items.isEmpty()) {
-                    statusText.text = getString(R.string.status_idle)
+                    if (cachedFeedItems.isEmpty()) {
+                        // Nothing arrived and nothing cached: clear the
+                        // skeletons and show the idle text.
+                        resultsAdapter.hideSkeletons()
+                        statusText.text = getString(R.string.status_idle)
+                    }
+                    // Otherwise the cached feed stays on screen.
                 } else {
                     showHomeFeed(items)
                 }
             }
         }
+    }
+
+    /**
+     * Build the ExoPlayer on first use (v1.13.2, Issue 1): player
+     * setup is heavy and used to run in onCreate before the first
+     * frame. All video paths go through here (playBestStream,
+     * handleLocalFileIntent); every other playerManager use is behind
+     * isVideoLoaded() or the lifecycle guards below, so the player
+     * always exists by the time it is touched.
+     */
+    private fun ensurePlayerManager() {
+        if (playerReady) return
+        playerManager = PlayerManager(this, okHttpClient)
+        playerManager.bind(playerView)
+        playerReady = true
     }
 
     /** Shows [items] as the home feed and remembers them for restore. */
@@ -1103,7 +1182,9 @@ class MainActivity : AppCompatActivity() {
         playerSection.visibility = View.GONE
         setTopSectionHidden(false)
         feedSection.visibility = View.VISIBLE
-        searchInput.requestFocus()
+        // TV only (v1.13.2, Issue 2): the remote returns to the search
+        // field. On a phone the field stays unfocused until tapped.
+        if (isTelevision) searchInput.requestFocus()
     }
 
     /**
@@ -1299,7 +1380,11 @@ class MainActivity : AppCompatActivity() {
      */
     private fun setTopSectionHidden(hidden: Boolean) {
         if (hidden == topSectionHidden) return
-        if (hidden && isKeyboardOpen()) return
+        // Only refuse while the user is actually typing: keyboard
+        // visibly open AND the search field still focused (v1.13.2,
+        // Issue 3). The scroll listener clears focus first, so a swipe
+        // is never blocked by the keyboard animating closed.
+        if (hidden && isKeyboardOpen() && searchInput.hasFocus()) return
         topSectionHidden = hidden
         val visibility = if (hidden) View.GONE else View.VISIBLE
         TransitionManager.beginDelayedTransition(feedSection, AutoTransition())
@@ -1308,12 +1393,22 @@ class MainActivity : AppCompatActivity() {
         shortcutsRow.visibility = visibility
     }
 
-    /** True while the soft keyboard is actually open (the input method
-     *  is accepting text). Raw search focus alone does NOT count: the
-     *  field holds focus from launch for the TV remote. */
+    /** True while the soft keyboard is visibly open (v1.13.2, Issue 3).
+     *  The old check used InputMethodManager.isAcceptingText(), which
+     *  is true whenever ANY text field is focused and bound to the IME
+     *  — including the search field focused at launch — so the
+     *  hero-hide guard was locked from the moment the app opened.
+     *  WindowInsets reports the keyboard's actual visibility instead;
+     *  null insets (view not attached yet) count as closed. */
     private fun isKeyboardOpen(): Boolean {
+        val insets = ViewCompat.getRootWindowInsets(window.decorView) ?: return false
+        return insets.isVisible(WindowInsetsCompat.Type.ime())
+    }
+
+    /** Dismiss the soft keyboard, if one is showing. */
+    private fun hideKeyboard() {
         val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
-        return imm?.isAcceptingText == true
+        imm?.hideSoftInputFromWindow(searchInput.windowToken, 0)
     }
 
     private fun selectBottomTab(index: Int) {
@@ -1423,6 +1518,12 @@ class MainActivity : AppCompatActivity() {
                 val subfolder = folderValues.getOrElse(folderSpinner.selectedItemPosition) { "" }
                 if (option.subtitleStream != null) {
                     downloadSubtitleFile(streams, option.subtitleStream)
+                } else if (option.dashVideo != null && option.dashAudio != null) {
+                    downloadDashStreams(
+                        streams, option.quality, option.dashVideo, option.dashAudio,
+                        fileNameOverride = rename,
+                        subfolderOverride = subfolder
+                    )
                 } else {
                     downloadStreams(
                         streams, option.quality,
@@ -1451,7 +1552,11 @@ class MainActivity : AppCompatActivity() {
      *  is the part before the size, so a HEAD probe can rebuild the
      *  sublabel with the exact size. [audioStream] carries the exact
      *  audio stream for audio rows; [subtitleStream] marks the
-     *  subtitle row (it downloads the .vtt instead of a media file). */
+     *  subtitle row (it downloads the .vtt instead of a media file).
+     *  [dashVideo]/[dashAudio] carry the DASH pair for 1080p/1440p
+     *  rows (video-only + AAC audio, muxed into one MP4);
+     *  [secondStreamUrl] is the audio half's URL, so the exact-size
+     *  probe can add both halves. */
     private data class QualityOption(
         val quality: DownloadQuality,
         val label: String,
@@ -1460,11 +1565,15 @@ class MainActivity : AppCompatActivity() {
         val estimatedSizeBytes: Long,
         val streamUrl: String?,
         val audioStream: AudioStream? = null,
-        val subtitleStream: SubtitlesStream? = null
+        val subtitleStream: SubtitlesStream? = null,
+        val dashVideo: VideoStream? = null,
+        val dashAudio: AudioStream? = null,
+        val secondStreamUrl: String? = null
     )
 
     /**
-     * Builds the sheet rows for [streams]: Best + each distinct
+     * Builds the sheet rows for [streams]: DASH 1440p/1080p (real
+     * heights, muxed MP4) first, then Best + each distinct
      * progressive height present + one row per distinct audio stream
      * + one row per subtitle language when captions exist,
      * de-duplicated by the actual stream they download (BEST and P1080
@@ -1474,6 +1583,37 @@ class MainActivity : AppCompatActivity() {
     private fun qualitySheetOptions(streams: StreamSet): List<QualityOption> {
         val options = mutableListOf<QualityOption>()
         val seenUrls = mutableSetOf<String>()
+        // DASH (v1.13.2): real 1080p / 1440p MP4 — video-only + AAC
+        // audio, muxed into one file. Only when BOTH halves exist
+        // for that height; the label carries "MP4" so it can never
+        // be confused with a progressive row of the same height.
+        for (height in listOf(1440, 1080)) {
+            val dash = QualitySelector.selectDash(
+                streams.videoStreams, streams.audioStreams, height
+            ) ?: continue
+            val videoUrl = dash.video.url ?: continue
+            val audioUrl = dash.audio.url ?: continue
+            val size = QualitySelector.estimateDashSizeBytes(
+                dash.video, dash.audio, streams.durationSeconds
+            )
+            options.add(
+                QualityOption(
+                    quality = if (height == 1440) {
+                        DownloadQuality.DASH_1440
+                    } else {
+                        DownloadQuality.DASH_1080
+                    },
+                    label = "${dash.actualLabel} · MP4",
+                    sublabel = formatEstimatedSize(size),
+                    sublabelPrefix = "",
+                    estimatedSizeBytes = size,
+                    streamUrl = videoUrl,
+                    secondStreamUrl = audioUrl,
+                    dashVideo = dash.video,
+                    dashAudio = dash.audio
+                )
+            )
+        }
         for (quality in listOf(
             DownloadQuality.BEST, DownloadQuality.P1080, DownloadQuality.P720,
             DownloadQuality.P480, DownloadQuality.P360, DownloadQuality.P144
@@ -1561,7 +1701,24 @@ class MainActivity : AppCompatActivity() {
                 val url = option.streamUrl ?: continue
                 if (option.subtitleStream != null) continue
                 launch {
-                    val exact = QualitySelector.probeContentLength(probeClient, url)
+                    // DASH row: the exact size is video + audio, and
+                    // both halves must answer — one silent half keeps
+                    // the "~" estimate for the whole row.
+                    val exact = if (option.secondStreamUrl != null) {
+                        val first = async {
+                            QualitySelector.probeContentLength(probeClient, url)
+                        }
+                        val second = async {
+                            QualitySelector.probeContentLength(
+                                probeClient, option.secondStreamUrl
+                            )
+                        }
+                        val a = first.await()
+                        val b = second.await()
+                        if (a > 0 && b > 0) a + b else -1L
+                    } else {
+                        QualitySelector.probeContentLength(probeClient, url)
+                    }
                     if (exact > 0 && qualitySheetDialog === dialog) {
                         val sizeText = formatExactSize(exact)
                         val newSublabel = listOf(option.sublabelPrefix, sizeText)
@@ -1697,6 +1854,10 @@ class MainActivity : AppCompatActivity() {
                     }
                     is VideoState.Error -> {
                         loadingBar.visibility = View.GONE
+                        // A failed search must not leave skeleton cards
+                        // on screen (v1.13.2, Issue 1). The previous
+                        // list is NOT cleared — only skeletons are.
+                        resultsAdapter.hideSkeletons()
                         statusText.text = getString(R.string.status_error)
                     }
                 }
@@ -1859,6 +2020,9 @@ class MainActivity : AppCompatActivity() {
             DownloadQuality.P480 -> 1_100_000L
             DownloadQuality.P720, DownloadQuality.BEST -> 2_500_000L
             DownloadQuality.P1080 -> 4_000_000L
+            // DASH pairs: video + audio combined, conservative.
+            DownloadQuality.DASH_1080 -> 6_000_000L
+            DownloadQuality.DASH_1440 -> 12_000_000L
         }
         var total = 0L
         for (item in items) {
@@ -2209,6 +2373,62 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /** DASH download (v1.13.2): a 1080p/1440p MP4 — video-only +
+     *  AAC audio, muxed into one file by DownloadEngine. Mirrors
+     *  [downloadStreams]: same permission check, format memory,
+     *  size gate (combined video + audio estimate), and Done
+     *  recording (a video file, so pendingDownloadIsAudio stays
+     *  false). */
+    private fun downloadDashStreams(
+        streams: StreamSet,
+        quality: DownloadQuality,
+        video: VideoStream,
+        audio: AudioStream,
+        fileNameOverride: String? = null,
+        subfolderOverride: String? = null
+    ) {
+        if (!hasLegacyStoragePermission()) {
+            requestLegacyStoragePermission()
+            val text = getString(R.string.status_error)
+            statusText.text = text
+            Toast.makeText(this, text, Toast.LENGTH_SHORT).show()
+            return
+        }
+        settings.lastUsedQuality = quality
+        // Remember what is downloading so the Done observer can record
+        // it in the local download index (v1.13.0, §2: My Files Play).
+        pendingDownloadTitle = streams.title
+        pendingDownloadPageUrl = streams.pageUrl
+        pendingDownloadIsAudio = false
+        lifecycleScope.launch {
+            val videoUrl = video.url
+            val audioUrl = audio.url
+            if (videoUrl.isNullOrBlank() || audioUrl.isNullOrBlank()) {
+                val text = getString(R.string.status_download_failed)
+                statusText.text = text
+                Toast.makeText(this@MainActivity, text, Toast.LENGTH_SHORT).show()
+                return@launch
+            }
+            if (!checkDownloadGate(
+                    QualitySelector.estimateDashSizeBytes(
+                        video, audio, streams.durationSeconds
+                    )
+                )
+            ) {
+                return@launch
+            }
+            Toast.makeText(this@MainActivity, R.string.status_downloading, Toast.LENGTH_SHORT).show()
+            downloader.downloadDashVideo(
+                title = streams.title,
+                videoUrl = videoUrl,
+                audioUrl = audioUrl,
+                actualLabel = video.resolution,
+                fileNameOverride = fileNameOverride,
+                subfolderOverride = subfolderOverride
+            )
+        }
+    }
+
     /**
      * Runs the Settings download gate for an (estimated) file size.
      * Returns true when the download may proceed; on a block it writes
@@ -2284,6 +2504,9 @@ class MainActivity : AppCompatActivity() {
      * along — playback never waits for subtitle resolution.
      */
     private fun playBestStream(streams: StreamSet) {
+        // First video: build the player now (v1.13.2, Issue 1 — it is
+        // no longer created in onCreate, so the first frame is fast).
+        ensurePlayerManager()
         // A new video in the Activity means the background service
         // must stop — one player only (§1).
         stopService(Intent(this, PlaybackService::class.java))
@@ -2482,13 +2705,14 @@ class MainActivity : AppCompatActivity() {
         // Save the position before the player is paused (§4): the user
         // may come back hours later and resume from here.
         saveWatchPosition()
-        playerManager.pause()
+        // The player may never have been created (no video played yet).
+        if (playerReady) playerManager.pause()
     }
 
     override fun onDestroy() {
         super.onDestroy()
         speechRecognizer?.destroy()
         speechRecognizer = null
-        playerManager.release()
+        if (playerReady) playerManager.release()
     }
 }

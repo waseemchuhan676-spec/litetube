@@ -103,6 +103,66 @@ class GalleryDownloader(
         )
     }
 
+    /** DASH download (v1.13.2): a 1080p/1440p MP4 — video-only +
+     *  AAC audio, muxed into one file by DownloadEngine, then
+     *  published the same way as a single download. The state flow
+     *  mirrors download(): one automatic retry (the engine keeps
+     *  finished parts across the retry, so it resumes instead of
+     *  restarting), and only the last error is reported. */
+    suspend fun downloadDashVideo(
+        title: String,
+        videoUrl: String,
+        audioUrl: String,
+        actualLabel: String,
+        fileNameOverride: String? = null,
+        subfolderOverride: String? = null
+    ) {
+        val fileName = QualitySelector.fileNameFor(title, fileNameOverride, "mp4")
+        val sub = subfolderOverride ?: settings.downloadSubfolder
+        _state.value = DownloadState.Running(0)
+        var lastError: Exception? = null
+        repeat(2) { attempt ->
+            try {
+                val result = DownloadEngine.downloadDash(
+                    context = context,
+                    okHttpClient = okHttpClient,
+                    videoUrl = videoUrl,
+                    audioUrl = audioUrl,
+                    fileName = fileName,
+                    mimeType = "video/mp4",
+                    subfolder = sub,
+                    onProgress = { downloaded, total ->
+                        if (total > 0) {
+                            _state.value = DownloadState.Running(
+                                (downloaded * 100 / total).toInt().coerceIn(0, 100)
+                            )
+                        }
+                    }
+                )
+                when (result) {
+                    DownloadEngine.EngineResult.Success -> {
+                        _state.value = DownloadState.Done(fileName, actualLabel)
+                        return
+                    }
+                    DownloadEngine.EngineResult.Cancelled -> {
+                        // Single downloads have no pause: a cancel here
+                        // means the activity went away mid-download.
+                        _state.value = DownloadState.Failed("Download cancelled")
+                        return
+                    }
+                    is DownloadEngine.EngineResult.Failed -> {
+                        lastError = IllegalStateException(result.reason)
+                        if (attempt == 0) _state.value = DownloadState.Running(0)
+                    }
+                }
+            } catch (e: Exception) {
+                lastError = e
+                if (attempt == 0) _state.value = DownloadState.Running(0)
+            }
+        }
+        _state.value = DownloadState.Failed(lastError?.message ?: "Download failed")
+    }
+
     /** Publishes an already-downloaded temp file into the public
      *  library (v1.13.0, §5): the queue engine downloads to cache
      *  with Range resume, then hands the finished file here — the same

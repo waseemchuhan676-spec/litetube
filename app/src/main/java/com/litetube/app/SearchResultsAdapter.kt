@@ -58,6 +58,7 @@ class SearchResultsAdapter(
     fun submit(newItems: List<VideoItem>) {
         headerText = null
         headerItems = emptyList()
+        skeletonCount = 0
         items = newItems
         notifyDataSetChanged()
     }
@@ -70,7 +71,27 @@ class SearchResultsAdapter(
     ) {
         headerText = header
         this.headerItems = headerItems
+        skeletonCount = 0
         items = newItems
+        notifyDataSetChanged()
+    }
+
+    /** Skeleton loading cards (v1.13.2, Issue 1): grey placeholder rows
+     *  while the home feed loads and there is no cached feed to show.
+     *  Cleared by any submit()/submitWithHeader() or hideSkeletons(). */
+    private var skeletonCount = 0
+
+    fun showSkeletons(count: Int) {
+        headerText = null
+        headerItems = emptyList()
+        items = emptyList()
+        skeletonCount = count
+        notifyDataSetChanged()
+    }
+
+    fun hideSkeletons() {
+        if (skeletonCount == 0) return
+        skeletonCount = 0
         notifyDataSetChanged()
     }
 
@@ -86,6 +107,10 @@ class SearchResultsAdapter(
         val title: TextView = view.findViewById(R.id.sectionHeaderTitle)
     }
 
+    /** Skeleton placeholder row (v1.13.2): static grey layout, no views
+     *  to bind and no listeners — onBindViewHolder returns early. */
+    class SkeletonViewHolder(view: View) : RecyclerView.ViewHolder(view)
+
     /** The video at [position], or null for the header row itself. */
     private fun itemAt(position: Int): VideoItem? {
         val headerCount = if (headerText != null) 1 else 0
@@ -98,21 +123,36 @@ class SearchResultsAdapter(
     }
 
     override fun getItemViewType(position: Int): Int =
-        if (headerText != null && position == 0) VIEW_TYPE_HEADER else VIEW_TYPE_ITEM
+        when {
+            skeletonCount > 0 -> VIEW_TYPE_SKELETON
+            headerText != null && position == 0 -> VIEW_TYPE_HEADER
+            else -> VIEW_TYPE_ITEM
+        }
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
-        return if (viewType == VIEW_TYPE_HEADER) {
-            val view = LayoutInflater.from(parent.context)
-                .inflate(R.layout.item_section_header, parent, false)
-            HeaderViewHolder(view)
-        } else {
-            val view = LayoutInflater.from(parent.context)
-                .inflate(R.layout.item_result, parent, false)
-            ResultViewHolder(view)
+        return when (viewType) {
+            VIEW_TYPE_HEADER -> {
+                val view = LayoutInflater.from(parent.context)
+                    .inflate(R.layout.item_section_header, parent, false)
+                HeaderViewHolder(view)
+            }
+            VIEW_TYPE_SKELETON -> {
+                val view = LayoutInflater.from(parent.context)
+                    .inflate(R.layout.item_skeleton, parent, false)
+                SkeletonViewHolder(view)
+            }
+            else -> {
+                val view = LayoutInflater.from(parent.context)
+                    .inflate(R.layout.item_result, parent, false)
+                ResultViewHolder(view)
+            }
         }
     }
 
     override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
+        // Skeleton rows are static placeholders: nothing to bind, no
+        // listeners — a tap on one does nothing.
+        if (holder is SkeletonViewHolder) return
         if (holder is HeaderViewHolder) {
             holder.title.text = headerText
             return
@@ -170,10 +210,12 @@ class SearchResultsAdapter(
     }
 
     override fun getItemCount(): Int =
-        items.size + headerItems.size + if (headerText != null) 1 else 0
+        if (skeletonCount > 0) skeletonCount
+        else items.size + headerItems.size + if (headerText != null) 1 else 0
 
     companion object {
         private const val VIEW_TYPE_HEADER = 0
         private const val VIEW_TYPE_ITEM = 1
+        private const val VIEW_TYPE_SKELETON = 2
     }
 }

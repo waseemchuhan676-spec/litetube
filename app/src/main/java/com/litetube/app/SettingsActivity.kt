@@ -188,6 +188,11 @@ class SettingsActivity : AppCompatActivity() {
         DownloadQuality.P360 -> 4
         DownloadQuality.P144 -> 5
         DownloadQuality.AUDIO -> 0
+        // DASH is never a Settings default (the spinner offers
+        // progressive qualities only; the getter falls back to BEST
+        // for any stored DASH name) — map to the closest listed row.
+        DownloadQuality.DASH_1080 -> 1
+        DownloadQuality.DASH_1440 -> 0
     }
 
     /** One of the two size-limit spinners (mobile data / WiFi): No limit

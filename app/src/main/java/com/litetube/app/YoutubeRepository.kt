@@ -1,6 +1,8 @@
 package com.litetube.app
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -137,29 +139,36 @@ class YoutubeRepository {
      * Personalized home feed (v1.4.0): videos related to the user's OWN
      * searches, not generic live videos. The caller passes the saved
      * recent searches (newest first); the most recent terms are searched
-     * one by one (a few results each), merged in term order and deduped
-     * by video URL. A term whose fetch fails is skipped, never crashing
-     * the feed; an empty result here means the caller falls back (to the
-     * live kiosk feed when there is no history, to the idle text
-     * otherwise). Sequential fetches on purpose: light on 1 GB TVs and
-     * on slow connections, and only the initial page is usually needed
-     * for a handful of results per term.
+     * (a few results each), merged in term order and deduped by video
+     * URL. A term whose fetch fails is skipped, never crashing the feed;
+     * an empty result here means the caller falls back (to the live
+     * kiosk feed when there is no history, to the idle text otherwise).
+     * Parallel fetches (v1.13.2, Issue 1): the old loop ran the terms
+     * one after another — up to 12 sequential round trips on a cold
+     * start. Three concurrent searches are still light on 1 GB TVs and
+     * slow connections, and the wall-clock wait drops to the slowest
+     * single term instead of the sum.
      */
-    suspend fun loadPersonalizedFeed(terms: List<String>): List<VideoItem> {
-        val seen = LinkedHashSet<String>()
-        val merged = mutableListOf<VideoItem>()
-        for (term in terms.take(MAX_FEED_TERMS)) {
-            if (merged.size >= MAX_HOME_FEED_ITEMS) break
-            val items = try {
-                fetchSearchItems(term, MAX_PERSONALIZED_PER_TERM)
-            } catch (e: Exception) {
-                emptyList()
-            }
-            for (item in items) {
-                if (seen.add(item.url)) merged += item
+    suspend fun loadPersonalizedFeed(terms: List<String>): List<VideoItem> = coroutineScope {
+        val deferred = terms.take(MAX_FEED_TERMS).map { term ->
+            async(Dispatchers.IO) {
+                try {
+                    fetchSearchItems(term, MAX_PERSONALIZED_PER_TERM)
+                } catch (e: Exception) {
+                    emptyList()
+                }
             }
         }
-        return merged.take(MAX_HOME_FEED_ITEMS)
+        val seen = LinkedHashSet<String>()
+        val merged = mutableListOf<VideoItem>()
+        for (deferredItems in deferred) {
+            for (item in deferredItems.await()) {
+                if (merged.size >= MAX_HOME_FEED_ITEMS) break
+                if (seen.add(item.url)) merged += item
+            }
+            if (merged.size >= MAX_HOME_FEED_ITEMS) break
+        }
+        merged.take(MAX_HOME_FEED_ITEMS)
     }
 
     /**
