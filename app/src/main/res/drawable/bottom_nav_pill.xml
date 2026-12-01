@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Floating bottom navigation bar (v1.13.4, VidMate reference):
+     a WHITE pill (28dp corners) lifted off the feed with elevation,
+     the way the reference shows it — HOME / SHORTS / GAME / MY FILES
+     / ME inside it, idle tabs dark, selected tab red. This reverses
+     the v1.12.0 slim transparent bar: on the light feed the white
+     idle tabs on transparency were nearly invisible, and the bar
+     read as unfinished. The tabs themselves are unchanged. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <solid android:color="@color/lt_surface" />
+    <corners android:radius="28dp" />
+</shape>

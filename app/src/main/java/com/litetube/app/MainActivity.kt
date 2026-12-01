@@ -175,6 +175,11 @@ class MainActivity : AppCompatActivity() {
     private var suggestionJob: Job? = null
     /** True while the results list shows the home feed (not search results). */
     private var showingHomeFeed = false
+    /** True while the results list shows a search (v1.13.4): the chips
+     *  and shortcuts stay hidden until the user clears the search
+     *  (showHome) or picks a category (loadCategory), so search
+     *  results keep the full screen. */
+    private var searchMode = false
     /** Last successfully loaded feed, so clearing the search field can
      *  restore the home feed without another network call. */
     private var cachedFeedItems: List<VideoItem> = emptyList()
@@ -193,6 +198,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var voiceButton: ImageButton
     private lateinit var statusText: TextView
     private lateinit var loadingBar: ProgressBar
+    /** Faint "LiteTube" wordmark in the empty results area (v1.13.4). */
+    private lateinit var emptyWatermark: TextView
     private lateinit var playerView: PlayerView
     private lateinit var videoTitle: TextView
     private lateinit var videoMeta: TextView
@@ -546,6 +553,7 @@ class MainActivity : AppCompatActivity() {
         // down hides the search row, the category chips and the social
         // shortcuts so the videos get the full screen; scrolling up
         // brings them back. The bottom nav stays visible.
+        emptyWatermark = findViewById(R.id.emptyWatermark)
         topSearchRow = findViewById(R.id.topSearchRow)
         chipsScroll = findViewById(R.id.chipsScroll)
         shortcutsRow = findViewById(R.id.shortcutsRow)
@@ -934,6 +942,7 @@ class MainActivity : AppCompatActivity() {
                         // skeletons and show the idle text.
                         resultsAdapter.hideSkeletons()
                         statusText.text = getString(R.string.status_idle)
+                        updateEmptyWatermark()
                     }
                     // Otherwise the cached feed stays on screen.
                 } else {
@@ -1033,6 +1042,7 @@ class MainActivity : AppCompatActivity() {
             resultsAdapter.submit(items)
         }
         statusText.text = ""
+        updateEmptyWatermark()
     }
 
     // ---- Landing page (v1.4.0, VidMate-style) ----
@@ -1601,6 +1611,7 @@ class MainActivity : AppCompatActivity() {
         // A video playing under the feed would keep its audio going
         // (v1.11.0, P0-3): stop it first.
         if (isVideoLoaded()) closePlayer()
+        searchMode = false
         setTopSectionHidden(false)
         suppressSuggestionRefresh = true
         searchInput.setText("")
@@ -1625,6 +1636,7 @@ class MainActivity : AppCompatActivity() {
         // A video playing under the feed would keep its audio going
         // (v1.11.0, P0-3): stop it first.
         if (isVideoLoaded()) closePlayer()
+        searchMode = false
         setTopSectionHidden(false)
         selectChip(chip)
         suppressSuggestionRefresh = true
@@ -1795,8 +1807,36 @@ class MainActivity : AppCompatActivity() {
         val visibility = if (hidden) View.GONE else View.VISIBLE
         TransitionManager.beginDelayedTransition(feedSection, AutoTransition())
         topSearchRow.visibility = visibility
+        // Search mode (v1.13.4): bringing the top back restores only
+        // the search row — the chips and shortcuts stay hidden until
+        // the user clears the search (showHome) or picks a category
+        // (loadCategory), so search results keep the full screen.
+        chipsScroll.visibility = if (!hidden && searchMode) View.GONE else visibility
+        shortcutsRow.visibility = if (!hidden && searchMode) View.GONE else visibility
+    }
+
+    /** Search-mode chrome (v1.13.4): hides only the chips and the
+     *  shortcuts, leaving the search row pinned — so search results
+     *  get the full screen while the query stays visible and
+     *  editable. Called from doSearch; restored by showHome /
+     *  loadCategory (which clear searchMode first). */
+    private fun setSearchChromeHidden(hidden: Boolean) {
+        val visibility = if (hidden) View.GONE else View.VISIBLE
+        TransitionManager.beginDelayedTransition(feedSection, AutoTransition())
         chipsScroll.visibility = visibility
         shortcutsRow.visibility = visibility
+    }
+
+    /** Empty-state watermark (v1.13.4, VidMate reference): a faint
+     *  "LiteTube" wordmark centred in the results area, shown only
+     *  while the feed is visible, the list holds no videos and
+     *  nothing is loading — the landing page's idle face, never over
+     *  videos or skeleton cards (those keep itemCount above zero). */
+    private fun updateEmptyWatermark() {
+        val show = feedSection.visibility == View.VISIBLE &&
+            loadingBar.visibility != View.VISIBLE &&
+            resultsAdapter.itemCount == 0
+        emptyWatermark.visibility = if (show) View.VISIBLE else View.GONE
     }
 
     /** True while the soft keyboard is visibly open (v1.13.2, Issue 3).
@@ -1819,7 +1859,9 @@ class MainActivity : AppCompatActivity() {
 
     private fun selectBottomTab(index: Int) {
         val selectedColor = ContextCompat.getColor(this, R.color.lt_red)
-        val idleColor = ContextCompat.getColor(this, R.color.lt_surface)
+        // Idle tabs are dark on the white pill bar (v1.13.4); white
+        // belonged to the old dark navy bar and was invisible here.
+        val idleColor = ContextCompat.getColor(this, R.color.lt_text_primary)
         for (i in bottomTabLabels.indices) {
             val active = i == index
             bottomTabLabels[i].setTextColor(if (active) selectedColor else idleColor)
@@ -2205,6 +2247,7 @@ class MainActivity : AppCompatActivity() {
                     is VideoState.Loading -> {
                         loadingBar.visibility = View.VISIBLE
                         statusText.text = getString(R.string.status_loading)
+                        updateEmptyWatermark()
                     }
                     is VideoState.Results -> {
                         loadingBar.visibility = View.GONE
@@ -2214,6 +2257,7 @@ class MainActivity : AppCompatActivity() {
                         } else {
                             getString(R.string.status_results_count, state.items.size)
                         }
+                        updateEmptyWatermark()
                         // A search replaces the home feed.
                         showingHomeFeed = false
                     }
@@ -2292,6 +2336,7 @@ class MainActivity : AppCompatActivity() {
                         } else {
                             statusText.text = getString(R.string.status_error)
                         }
+                        updateEmptyWatermark()
                     }
                 }
             }
@@ -2351,6 +2396,11 @@ class MainActivity : AppCompatActivity() {
                 // A real search term (not a link or video id): remember it
                 // for the recent-searches list under the search bar.
                 searchHistory.save(input)
+                // Search mode (v1.13.4): hide the chips and shortcuts
+                // so the results get the full screen; the search row
+                // stays pinned and the query stays editable.
+                searchMode = true
+                setSearchChromeHidden(true)
                 repository.search(input)
             }
         }

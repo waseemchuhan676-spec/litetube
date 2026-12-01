@@ -8,8 +8,9 @@
   a video loads) -> title + uploader meta only (v1.12.0: the download
   popup, the status line and the related list are gone from the
   player screen; download opens a tap-to-open quality sheet) ->
-  slim button-only bottom navigation (HOME / SHORTS / GAME /
-  MY FILES / ME, selected tab red).
+  floating white pill bottom navigation (v1.13.4, VidMate
+  reference: HOME / SHORTS / GAME / MY FILES / ME, idle tabs dark,
+  selected tab red), lifted off the feed with elevation.
   NO bottom download row anymore (v1.6.0): download lives in the
   quality sheet opened from the player's download arrow and from
   each card's download icon / ⋮ menu. No ads, no sponsored cards.
@@ -487,18 +488,39 @@
              card; the list itself is the D-Pad step between the shortcuts
              row and the bottom nav. Bottom padding (with clipToPadding
              off, v1.12.0) so the last card never sits flush against the
-             nav. -->
-        <androidx.recyclerview.widget.RecyclerView
-            android:id="@+id/resultsList"
+             nav. The list sits in a FrameLayout with the empty-state
+             watermark behind it (v1.13.4): a faint "LiteTube" wordmark
+             centred in the results area, visible only while the list
+             holds no videos and nothing is loading — the feed's idle
+             face, never over videos or skeletons. -->
+        <FrameLayout
             android:layout_width="match_parent"
             android:layout_height="0dp"
-            android:layout_weight="1"
-            android:clipToPadding="false"
-            android:focusable="true"
-            android:focusableInTouchMode="true"
-            android:nextFocusDown="@+id/bottomHome"
-            android:nextFocusUp="@+id/shortcutYouTube"
-            android:paddingBottom="16dp" />
+            android:layout_weight="1">
+
+            <androidx.recyclerview.widget.RecyclerView
+                android:id="@+id/resultsList"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:clipToPadding="false"
+                android:focusable="true"
+                android:focusableInTouchMode="true"
+                android:nextFocusDown="@+id/bottomHome"
+                android:nextFocusUp="@+id/shortcutYouTube"
+                android:paddingBottom="16dp" />
+
+            <TextView
+                android:id="@+id/emptyWatermark"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="center"
+                android:focusable="false"
+                android:text="@string/watermark_litetube"
+                android:textColor="@color/lt_watermark"
+                android:textSize="44sp"
+                android:textStyle="bold"
+                android:visibility="gone" />
+        </FrameLayout>
     </LinearLayout>
 
     <!-- Player state (v1.11.0, P0-1): dedicated player state, visible
@@ -754,22 +776,26 @@
         </LinearLayout>
     </androidx.core.widget.NestedScrollView>
 
-    <!-- Bottom navigation (v1.12.0, slim button-only): NO pill, NO
-         background, NO elevation — just the five tab buttons on the
-         feed background, so it never reads as a banner and costs only
-         the tabs' own height. The five tabs have no boxes of their own
-         (transparent tab background, lighter-navy on focus); idle
-         labels/icons are white, the selected tab turns red in code.
-         D-Pad LEFT/RIGHT between tabs, UP back to the player bar.
-         HOME restores the home feed, SHORTS / GAME load feeds,
-         MY FILES opens the Downloads folder, ME shows the about /
-         check-for-updates panel. -->
+    <!-- Bottom navigation (v1.13.4, VidMate reference): a floating
+         WHITE pill bar (@drawable/bottom_nav_pill, 28dp corners,
+         8dp elevation, 8dp off the bottom edge) with the five tab
+         buttons inside it, no boxes of their own. Idle labels/icons
+         are dark, the selected tab turns red in code (see
+         selectBottomTab); the tab focus/press fill is light grey so
+         D-Pad focus stays visible on white. This reverses the v1.12.0
+         slim transparent bar, whose white idle tabs were nearly
+         invisible on the light feed. D-Pad LEFT/RIGHT between tabs,
+         UP back to the player bar. HOME restores the home feed,
+         SHORTS / GAME load feeds, MY FILES opens the Downloads
+         folder, ME shows the about / check-for-updates panel. -->
     <LinearLayout
         android:id="@+id/bottomNav"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
+        android:layout_marginBottom="8dp"
         android:layout_marginTop="4dp"
-        android:background="@android:color/transparent"
+        android:background="@drawable/bottom_nav_pill"
+        android:elevation="8dp"
         android:orientation="horizontal"
         android:paddingBottom="2dp"
         android:paddingTop="2dp">
@@ -806,7 +832,7 @@
                 android:paddingTop="2dp"
                 android:singleLine="true"
                 android:text="@string/nav_home"
-                android:textColor="@color/lt_surface"
+                android:textColor="@color/lt_text_primary"
                 android:textSize="10sp" />
         </LinearLayout>
 
@@ -842,7 +868,7 @@
                 android:paddingTop="2dp"
                 android:singleLine="true"
                 android:text="@string/nav_shorts"
-                android:textColor="@color/lt_surface"
+                android:textColor="@color/lt_text_primary"
                 android:textSize="10sp" />
         </LinearLayout>
 
@@ -878,7 +904,7 @@
                 android:paddingTop="2dp"
                 android:singleLine="true"
                 android:text="@string/nav_game"
-                android:textColor="@color/lt_surface"
+                android:textColor="@color/lt_text_primary"
                 android:textSize="10sp" />
         </LinearLayout>
 
@@ -914,7 +940,7 @@
                 android:paddingTop="2dp"
                 android:singleLine="true"
                 android:text="@string/nav_my_files"
-                android:textColor="@color/lt_surface"
+                android:textColor="@color/lt_text_primary"
                 android:textSize="10sp" />
         </LinearLayout>
 
@@ -950,7 +976,7 @@
                 android:paddingTop="2dp"
                 android:singleLine="true"
                 android:text="@string/nav_me"
-                android:textColor="@color/lt_surface"
+                android:textColor="@color/lt_text_primary"
                 android:textSize="10sp" />
         </LinearLayout>
     </LinearLayout>

@@ -1,19 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Bottom-nav tab background (v1.8.0): transparent by default (the tab
-     is just an icon + label inside the dark navy bar); a lighter-navy
-     rounded fill on focus/press so D-Pad focus is visible on the dark
-     bar. (v1.6.0 used light-grey fills, which belonged to the old
-     white pill.) -->
+<!-- Bottom-nav tab background (v1.13.4): transparent by default (the
+     tab is just an icon + label inside the white pill bar); a light-
+     grey rounded fill on focus/press so D-Pad focus is visible on
+     white. (v1.8.0–v1.13.3 used navy fills, which belonged to the
+     dark navy bar.) -->
 <selector xmlns:android="http://schemas.android.com/apk/res/android">
     <item android:state_focused="true">
         <shape android:shape="rectangle">
-            <solid android:color="@color/lt_navy_focus" />
+            <solid android:color="@color/lt_pill_grey" />
             <corners android:radius="16dp" />
         </shape>
     </item>
     <item android:state_pressed="true">
         <shape android:shape="rectangle">
-            <solid android:color="@color/lt_navy_pressed" />
+            <solid android:color="#E8E8E8" />
             <corners android:radius="16dp" />
         </shape>
     </item>

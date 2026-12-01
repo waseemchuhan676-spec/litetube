@@ -14,6 +14,9 @@
     <color name="lt_border">#DADADA</color>
     <!-- Search pill fill (v1.6.0): light grey, no red anywhere. -->
     <color name="lt_pill_grey">#EFEFEF</color>
+    <!-- Empty-state watermark (v1.13.4): faint grey "LiteTube" wordmark
+         centred in the empty results area, on the #F5F5F5 feed. -->
+    <color name="lt_watermark">#E2E2E2</color>
     <!-- Bottom-nav dark bar (v1.8.0, LittleTube brand navy, same as the
          website #0a1628): the white pill is gone; the nav is a dark bar
          so it is clearly separate from the white video cards above it.

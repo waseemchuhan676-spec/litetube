@@ -2,6 +2,10 @@
 <resources>
     <string name="app_name">LittleTube</string>
     <string name="search_hint">Search or enter url</string>
+    <!-- Empty-state watermark (v1.13.4): the faint wordmark centred in
+         the empty results area. "LiteTube" is the product name used on
+         the site and repo; app_name stays "LittleTube". -->
+    <string name="watermark_litetube">LiteTube</string>
     <string name="play_pause">Play / Pause</string>
     <string name="status_idle">Enter a search term or a video link above.</string>
     <string name="status_loading">Loading…</string>
