@@ -70,6 +70,11 @@ class PlaybackService : MediaSessionService() {
             OkHttpClient(),
             trackSelector
         )
+        // Main thread here (Service.onCreate): apply the wake lock now
+        // (v1.13.8). It must never run on a background thread, and the
+        // screen-off audio handover depends on it — without it the CPU
+        // sleeps and background audio stalls.
+        exoPlayer.setWakeMode(C.WAKE_MODE_LOCAL)
         exoPlayer.addListener(playbackListener)
         player = exoPlayer
         mediaSession = MediaSession.Builder(this, exoPlayer).build()

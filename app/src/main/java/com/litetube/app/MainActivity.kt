@@ -994,6 +994,9 @@ class MainActivity : AppCompatActivity() {
         prewarmJob?.cancel()
         prewarmJob = null
         playerManager = PlayerManager(this, okHttpClient)
+        // Main thread here: apply the wake lock now (v1.13.8 — it must
+        // never run on a background thread).
+        playerManager.applyWakeMode()
         playerManager.bind(playerView)
         attachPlayerListener()
         playerReady = true
@@ -1005,7 +1008,7 @@ class MainActivity : AppCompatActivity() {
      * kept (nothing is built in onCreate), but the first tap no longer
      * pays the build cost. ExoPlayer creation is safe off the main
      * thread (it dispatches events on the main looper); only the bind
-     * runs on the main thread. A tap before the warm-up finishes goes
+     * and the wake-mode call run on the main thread. A tap before the warm-up finishes goes
      * through ensurePlayerManager(), which cancels this job.
      */
     private fun prewarmPlayer() {
@@ -1018,6 +1021,11 @@ class MainActivity : AppCompatActivity() {
                     if (!playerReady) {
                         playerManager = pm
                         pm.bind(playerView)
+                        // Main thread here: the wake lock must never be
+                        // applied on the prewarm background thread
+                        // (v1.13.8 — setWakeMode throws off the
+                        // application thread).
+                        pm.applyWakeMode()
                         attachPlayerListener()
                         playerReady = true
                         claimed = true

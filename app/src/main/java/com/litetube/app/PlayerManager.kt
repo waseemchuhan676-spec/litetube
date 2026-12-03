@@ -52,13 +52,25 @@ class PlayerManager(context: Context, okHttpClient: OkHttpClient) {
                 .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
             if (trackSelector != null) builder.setTrackSelector(trackSelector)
             val player = builder.build()
-            // Keep the CPU awake while playing (v1.13.6, §1): the
-            // screen-off handover plays in the background service,
-            // and without a wake lock the CPU sleeps and the audio
-            // stalls even though the service is foreground.
-            player.setWakeMode(C.WAKE_MODE_LOCAL)
+            // No wake mode here (v1.13.8): setWakeMode must run on the
+            // main thread, and this factory also runs on a background
+            // thread during prewarm — calling it here threw
+            // IllegalStateException off the application thread. Callers
+            // apply it on the main thread instead: PlayerManager.
+            // applyWakeMode() (Activity) or directly (PlaybackService).
             return player
         }
+    }
+
+    /** Applies the wake lock — MAIN THREAD ONLY (v1.13.8). Keep the
+     *  CPU awake while playing: the screen-off handover plays in the
+     *  background service, and without a wake lock the CPU sleeps and
+     *  the audio stalls even though the service is foreground.
+     *  Call this after the player is claimed on the main thread —
+     *  never from a background thread (prewarm builds the player on
+     *  Dispatchers.Default). */
+    fun applyWakeMode() {
+        player.setWakeMode(C.WAKE_MODE_LOCAL)
     }
 
     fun bind(view: PlayerView) {

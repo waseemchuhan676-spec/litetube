@@ -29,6 +29,12 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
 
+    <!-- Wake lock (v1.13.8): setWakeMode(WAKE_MODE_LOCAL) needs this.
+         Normal permission, granted at install time, no runtime prompt.
+         Without it the app crashes with SecurityException the instant
+         a video starts (the v1.13.6 wake-lock call shipped without it). -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+
     <!-- Voice search: RECORD_AUDIO is a dangerous permission, requested
          only when the mic button is tapped (never at app start). The
          microphone feature is optional, so the APK still installs on
