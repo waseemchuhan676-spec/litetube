@@ -81,7 +81,7 @@
     <string name="settings_package">Package</string>
     <string name="settings_extractor">Video engine</string>
     <string name="settings_channel">Update channel</string>
-    <string name="settings_extractor_version">NewPipeExtractor v0.26.5</string>
+    <string name="settings_extractor_version">NewPipeExtractor v0.27.1</string>
     <string name="settings_channel_value">littletube.vercel.app</string>
     <string name="settings_default_quality">Default download quality</string>
     <string name="settings_quality_best">Best available</string>

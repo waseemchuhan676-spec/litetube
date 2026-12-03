@@ -14,8 +14,8 @@ android {
         applicationId = "com.litetube.app"
         minSdk = 21
         targetSdk = 34
-        versionCode = 18
-        versionName = "1.13.4"
+        versionCode = 19
+        versionName = "1.13.5"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -106,7 +106,7 @@ dependencies {
     // NewPipeExtractor: client-side stream resolution, no proxy, no server.
     // Pinned to a verified JitPack release; bump this one line when YouTube
     // changes break extraction (that is the only maintenance this app needs).
-    implementation("com.github.TeamNewPipe:NewPipeExtractor:v0.26.5")
+    implementation("com.github.TeamNewPipe:NewPipeExtractor:v0.27.1")
 
     // Firebase Analytics (v1.13.1): GA property "LiteTube" (566184068),
     // Firebase project litetube-4e2d1. No code changes needed — Analytics

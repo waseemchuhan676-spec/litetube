@@ -141,7 +141,7 @@
             android:textColor="@color/lt_surface"
             android:textSize="12sp" />
 
-        <!-- Playback speed (v1.11.0, P0-2): cycles 0.5×–2×. Text button
+        <!-- Playback speed (v1.11.0, P0-2): cycles 0.25×–3×. Text button
              so the current speed is always visible; wired in MainActivity. -->
         <Button
             android:id="@+id/playerSpeedButton"

@@ -13,8 +13,8 @@ import android.app.Application
  * process death unregisters the network callback automatically.
  *
  * updateJsonUrl MUST point at your deployed web-updater's update.json
- * (GUIDE.md Part 1). The placeholder below serves nothing until it is
- * replaced with your real Vercel domain.
+ * (GUIDE.md Part 1). The URL below is the live updater:
+ * https://littletube.vercel.app/update.json.
  */
 class LiteTubeApp : Application() {
 
