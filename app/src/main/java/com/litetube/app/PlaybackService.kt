@@ -6,6 +6,8 @@ import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import androidx.core.app.NotificationCompat
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -71,6 +73,7 @@ class PlaybackService : MediaSessionService() {
         exoPlayer.addListener(playbackListener)
         player = exoPlayer
         mediaSession = MediaSession.Builder(this, exoPlayer).build()
+        positionHandler.postDelayed(positionReporter, 2000)
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? =
@@ -86,6 +89,8 @@ class PlaybackService : MediaSessionService() {
         val title = intent?.getStringExtra(EXTRA_TITLE) ?: ""
         if (!audioUrl.isNullOrBlank()) {
             currentTitle = title
+            val startPositionMs = intent?.getLongExtra(EXTRA_POSITION_MS, 0L) ?: 0L
+            currentPositionMs = startPositionMs
             val mediaItem = MediaItem.Builder()
                 .setUri(audioUrl)
                 .setMediaMetadata(
@@ -95,6 +100,9 @@ class PlaybackService : MediaSessionService() {
                 )
                 .build()
             player?.setMediaItem(mediaItem)
+            // Resume where the video was (v1.13.6, §1): the screen-off
+            // handover passes its position; 0 for "Play as Music".
+            player?.seekTo(startPositionMs)
             player?.prepare()
             player?.play()
         }
@@ -109,6 +117,7 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        positionHandler.removeCallbacks(positionReporter)
         mediaSession?.release()
         mediaSession = null
         player?.removeListener(playbackListener)
@@ -116,6 +125,7 @@ class PlaybackService : MediaSessionService() {
         player = null
         isPlaying = false
         currentTitle = ""
+        currentPositionMs = 0L
         super.onDestroy()
     }
 
@@ -151,6 +161,11 @@ class PlaybackService : MediaSessionService() {
         const val EXTRA_TITLE = "title"
         const val EXTRA_PAGE_URL = "page_url"
 
+        /** Start position in ms (v1.13.6, §1): the screen-off
+         *  handover passes where the video was; explicit "Play as
+         *  Music" omits it and starts at 0. */
+        const val EXTRA_POSITION_MS = "position_ms"
+
         /** Notification id shared with media3's DefaultMediaNotificationProvider. */
         const val NOTIFICATION_ID = 1001
         private const val CHANNEL_ID = "litetube_playback"
@@ -166,5 +181,22 @@ class PlaybackService : MediaSessionService() {
         @Volatile
         var currentTitle = ""
             private set
+
+        /** Current playback position in ms (v1.13.6, §1): updated
+         *  every 2 s while the service plays, so MainActivity can
+         *  resume the video where the background audio left off. */
+        @Volatile
+        var currentPositionMs = 0L
+            private set
+    }
+
+    /** Reports the service player's position to [currentPositionMs]
+     *  every 2 s while the service lives (v1.13.6, §1). */
+    private val positionHandler = Handler(Looper.getMainLooper())
+    private val positionReporter = object : Runnable {
+        override fun run() {
+            currentPositionMs = player?.currentPosition ?: 0L
+            positionHandler.postDelayed(this, 2000)
+        }
     }
 }

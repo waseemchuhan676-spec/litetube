@@ -17,6 +17,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.os.PowerManager
 import android.os.StatFs
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
@@ -265,6 +266,16 @@ class MainActivity : AppCompatActivity() {
     private lateinit var feedSection: ViewGroup
     private lateinit var playerSection: View
     private lateinit var playerFrame: View
+    /** Scrollable content under the sticky player (v1.13.6, §3):
+     *  title, meta and the related list — the player frame stays
+     *  fixed above it. */
+    private lateinit var playerScrollContent: View
+    /** Screen-off handover (v1.13.6, §1): while the screen is off
+     *  the audio lives in PlaybackService; these remember where to
+     *  resume when the user comes back. */
+    private var handedOverToService = false
+    private var handedOverPageUrl: String? = null
+    private var handedOverPositionMs = 0L
     private lateinit var bottomNav: View
     private lateinit var playerCloseButton: ImageButton
     private lateinit var playerSpeedButton: Button
@@ -454,9 +465,10 @@ class MainActivity : AppCompatActivity() {
         isTelevision = uiModeManager?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION
 
         // BACK means "back" (v1.11.0, P0-3): fullscreen -> exit fullscreen;
-        // playing video -> stop it and return to the feed; clean feed ->
-        // exit the app. (Dialogs handle their own BACK via their window,
-        // so this never swallows a dialog dismiss.)
+        // playing video -> minimise to PiP on phones (v1.13.6, §3),
+        // TV has no PiP window so it stops and returns to the feed;
+        // clean feed -> exit the app. (Dialogs handle their own BACK
+        // via their window, so this never swallows a dialog dismiss.)
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 when {
@@ -468,7 +480,14 @@ class MainActivity : AppCompatActivity() {
                         onBackPressedDispatcher.onBackPressed()
                     }
                     isFullscreen -> setFullscreen(false)
-                    isVideoLoaded() -> closePlayer()
+                    isVideoLoaded() -> {
+                        // Minimise, don't stop: PiP keeps the video
+                        // playing in the small window; it stops only
+                        // when the user closes the PiP window, taps
+                        // ×, or plays the next video. A failed PiP
+                        // entry (or a TV) falls back to closing.
+                        if (isTelevision || !enterPipMode()) closePlayer()
+                    }
                     else -> { isEnabled = false; onBackPressedDispatcher.onBackPressed() }
                 }
             }
@@ -503,6 +522,7 @@ class MainActivity : AppCompatActivity() {
         feedSection = findViewById(R.id.feedSection)
         playerSection = findViewById(R.id.playerSection)
         playerFrame = findViewById(R.id.playerFrame)
+        playerScrollContent = findViewById(R.id.playerScrollContent)
 
         val resultsList = findViewById<RecyclerView>(R.id.resultsList)
         resultsList.layoutManager = LinearLayoutManager(this)
@@ -1514,6 +1534,9 @@ class MainActivity : AppCompatActivity() {
             videoTitle.visibility = View.GONE
             videoMeta.visibility = View.GONE
             hideRelatedSection()
+            // Sticky player (v1.13.6, §3): the scroll content under
+            // the fixed frame hides too, so nothing peeks in below it.
+            playerScrollContent.visibility = View.GONE
             bottomNav.visibility = View.GONE
             val metrics = resources.displayMetrics
             val screenHeightDp = (metrics.heightPixels / metrics.density).toInt()
@@ -1531,6 +1554,7 @@ class MainActivity : AppCompatActivity() {
             videoTitle.visibility = View.VISIBLE
             videoMeta.visibility = View.VISIBLE
             showRelatedSectionIfAny()
+            playerScrollContent.visibility = View.VISIBLE
             bottomNav.visibility = View.VISIBLE
             playerFullscreenButton.setImageResource(R.drawable.ic_fullscreen)
             if (!isControllerLocked) {
@@ -1956,11 +1980,22 @@ class MainActivity : AppCompatActivity() {
             label.text = option.label
             sublabel.text = option.sublabel
             sublabel.visibility = if (option.sublabel.isEmpty()) View.GONE else View.VISIBLE
-            val isDefault = option.quality != DownloadQuality.AUDIO &&
+            // Unavailable height (v1.13.6, §4): greyed out, no check,
+            // tap only explains — it never downloads.
+            row.isEnabled = option.enabled
+            row.alpha = if (option.enabled) 1f else 0.5f
+            val isDefault = option.enabled &&
+                option.quality != DownloadQuality.AUDIO &&
                 option.subtitleStream == null &&
                 defaultSelected?.stream?.url == option.streamUrl
             check.visibility = if (isDefault) View.VISIBLE else View.GONE
             row.setOnClickListener {
+                if (!option.enabled) {
+                    Toast.makeText(
+                        this, R.string.download_unavailable_toast, Toast.LENGTH_SHORT
+                    ).show()
+                    return@setOnClickListener
+                }
                 dialog.dismiss()
                 val rename = renameField.text.toString()
                 val subfolder = folderValues.getOrElse(folderSpinner.selectedItemPosition) { "" }
@@ -2004,7 +2039,10 @@ class MainActivity : AppCompatActivity() {
      *  [dashVideo]/[dashAudio] carry the DASH pair for 1080p/1440p
      *  rows (video-only + AAC audio, muxed into one MP4);
      *  [secondStreamUrl] is the audio half's URL, so the exact-size
-     *  probe can add both halves. */
+     *  probe can add both halves. [enabled] is false for a DASH height
+     *  the video cannot provide (v1.13.6, §4): the row shows greyed
+     *  out with the reason instead of being hidden — tapping it only
+     *  explains, it never downloads. */
     private data class QualityOption(
         val quality: DownloadQuality,
         val label: String,
@@ -2016,7 +2054,8 @@ class MainActivity : AppCompatActivity() {
         val subtitleStream: SubtitlesStream? = null,
         val dashVideo: VideoStream? = null,
         val dashAudio: AudioStream? = null,
-        val secondStreamUrl: String? = null
+        val secondStreamUrl: String? = null,
+        val enabled: Boolean = true
     )
 
     /**
@@ -2038,7 +2077,38 @@ class MainActivity : AppCompatActivity() {
         for (height in listOf(1440, 1080)) {
             val dash = QualitySelector.selectDash(
                 streams.videoStreams, streams.audioStreams, height
-            ) ?: continue
+            )
+            if (dash == null) {
+                // No AVC+AAC pair at this height (v1.13.6, §4): show
+                // the row greyed out instead of hiding it — the cap
+                // is per video, and the user can see it. VP9-only
+                // videos say so: MediaMuxer makes MP4 only, so a
+                // VP9/WebM pair can never become a downloadable MP4.
+                val extensions = QualitySelector.videoOnlyExtensionsAtHeight(
+                    streams.videoStreams, height
+                )
+                val reason = if (extensions.contains("webm")) {
+                    getString(R.string.download_unavailable_vp9, height)
+                } else {
+                    getString(R.string.download_unavailable_video, height)
+                }
+                options.add(
+                    QualityOption(
+                        quality = if (height == 1440) {
+                            DownloadQuality.DASH_1440
+                        } else {
+                            DownloadQuality.DASH_1080
+                        },
+                        label = "${height}p · MP4",
+                        sublabel = reason,
+                        sublabelPrefix = "",
+                        estimatedSizeBytes = -1L,
+                        streamUrl = null,
+                        enabled = false
+                    )
+                )
+                continue
+            }
             val videoUrl = dash.video.url ?: continue
             val audioUrl = dash.audio.url ?: continue
             val size = QualitySelector.estimateDashSizeBytes(
@@ -3250,13 +3320,54 @@ class MainActivity : AppCompatActivity() {
         // One player only: stop the Activity player (and its position
         // saving) before the service starts.
         if (isVideoLoaded()) closePlayer()
+        startBackgroundAudio(streams, audioUrl, 0L)
+        Toast.makeText(this, R.string.background_audio_playing, Toast.LENGTH_SHORT).show()
+    }
+
+    /** Starts PlaybackService with an audio URL at a position
+     *  (v1.13.6, §1): the shared handover — explicit "Play as Music"
+     *  starts at 0, the screen-off handover resumes where the video
+     *  was. Callers stop the Activity player themselves; may throw
+     *  when the system refuses a foreground-service start. */
+    private fun startBackgroundAudio(streams: StreamSet, audioUrl: String, positionMs: Long) {
         val intent = Intent(this, PlaybackService::class.java).apply {
             putExtra(PlaybackService.EXTRA_AUDIO_URL, audioUrl)
             putExtra(PlaybackService.EXTRA_TITLE, streams.title)
             putExtra(PlaybackService.EXTRA_PAGE_URL, streams.pageUrl)
+            putExtra(PlaybackService.EXTRA_POSITION_MS, positionMs)
         }
         ContextCompat.startForegroundService(this, intent)
-        Toast.makeText(this, R.string.background_audio_playing, Toast.LENGTH_SHORT).show()
+    }
+
+    /**
+     * Screen-off handover (v1.13.6, §1): the audio moves to
+     * PlaybackService at the current position while the Activity
+     * player stops — one player only. The player UI stays up (no
+     * closePlayer): coming back resumes the same video in place
+     * (onResume). A refused service start falls back to a plain
+     * pause — the position is saved, nothing is lost.
+     */
+    private fun handOverAudioToService() {
+        val streams = currentStreams ?: return
+        val audio = QualitySelector.selectAudioOptions(streams.audioStreams).firstOrNull()
+        val audioUrl = audio?.url ?: streams.audioStreams.firstOrNull()?.url
+        if (audioUrl.isNullOrBlank()) {
+            playerManager.pause()
+            return
+        }
+        val positionMs = playerManager.player.currentPosition
+        try {
+            startBackgroundAudio(streams, audioUrl, positionMs)
+        } catch (e: Exception) {
+            playerManager.pause()
+            return
+        }
+        handedOverPositionMs = positionMs
+        handedOverPageUrl = streams.pageUrl
+        handedOverToService = true
+        saveWatchPosition()
+        stopHistorySaving()
+        playerManager.stopPlayback()
     }
 
     /** Stops the background service (ME dialog entry, §1). */
@@ -3497,16 +3608,20 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** Enters picture-in-picture (v1.13.3): from the ⋮ menu, or
-     *  automatically on Home while a video plays (onUserLeaveHint).
-     *  API 26+ only; silently ignored below that and when PiP is
-     *  unavailable (disabled in settings). */
-    private fun enterPipMode() {
-        if (Build.VERSION.SDK_INT < 26) return
-        if (!isVideoLoaded()) return
-        try {
+     *  automatically on Home while a video plays (onUserLeaveHint),
+     *  or on BACK while a video plays (v1.13.6, §3 — BACK minimises
+     *  instead of stopping). API 26+ only. Returns true when the
+     *  system accepted the PiP request; false (below API 26, no
+     *  video, PiP disabled) lets the caller fall back — BACK then
+     *  closes the player instead of trapping the user. */
+    private fun enterPipMode(): Boolean {
+        if (Build.VERSION.SDK_INT < 26) return false
+        if (!isVideoLoaded()) return false
+        return try {
             enterPictureInPictureMode(PictureInPictureParams.Builder().build())
         } catch (e: Exception) {
             // PiP unavailable: stay on the player, no crash.
+            false
         }
     }
 
@@ -3628,6 +3743,37 @@ class MainActivity : AppCompatActivity() {
         if (PlaybackService.isPlaying && !isVideoLoaded()) {
             statusText.text = getString(R.string.status_playing_background)
         }
+        // Screen-off handover return (v1.13.6, §1): the audio lived
+        // in the service while the screen was off — take it back at
+        // the service's position and keep playing only if it was
+        // playing (if it ended or was stopped, resume paused).
+        if (handedOverToService) {
+            handedOverToService = false
+            val streams = currentStreams
+            val pageUrl = handedOverPageUrl
+            handedOverPageUrl = null
+            if (streams != null && pageUrl != null &&
+                pageUrl == streams.pageUrl && playerReady
+            ) {
+                val wasPlaying = PlaybackService.isPlaying
+                val resumePosition =
+                    if (PlaybackService.currentPositionMs > handedOverPositionMs) {
+                        PlaybackService.currentPositionMs
+                    } else {
+                        handedOverPositionMs
+                    }
+                stopService(Intent(this, PlaybackService::class.java))
+                val url = playbackUrlFor(currentQuality, streams)
+                if (url != null) {
+                    playerManager.playUrl(
+                        url, listOfNotNull(currentSubtitle),
+                        resumePosition, wasPlaying
+                    )
+                    applyQualityTrackConstraints(currentQuality)
+                    if (wasPlaying) startHistorySaving()
+                }
+            }
+        }
     }
 
     override fun onPause() {
@@ -3647,8 +3793,23 @@ class MainActivity : AppCompatActivity() {
         if (playerReady &&
             !(Build.VERSION.SDK_INT >= 26 && isInPictureInPictureMode)
         ) {
-            playerManager.pause()
+            // Screen off while playing (v1.13.6, §1): hand the audio
+            // to the background service instead of pausing — the song
+            // keeps playing with the screen off. TV keeps the old
+            // behaviour (powering the TV off should stop playback).
+            if (!isTelevision && isScreenOff() && playerManager.player.isPlaying) {
+                handOverAudioToService()
+            } else {
+                playerManager.pause()
+            }
         }
+    }
+
+    /** True while the screen is off (v1.13.6, §1): the screen-off
+     *  check for the background-audio handover in onPause. */
+    private fun isScreenOff(): Boolean {
+        val powerManager = getSystemService(Context.POWER_SERVICE) as? PowerManager
+        return powerManager?.isInteractive == false
     }
 
     override fun onDestroy() {

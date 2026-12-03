@@ -8,7 +8,10 @@
      SearchResultsAdapter): card RIGHT to download icon, RIGHT to dots
      button; LEFT walks back the same way.
      The thumbnail is never focusable. The card background is
-     @drawable/card_bg (white + thin border, red border on focus). -->
+     @drawable/card_bg (white + thin border, red border on focus).
+     (v1.13.6, §2): no focusableInTouchMode anywhere here — the
+     first touch must fire the click, not just focus the card;
+     D-Pad focus is unaffected (focusable stays true). -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/resultRow"
     android:layout_width="match_parent"
@@ -16,7 +19,6 @@
     android:layout_marginBottom="12dp"
     android:background="@drawable/card_bg"
     android:focusable="true"
-    android:focusableInTouchMode="true"
     android:nextFocusRight="@+id/rowDownloadButton"
     android:orientation="vertical">
 
@@ -84,7 +86,6 @@
             android:background="@drawable/focus_border"
             android:contentDescription="@string/download"
             android:focusable="true"
-            android:focusableInTouchMode="true"
             android:padding="8dp"
             android:src="@drawable/ic_download" />
 
@@ -99,7 +100,6 @@
             android:background="@drawable/focus_border"
             android:contentDescription="@string/download_options"
             android:focusable="true"
-            android:focusableInTouchMode="true"
             android:padding="8dp"
             android:src="@drawable/ic_more_vert" />
 

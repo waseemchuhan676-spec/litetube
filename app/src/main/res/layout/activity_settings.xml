@@ -27,19 +27,21 @@
             android:gravity="center_vertical"
             android:orientation="horizontal">
 
-            <Button
+            <!-- Arrow-only back (v1.13.6, §5): a professional app
+                 shows just the arrow, no "Back" text. 48dp touch
+                 target, D-Pad focusable, no focusableInTouchMode
+                 (the first touch must fire, not just focus). -->
+            <ImageButton
                 android:id="@+id/settingsBack"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
                 android:background="@drawable/focus_border"
+                android:contentDescription="@string/settings_back_desc"
                 android:focusable="true"
-                android:focusableInTouchMode="true"
                 android:nextFocusDown="@+id/autoUpdateSwitch"
                 android:padding="12dp"
-                android:text="@string/settings_back"
-                android:textColor="@color/lt_text_primary"
-                android:textSize="15sp"
-                android:textStyle="bold" />
+                android:src="@drawable/ic_arrow_back"
+                android:tint="@color/lt_text_primary" />
 
             <TextView
                 android:layout_width="wrap_content"

@@ -524,24 +524,21 @@
     </LinearLayout>
 
     <!-- Player state (v1.11.0, P0-1): dedicated player state, visible
-         only while a video is loaded. Scrollable so every child (player,
-         title, meta, related videos) is reachable on any screen height;
-         the bottom nav stays pinned outside it and is always visible.
-         Below the video: title + uploader meta + the related-videos list
+         only while a video is loaded. Sticky player (v1.13.6, §3):
+         the frame is fixed at the top; only the title, meta and
+         related videos scroll, in the NestedScrollView below it —
+         scrolling up never hides the playing video. The bottom nav
+         stays pinned outside it and is always visible. Below the
+         video: title + uploader meta + the related-videos list
          (v1.13.3 — back after its v1.12.0 removal; download still opens
          a tap-to-open quality sheet instead of a popup). -->
-    <androidx.core.widget.NestedScrollView
+    <LinearLayout
         android:id="@+id/playerSection"
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1"
-        android:fillViewport="true"
+        android:orientation="vertical"
         android:visibility="gone">
-
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:orientation="vertical">
 
             <!-- Player + close button (P0-3): the × is the touch/remote
                  way to stop the video and go back to the feed. -->
@@ -727,54 +724,70 @@
                     android:tint="@color/lt_surface" />
             </FrameLayout>
 
-            <!-- Title + metadata (not focusable), then the related
-                 videos list (v1.13.3). Download opens a tap-to-open
-                 quality sheet, progress/completion are toasts. -->
-            <TextView
-                android:id="@+id/videoTitle"
+            <!-- Scrollable content under the sticky player (v1.13.6,
+                 §3): title, meta and the related list scroll here
+                 while the frame above stays fixed. -->
+            <androidx.core.widget.NestedScrollView
+                android:id="@+id/playerScrollContent"
                 android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:focusable="false"
-                android:paddingTop="8dp"
-                android:textColor="@color/lt_text_primary"
-                android:textSize="17sp"
-                android:textStyle="bold" />
+                android:layout_height="0dp"
+                android:layout_weight="1"
+                android:fillViewport="true">
 
-            <TextView
-                android:id="@+id/videoMeta"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:focusable="false"
-                android:textColor="@color/lt_text_secondary"
-                android:textSize="14sp" />
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical">
 
-            <!-- Related videos (v1.13.3): the extractor already returns
-                 them with the streams — shown under the title/meta again
-                 (they were removed in v1.12.0). Nested scrolling off: the
-                 playerSection NestedScrollView owns the scroll, so the
-                 list measures its cards inside it. -->
-            <TextView
-                android:id="@+id/relatedHeader"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:focusable="false"
-                android:paddingTop="12dp"
-                android:text="@string/related_header"
-                android:textColor="@color/lt_text_primary"
-                android:textSize="16sp"
-                android:textStyle="bold"
-                android:visibility="gone" />
+                    <!-- Title + metadata (not focusable), then the related
+                         videos list (v1.13.3). Download opens a tap-to-open
+                         quality sheet, progress/completion are toasts. -->
+                    <TextView
+                        android:id="@+id/videoTitle"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:focusable="false"
+                        android:paddingTop="8dp"
+                        android:textColor="@color/lt_text_primary"
+                        android:textSize="17sp"
+                        android:textStyle="bold" />
 
-            <androidx.recyclerview.widget.RecyclerView
-                android:id="@+id/relatedList"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:focusable="true"
-                android:focusableInTouchMode="true"
-                android:nestedScrollingEnabled="false"
-                android:visibility="gone" />
-        </LinearLayout>
-    </androidx.core.widget.NestedScrollView>
+                    <TextView
+                        android:id="@+id/videoMeta"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:focusable="false"
+                        android:textColor="@color/lt_text_secondary"
+                        android:textSize="14sp" />
+
+                    <!-- Related videos (v1.13.3): the extractor already returns
+                         them with the streams — shown under the title/meta again
+                         (they were removed in v1.12.0). Nested scrolling off: the
+                         playerScrollContent NestedScrollView owns the scroll, so the
+                         list measures its cards inside it. -->
+                    <TextView
+                        android:id="@+id/relatedHeader"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:focusable="false"
+                        android:paddingTop="12dp"
+                        android:text="@string/related_header"
+                        android:textColor="@color/lt_text_primary"
+                        android:textSize="16sp"
+                        android:textStyle="bold"
+                        android:visibility="gone" />
+
+                    <androidx.recyclerview.widget.RecyclerView
+                        android:id="@+id/relatedList"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:focusable="true"
+                        android:focusableInTouchMode="true"
+                        android:nestedScrollingEnabled="false"
+                        android:visibility="gone" />
+                </LinearLayout>
+            </androidx.core.widget.NestedScrollView>
+    </LinearLayout>
 
     <!-- Bottom navigation (v1.13.4, VidMate reference): a floating
          WHITE pill bar (@drawable/bottom_nav_pill, 28dp corners,

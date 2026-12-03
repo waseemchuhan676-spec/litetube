@@ -8,6 +8,7 @@ import android.view.View
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.Button
+import android.widget.ImageButton
 import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
@@ -50,7 +51,7 @@ class SettingsActivity : AppCompatActivity() {
         setContentView(R.layout.activity_settings)
         settings = AppSettings(this)
 
-        findViewById<Button>(R.id.settingsBack).setOnClickListener { finish() }
+        findViewById<ImageButton>(R.id.settingsBack).setOnClickListener { finish() }
 
         // ---- Updates ----
 

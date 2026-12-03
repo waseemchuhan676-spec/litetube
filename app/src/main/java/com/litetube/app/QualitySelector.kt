@@ -107,6 +107,19 @@ object QualitySelector {
         return DashSelection(video, audio, video.resolution)
     }
 
+    /** Extensions of the video-only streams at [height] (v1.13.6,
+     *  §4): tells the download sheet WHY a DASH height is missing
+     *  — "webm" means YouTube only ships VP9 there, so no MP4 can
+     *  be made from it. */
+    fun videoOnlyExtensionsAtHeight(
+        videoStreams: List<VideoStream>,
+        height: Int
+    ): Set<String> =
+        videoStreams
+            .filter { it.isVideoOnly && heightOf(it) == height }
+            .map { videoExtension(it).lowercase() }
+            .toSet()
+
     /** Combined estimate for a DASH pair (video + audio bitrates ×
      *  duration). Returns -1 only when neither half has a usable
      *  bitrate — the download gate never blocks on an unknown size. */

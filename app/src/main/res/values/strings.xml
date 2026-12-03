@@ -63,7 +63,9 @@
     <string name="me_settings">Settings</string>
     <!-- Settings screen (v1.5.0). -->
     <string name="settings_title">Settings</string>
-    <string name="settings_back">← Back</string>
+    <!-- Back is an arrow icon only (v1.13.6, §5): this string is
+         its content description, not a visible label. -->
+    <string name="settings_back_desc">Back</string>
     <string name="settings_section_updates">Updates</string>
     <string name="settings_section_downloads">Downloads</string>
     <string name="settings_section_about">About</string>
@@ -115,6 +117,11 @@
     <string name="download_size_exact_mb">%1$d MB</string>
     <string name="download_size_exact_kb">%1$d KB</string>
     <string name="download_audio_bitrate">%1$d kbps</string>
+    <!-- Unavailable DASH height (v1.13.6, §4): shown greyed out in
+         the download sheet instead of hiding the height. -->
+    <string name="download_unavailable_video">%1$dp not available for this video</string>
+    <string name="download_unavailable_vp9">%1$dp only as VP9 — no MP4 for this video</string>
+    <string name="download_unavailable_toast">That quality is not available for this video</string>
     <!-- 144p option (v1.13.0, §7): smallest file, for metered data. -->
     <string name="quality_144">144p</string>
     <!-- Download sheet rows (v1.13.0, §3): rename + folder override. -->

@@ -1,6 +1,7 @@
 package com.litetube.app
 
 import android.content.Context
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
@@ -50,7 +51,13 @@ class PlayerManager(context: Context, okHttpClient: OkHttpClient) {
                 .setLoadControl(loadControl)
                 .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
             if (trackSelector != null) builder.setTrackSelector(trackSelector)
-            return builder.build()
+            val player = builder.build()
+            // Keep the CPU awake while playing (v1.13.6, §1): the
+            // screen-off handover plays in the background service,
+            // and without a wake lock the CPU sleeps and the audio
+            // stalls even though the service is foreground.
+            player.setWakeMode(C.WAKE_MODE_LOCAL)
+            return player
         }
     }
 
