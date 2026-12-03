@@ -418,6 +418,24 @@ class FilesActivity : AppCompatActivity() {
             return
         }
         val inflater = LayoutInflater.from(this)
+        // Batch summary (v1.13.7): one line per playlist batch in
+        // the queue — downloaded / failed / remaining — so the user
+        // sees how a whole "Download all" is going without opening
+        // every row. Single downloads have no batch id and show no
+        // line here.
+        val batchIds = items.mapNotNull { it.batchId.ifBlank { null } }.distinct()
+        for (batchId in batchIds) {
+            val batchItems = items.filter { it.batchId == batchId }
+            val done = batchItems.count { it.status == QueueStatus.DONE }
+            val failed = batchItems.count { it.status == QueueStatus.FAILED }
+            val remaining = batchItems.size - done - failed
+            container.addView(TextView(this).apply {
+                text = getString(
+                    R.string.playlist_batch_summary, done, failed, remaining
+                )
+                setPadding(0, 8, 0, 8)
+            })
+        }
         for (item in items) {
             val row = inflater.inflate(R.layout.item_queue, container, false)
             val titleView = row.findViewById<TextView>(R.id.queueTitle)

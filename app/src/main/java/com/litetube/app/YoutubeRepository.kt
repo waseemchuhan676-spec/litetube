@@ -9,7 +9,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import org.schabi.newpipe.extractor.NewPipe
 import org.schabi.newpipe.extractor.ServiceList
-import org.schabi.newpipe.extractor.playlist.PlaylistInfo
 import org.schabi.newpipe.extractor.stream.AudioStream
 import org.schabi.newpipe.extractor.stream.StreamInfo
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
@@ -29,7 +28,14 @@ data class VideoItem(
     val thumbnailUrl: String = ""
 )
 
-/** Everything the player and the downloader need for one video. */
+/** One fetched playlist page-set (v1.13.7): the videos collected
+ *  plus whether the playlist continues past the batch cap. */
+data class PlaylistFetchResult(
+    val items: List<VideoItem>,
+    /** True when the playlist has more videos than the batch cap
+     *  (the caller tells the user only the first N are queued). */
+    val hasMore: Boolean
+)
 data class StreamSet(
     val title: String,
     val uploader: String,
@@ -246,30 +252,86 @@ class YoutubeRepository {
     }
 
     /**
-     * Playlist videos (v1.13.0, §5): the first page of a YouTube
-     * playlist as VideoItems. Returns null when the URL is not a
-     * playlist or the fetch fails. Only the initial page is read —
-     * the queue caps at 20, and a playlist's first page already holds
-     * up to 100 videos.
+     * Playlist videos (v1.13.0, §5; full pagination in v1.13.7):
+     * the whole YouTube playlist as VideoItems, walking the
+     * extractor's pages exactly like [fetchSearchItems] does —
+     * initial page, then each next page until the batch cap or the
+     * pages run out. Returns null when the URL is not a playlist or
+     * the first page fails; a failed later page keeps the videos
+     * gathered so far instead of throwing them away. [hasMore] is
+     * true when the playlist continues past the cap, so the caller
+     * can say so honestly instead of silently dropping videos.
+     *
+     * API (NewPipeExtractor v0.27.1, verified against the
+     * extractor source at that tag): StreamingService
+     * .getPlaylistExtractor(String) returns a PlaylistExtractor
+     * (a ListExtractor, so fetchPage() / initialPage / getPage()
+     * work exactly like the search extractor's).
      */
-    suspend fun getPlaylistItems(playlistUrl: String): List<VideoItem>? {
+    suspend fun getPlaylistItems(playlistUrl: String): PlaylistFetchResult? {
         return try {
             withContext(Dispatchers.IO) {
-                val info = PlaylistInfo.getInfo(ServiceList.YouTube, playlistUrl)
-                info.relatedItems
-                    .filterIsInstance<StreamInfoItem>()
-                    .map { item ->
-                        VideoItem(
+                val extractor = ServiceList.YouTube.getPlaylistExtractor(playlistUrl)
+                extractor.fetchPage()
+                val found = mutableListOf<VideoItem>()
+                var page = extractor.initialPage
+                var pagesFetched = 0
+                var hasMore = false
+                while (found.size < MAX_PLAYLIST_BATCH_ITEMS &&
+                    pagesFetched < MAX_PLAYLIST_PAGES
+                ) {
+                    pagesFetched++
+                    val pageItems = page.items.filterIsInstance<StreamInfoItem>()
+                    var consumed = 0
+                    for (item in pageItems) {
+                        if (found.size >= MAX_PLAYLIST_BATCH_ITEMS) break
+                        found += VideoItem(
                             title = item.name,
                             uploader = item.uploaderName,
                             durationSeconds = item.duration,
                             url = item.url,
                             thumbnailUrl = cardThumbnail(item)
                         )
+                        consumed++
                     }
+                    if (found.size >= MAX_PLAYLIST_BATCH_ITEMS) {
+                        // Stopped at the cap: more remain when this
+                        // page still had uncollected items or a
+                        // next page exists.
+                        hasMore = consumed < pageItems.size || hasNextPage(page)
+                        break
+                    }
+                    val nextPage = try {
+                        if (page.hasNextPage()) page.nextPage else null
+                    } catch (e: Exception) {
+                        null
+                    } ?: break
+                    page = try {
+                        extractor.getPage(nextPage)
+                    } catch (e: Exception) {
+                        // A failed next-page fetch must not throw
+                        // away the videos already gathered.
+                        break
+                    }
+                }
+                // Page cap hit while a next page still exists: the
+                // playlist continues past what was fetched.
+                if (!hasMore && pagesFetched >= MAX_PLAYLIST_PAGES) {
+                    hasMore = hasNextPage(page)
+                }
+                PlaylistFetchResult(found, hasMore)
             }
         } catch (e: Exception) {
             null
+        }
+    }
+
+    /** Whether [page] claims a next page — never throws. */
+    private fun hasNextPage(page: org.schabi.newpipe.extractor.InfoItemsPage<StreamInfoItem>): Boolean {
+        return try {
+            page.hasNextPage()
+        } catch (e: Exception) {
+            false
         }
     }
 
@@ -377,5 +439,14 @@ class YoutubeRepository {
         private const val MAX_FEED_TERMS = 3
         /** How many videos each feed term contributes at most. */
         private const val MAX_PERSONALIZED_PER_TERM = 8
+        /** How many videos one playlist batch holds at most
+         *  (v1.13.7): matches the queue cap, so a whole batch can
+         *  actually be queued; a playlist's first page alone
+         *  already holds up to ~100 videos. */
+        private const val MAX_PLAYLIST_BATCH_ITEMS = 100
+        /** Page-fetch cap for one playlist, so an endless
+         *  next-page chain cannot loop forever. Initial page + up
+         *  to 9 following pages. */
+        private const val MAX_PLAYLIST_PAGES = 10
     }
 }

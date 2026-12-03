@@ -75,6 +75,7 @@ import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import okhttp3.OkHttpClient
 import java.util.Locale
+import java.util.UUID
 import java.util.concurrent.TimeUnit
 import org.schabi.newpipe.extractor.stream.AudioStream
 import org.schabi.newpipe.extractor.stream.SubtitlesStream
@@ -2483,13 +2484,20 @@ class MainActivity : AppCompatActivity() {
         return input.contains("youtube.com/playlist") && input.contains("list=")
     }
 
-    /** Playlist download (§5): lists the playlist, then asks before
-     *  queueing — capped at 20, one at a time, in the queued quality. */
+    /** Playlist download (§5; batch in v1.13.7): fetches the FULL
+     *  playlist (all pages, up to the batch cap), then asks once —
+     *  one quality for the whole batch — before queueing anything.
+     *  The quality list is the same list the single-download sheet
+     *  offers, in the same order; per-video availability is decided
+     *  at download time by the worker (the same quality rules as a
+     *  single download), so a video that cannot produce the picked
+     *  quality fails with its reason and the batch goes on. */
     private fun offerPlaylistDownload(playlistUrl: String) {
         lifecycleScope.launch {
             statusText.text = getString(R.string.status_loading)
-            val items = repository.getPlaylistItems(playlistUrl)
+            val result = repository.getPlaylistItems(playlistUrl)
             statusText.text = ""
+            val items = result?.items
             if (items.isNullOrEmpty()) {
                 Toast.makeText(
                     this@MainActivity,
@@ -2498,23 +2506,74 @@ class MainActivity : AppCompatActivity() {
                 ).show()
                 return@launch
             }
-            val toQueue = items.take(DownloadQueue.MAX_ITEMS)
+            // One quality for the whole batch: the same qualities
+            // the single-download sheet offers, best first.
+            val qualities = listOf(
+                DownloadQuality.DASH_1440,
+                DownloadQuality.DASH_1080,
+                DownloadQuality.BEST,
+                DownloadQuality.P1080,
+                DownloadQuality.P720,
+                DownloadQuality.P480,
+                DownloadQuality.P360,
+                DownloadQuality.P144,
+                DownloadQuality.AUDIO
+            )
+            val labels = arrayOf(
+                "1440p · MP4",
+                "1080p · MP4",
+                getString(R.string.settings_quality_best),
+                "1080p",
+                "720p",
+                "480p",
+                "360p",
+                "144p",
+                getString(R.string.quality_audio)
+            )
+            val defaultQuality = settings.lastUsedQuality ?: settings.defaultQuality
+            var pickedIndex = qualities.indexOf(defaultQuality).takeIf { it >= 0 } ?: 2
+            val message = buildString {
+                append(getString(R.string.playlist_download_message, items.size))
+                if (result?.hasMore == true) {
+                    append("\n")
+                    append(
+                        getString(
+                            R.string.playlist_batch_capped,
+                            DownloadQueue.MAX_ITEMS
+                        )
+                    )
+                }
+                append("\n")
+                append(getString(R.string.playlist_batch_quality_note))
+            }
             AlertDialog.Builder(this@MainActivity)
                 .setTitle(R.string.playlist_download_title)
-                .setMessage(
-                    getString(R.string.playlist_download_message, toQueue.size)
-                )
+                .setMessage(message)
+                .setSingleChoiceItems(labels, pickedIndex) { _, which ->
+                    pickedIndex = which
+                }
                 .setPositiveButton(R.string.playlist_download_title) { _, _ ->
-                    enqueuePlaylist(toQueue)
+                    val quality = qualities[pickedIndex]
+                    // Format memory (§7): the same rule as the
+                    // single-download sheet — AUDIO is never recorded.
+                    settings.lastUsedQuality = quality
+                    enqueuePlaylist(items, quality)
                 }
                 .setNegativeButton(android.R.string.cancel, null)
                 .show()
         }
     }
 
-    private fun enqueuePlaylist(items: List<VideoItem>) {
+    /** Enqueues a playlist batch (v1.13.7): every video gets the
+     *  same quality and the same batch id, so the queue dialog can
+     *  summarise the batch (downloaded / failed / remaining).
+     *  Videos already in the queue are skipped, never duplicated;
+     *  the toast says how many were queued and how many skipped.
+     *  One failed video never kills the batch — the drain worker
+     *  marks it FAILED and moves on to the next item. */
+    private fun enqueuePlaylist(items: List<VideoItem>, quality: DownloadQuality) {
         val queue = DownloadQueue(this)
-        val quality = settings.lastUsedQuality ?: settings.defaultQuality
+        val batchId = UUID.randomUUID().toString()
         // Queue-total free-space check (§5): the planning estimate
         // (duration × a conservative bitrate for the queued quality)
         // must fit the free space, or nothing is enqueued.
@@ -2529,6 +2588,7 @@ class MainActivity : AppCompatActivity() {
         }
         val workManager = WorkManager.getInstance(this)
         var enqueued = 0
+        var skipped = 0
         for (item in items) {
             val id = WatchHistory.extractVideoId(item.url).ifBlank { item.url }
             val queueItem = QueueItem(
@@ -2541,20 +2601,27 @@ class MainActivity : AppCompatActivity() {
                 status = QueueStatus.QUEUED,
                 bytesDownloaded = 0,
                 totalBytes = -1,
-                error = null
+                error = null,
+                batchId = batchId
             )
-            if (!queue.enqueue(queueItem)) continue
+            if (!queue.enqueue(queueItem)) {
+                skipped++
+                continue
+            }
             enqueued++
         }
         if (enqueued > 0) {
             // One drain worker for the whole queue (KEEP: a running
             // drain is left alone). WiFi-only is its constraint.
             DownloadWorker.enqueueDrainWork(this, settings.wifiOnlyDownloads)
-            Toast.makeText(
-                this,
-                R.string.playlist_enqueued,
-                Toast.LENGTH_SHORT
-            ).show()
+        }
+        if (enqueued > 0 || skipped > 0) {
+            val text = if (skipped > 0) {
+                getString(R.string.playlist_batch_queued_skipped, enqueued, skipped)
+            } else {
+                getString(R.string.playlist_batch_queued, enqueued)
+            }
+            Toast.makeText(this, text, Toast.LENGTH_LONG).show()
         }
     }
 

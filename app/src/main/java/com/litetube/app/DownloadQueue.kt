@@ -21,16 +21,24 @@ data class QueueItem(
     val status: QueueStatus,
     val bytesDownloaded: Long,
     val totalBytes: Long,
-    val error: String?
+    val error: String?,
+    /** Playlist batch this item belongs to (v1.13.7): one UUID per
+     *  "Download all", so the queue dialog can summarise a batch
+     *  (downloaded / failed / remaining). Blank for single
+     *  downloads and for rows written by older builds. */
+    val batchId: String = ""
 )
 
 /**
  * The download queue (v1.13.0, §5): a SharedPreferences JSON list,
  * same pattern as SearchHistory / WatchHistory / DownloadIndex.
- * Cap: 20 active items (QUEUED / DOWNLOADING / PAUSED / FAILED);
+ * Cap: 100 active items (QUEUED / DOWNLOADING / PAUSED / FAILED);
  * DONE items are history and do not count — the queue dialog's
  * "Clear finished" removes them. One item per video id: enqueueing
- * the same video twice is a no-op.
+ * the same video twice is a no-op. The cap is 100 (was 20 before
+ * v1.13.7) so a whole playlist batch fits: the drain is sequential,
+ * so only one file downloads at a time and the JSON list stays
+ * small even at the cap.
  *
  * The queue stores the page URL, NOT the stream URL: stream URLs
  * expire, so the worker resolves fresh streams when the item's turn
@@ -105,6 +113,7 @@ class DownloadQueue(context: Context) {
         put("status", item.status.name)
         put("bytesDownloaded", item.bytesDownloaded)
         put("totalBytes", item.totalBytes)
+        put("batchId", item.batchId)
         if (item.error != null) put("error", item.error)
     }
 
@@ -126,12 +135,13 @@ class DownloadQueue(context: Context) {
         },
         bytesDownloaded = json.optLong("bytesDownloaded"),
         totalBytes = json.optLong("totalBytes"),
-        error = if (json.has("error")) json.optString("error") else null
+        error = if (json.has("error")) json.optString("error") else null,
+        batchId = json.optString("batchId", "")
     )
 
     companion object {
         private const val PREFS_NAME = "litetube_download_queue"
         private const val KEY_QUEUE = "queue"
-        const val MAX_ITEMS = 20
+        const val MAX_ITEMS = 100
     }
 }

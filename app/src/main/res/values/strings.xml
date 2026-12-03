@@ -176,6 +176,13 @@
     <string name="playlist_enqueued">Playlist added to the download queue.</string>
     <string name="playlist_empty">No videos found in this playlist.</string>
     <string name="queue_not_enough_space">Not enough free space for this playlist.</string>
+    <!-- Playlist batch download (v1.13.7): full-playlist queueing,
+         one quality for the whole batch, per-batch summary. -->
+    <string name="playlist_batch_capped">Only the first %1$d videos will be queued.</string>
+    <string name="playlist_batch_quality_note">Videos without the chosen quality will be skipped and counted as failed.</string>
+    <string name="playlist_batch_queued">%1$d videos queued</string>
+    <string name="playlist_batch_queued_skipped">%1$d videos queued • %2$d skipped (already in queue)</string>
+    <string name="playlist_batch_summary">Playlist batch: %1$d downloaded • %2$d failed • %3$d remaining</string>
     <!-- Player lock + custom speed (v1.13.0, §6a). -->
     <string name="player_lock">Lock screen</string>
     <string name="player_unlock">Unlock screen</string>
