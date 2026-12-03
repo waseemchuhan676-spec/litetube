@@ -327,7 +327,7 @@ class YoutubeRepository {
     }
 
     /** Whether [page] claims a next page — never throws. */
-    private fun hasNextPage(page: org.schabi.newpipe.extractor.InfoItemsPage<StreamInfoItem>): Boolean {
+    private fun hasNextPage(page: org.schabi.newpipe.extractor.ListExtractor.InfoItemsPage<StreamInfoItem>): Boolean {
         return try {
             page.hasNextPage()
         } catch (e: Exception) {
