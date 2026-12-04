@@ -6,10 +6,12 @@ import android.util.LruCache
 import android.widget.ImageView
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.util.WeakHashMap
 
 /**
  * Lightweight video thumbnails (v1.4.0, VidMate-style landing page;
@@ -17,11 +19,13 @@ import okhttp3.Request
  * instead of ~120x90).
  *
  * No image library: plain OkHttp + BitmapFactory, one shared in-memory
- * LRU cache capped at 4 MB, every image downsampled to ~320x180 before
- * it is kept. A 320x180 bitmap is ~230 KB, so the cache holds roughly
- * a screenful of cards — safe on 1 GB TVs. The loader is created once
- * in MainActivity and shared by both results adapters (home/search list
- * and related list) so there is only ever one cache.
+ * LRU cache capped at 12 MB (v1.13.10 — was 4 MB, which held only ~17
+ * thumbnails while the 20-item feed needs ~4.6 MB, so scrolling back
+ * up re-downloaded the top rows), every image downsampled to ~320x180
+ * before it is kept. A 320x180 bitmap is ~230 KB, so the cache holds
+ * the whole feed plus the related list — safe on 1 GB TVs. The loader
+ * is created once in MainActivity and shared by both results adapters
+ * (home/search list and related list) so there is only ever one cache.
  *
  * Each load tags the ImageView with the URL it asked for; a late result
  * is only applied if the tag still matches, so a recycled row never
@@ -30,7 +34,12 @@ import okhttp3.Request
  * broken image. Fetches run on Dispatchers.IO; the bitmap is set on the
  * main thread. The caller's lifecycleScope is used, so in-flight loads
  * are cancelled when the activity dies.
- */
+ *
+ * (v1.13.10) In-flight loads are tracked per ImageView and cancelled
+ * on rebind/recycle (see [cancel], called from the adapter's
+ * onViewRecycled): before, every load ran to completion even after
+ * its row had been recycled for another video, so fast scrolling
+ * queued stale downloads behind the visible rows' thumbnails. */
 class ThumbnailLoader(
     private val client: OkHttpClient,
     private val scope: CoroutineScope
@@ -40,12 +49,22 @@ class ThumbnailLoader(
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
     }
 
+    /** In-flight load per ImageView (v1.13.10): cancelled when the row
+     *  is rebound or recycled, so stale downloads never queue behind
+     *  the visible rows. Weak keys — a detached ImageView is dropped
+     *  instead of leaking. Guarded by the main thread: load()/cancel()
+     *  are always called from the adapter's bind/recycle path. */
+    private val jobs = WeakHashMap<ImageView, Job>()
+
     /**
      * Show the thumbnail for [url] in [target]. Empty URL: placeholder
      * only. Cached: shown at once. Otherwise the placeholder stays while
      * the image downloads in the background.
      */
     fun load(url: String, target: ImageView) {
+        // A previous load for this row is stale now — cancel it first,
+        // so a fast scroll never stacks downloads for one ImageView.
+        jobs.remove(target)?.cancel()
         if (url.isEmpty()) {
             target.tag = null
             target.setImageDrawable(null)
@@ -57,7 +76,7 @@ class ThumbnailLoader(
             return
         }
         target.setImageDrawable(null)
-        scope.launch(Dispatchers.IO) {
+        jobs[target] = scope.launch(Dispatchers.IO) {
             val bitmap = fetchThumbnail(url)
             if (bitmap != null) cache.put(url, bitmap)
             withContext(Dispatchers.Main) {
@@ -67,6 +86,14 @@ class ThumbnailLoader(
                 }
             }
         }
+    }
+
+    /** Cancel any in-flight load for [target] (v1.13.10): called from
+     *  the adapter's onViewRecycled, and implicitly by load() on
+     *  rebind. Safe to call when nothing is loading. */
+    fun cancel(target: ImageView) {
+        jobs.remove(target)?.cancel()
+        target.tag = null
     }
 
     private fun fetchThumbnail(url: String): Bitmap? {
@@ -106,8 +133,10 @@ class ThumbnailLoader(
     }
 
     companion object {
-        /** Whole in-memory thumbnail cache: 4 MB, shared by both lists. */
-        private const val MAX_CACHE_BYTES = 4 * 1024 * 1024
+        /** Whole in-memory thumbnail cache: 12 MB, shared by both lists
+         *  (v1.13.10 — was 4 MB: the 20-item feed alone needs ~4.6 MB,
+         *  so scrolling back up re-downloaded thumbnails). */
+        private const val MAX_CACHE_BYTES = 12 * 1024 * 1024
         private const val THUMB_WIDTH_PX = 320
         private const val THUMB_HEIGHT_PX = 180
     }

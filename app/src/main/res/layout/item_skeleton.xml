@@ -6,12 +6,14 @@
      thumbnail block + title/meta bars), never clickable and never
      focusable — the adapter binds no listeners to this view type.
      (v1.13.9): flattened with the feed rows — no card background,
-     plain grey thumbnail block. -->
+     plain grey thumbnail block.
+     (v1.13.10): transparent background + no bottom margin, like the
+     feed rows — the v1.13.9 white band + 16dp gutter still read as
+     boxes while loading. -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
-    android:layout_marginBottom="16dp"
-    android:background="@color/lt_surface"
+    android:background="@android:color/transparent"
     android:orientation="vertical">
 
     <View

@@ -5,6 +5,10 @@
      title + channel • duration, and the download + ⋮ buttons at the
      end — the same rhythm as YouTube's mobile feed. The row reads as
      a natural list row, not a boxed card.
+     (v1.13.10): no bottom margin either — the v1.13.9 16dp margin
+     left a grey gutter under every row, which still read as a box
+     edge. Rows now sit directly on the list background, YouTube
+     style; the meta block's own padding is the breathing room.
      The whole row is one tap target: a single tap anywhere (thumbnail
      or text) starts playback at once (SearchResultsAdapter: itemView
      click -> loadVideo -> auto-play on Ready). Only the download and
@@ -21,7 +25,6 @@
     android:id="@+id/resultRow"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
-    android:layout_marginBottom="16dp"
     android:background="@drawable/row_focus"
     android:focusable="true"
     android:nextFocusRight="@+id/rowDownloadButton"

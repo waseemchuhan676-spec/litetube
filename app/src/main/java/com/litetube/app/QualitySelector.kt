@@ -14,9 +14,21 @@ enum class DownloadQuality {
      * DASH (video-only + audio-only) muxed into one MP4: real 1080p /
      * 1440p. Unlike the progressive values these are NOT single
      * streams — QualitySelector.selectDash() resolves the pair and
-     * DownloadEngine.downloadDash() downloads + muxes it.
+     * DownloadEngine.downloadDash() downloads + muxes it. (v1.13.10)
+     * DASH_2160 covers the rare AVC 2160p stream (360° videos only —
+     * normal videos ship 2160p as VP9, i.e. DASH_WEBM_2160).
      */
-    DASH_1080, DASH_1440
+    DASH_1080, DASH_1440, DASH_2160,
+    /**
+     * DASH (video-only + audio-only) muxed into one WebM (v1.13.10):
+     * VP9 video + Opus audio — the only 1080p/1440p/2160p download
+     * path on VP9-only videos, where YouTube ships no AVC stream to
+     * mux into MP4. Resolved by selectDashWebm(), muxed by
+     * DashMuxer with MUXER_OUTPUT_WEBM. The file plays in LiteTube,
+     * VLC and MX Player; some stock galleries thumbnail WebM less
+     * nicely than MP4.
+     */
+    DASH_WEBM_1080, DASH_WEBM_1440, DASH_WEBM_2160
 }
 
 /** A progressive (combined audio+video) stream plus the label to show. */
@@ -55,9 +67,12 @@ object QualitySelector {
             DownloadQuality.P360 -> 360
             DownloadQuality.P144 -> 144
             // DASH qualities are not progressive streams — use
-            // selectDash() for them.
+            // selectDash() / selectDashWebm() for them.
             DownloadQuality.BEST, DownloadQuality.AUDIO,
-            DownloadQuality.DASH_1080, DownloadQuality.DASH_1440 -> return null
+            DownloadQuality.DASH_1080, DownloadQuality.DASH_1440,
+            DownloadQuality.DASH_2160,
+            DownloadQuality.DASH_WEBM_1080, DownloadQuality.DASH_WEBM_1440,
+            DownloadQuality.DASH_WEBM_2160 -> return null
         }
         val fitting = progressive.filter { heightOf(it) <= wantedHeight }
         val chosen = fitting.maxByOrNull { heightOf(it) }
@@ -106,6 +121,51 @@ object QualitySelector {
             .maxByOrNull { it.averageBitrate } ?: return null
         return DashSelection(video, audio, video.resolution)
     }
+
+    /**
+     * One DASH pair for a real 1080p / 1440p / 2160p WebM (v1.13.10):
+     * a VP9 video-only stream at exactly [wantedHeight] (format
+     * suffix "webm") plus the best Opus audio stream (suffix "webm"),
+     * muxed into one .webm by DashMuxer with MUXER_OUTPUT_WEBM.
+     * Returns null when either half is missing — the caller then
+     * simply does not offer that height, never a lower height under
+     * its name.
+     *
+     * Why WebM, not MP4: Android's MediaMuxer accepts only AVC+AAC
+     * for MP4 output, and YouTube ships 1080p+ as VP9-only DASH on
+     * most videos — so no MP4 can be made from those streams at all.
+     * WebM is the platform's native VP9+Opus container (API 21+),
+     * so this is the only download path that works there. Opus is
+     * required (not AAC): MediaMuxer cannot put AAC into WebM.
+     * Among matching video streams the highest bitrate wins (e.g.
+     * 60 fps over 30 fps at the same height).
+     */
+    fun selectDashWebm(
+        videoStreams: List<VideoStream>,
+        audioStreams: List<AudioStream>,
+        wantedHeight: Int
+    ): DashSelection? {
+        val video = videoStreams
+            .filter {
+                it.isVideoOnly && heightOf(it) == wantedHeight &&
+                    videoExtension(it) == "webm"
+            }
+            .maxByOrNull { it.bitrate } ?: return null
+        val audio = audioStreams
+            .filter { audioExtension(it) == "webm" }
+            .maxByOrNull { it.averageBitrate } ?: return null
+        return DashSelection(video, audio, video.resolution)
+    }
+
+    /** True when a video-only stream exists at [height] in ANY codec
+     *  (v1.13.10): the playback menu's DASH gate — the DASH manifest
+     *  needs no muxing, so VP9/AV1 heights count here even though
+     *  selectDash() (AVC-only, for MP4 downloads) would refuse them. */
+    fun hasVideoOnlyAtHeight(
+        videoStreams: List<VideoStream>,
+        height: Int
+    ): Boolean =
+        videoStreams.any { it.isVideoOnly && heightOf(it) == height }
 
     /** Extensions of the video-only streams at [height] (v1.13.6,
      *  §4): tells the download sheet WHY a DASH height is missing

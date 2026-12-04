@@ -392,8 +392,12 @@ class MainActivity : AppCompatActivity() {
      *  (best progressive ≤1080p, DASH manifest, first stream); a
      *  Progressive height plays that exact combined stream; a Dash
      *  height plays the DASH manifest with the track selector pinned
-     *  to that height (only offered when selectDash finds the pair);
-     *  AudioOnly plays the best audio stream. */
+     *  to that height. (v1.13.10) Dash heights now include 1440p and
+     *  2160p, gated on "a video-only stream exists at that height in
+     *  ANY codec + a DASH manifest URL" — NOT on the AVC-only
+     *  selectDash() gate, because the manifest needs no muxing and
+     *  ExoPlayer plays VP9/AV1 tracks from it natively; AudioOnly
+     *  plays the best audio stream. */
     private sealed interface PlaybackQuality {
         data object Auto : PlaybackQuality
         data class Progressive(val height: Int) : PlaybackQuality
@@ -439,6 +443,10 @@ class MainActivity : AppCompatActivity() {
         private const val MENU_QUALITY_480 = 104
         private const val MENU_QUALITY_360 = 105
         private const val MENU_QUALITY_AUDIO = 106
+        /** (v1.13.10) 1440p/2160p DASH menu ids — 107/108 are free
+         *  (MENU_QUALITY_AUDIO is 106, subtitles start at 201). */
+        private const val MENU_QUALITY_1440 = 107
+        private const val MENU_QUALITY_2160 = 108
         private const val MENU_SUBTITLE_OFF = 201
         private const val MENU_SUBTITLE_BASE = 210
         private const val MENU_PIP = 301
@@ -541,6 +549,12 @@ class MainActivity : AppCompatActivity() {
 
         val resultsList = findViewById<RecyclerView>(R.id.resultsList)
         resultsList.layoutManager = LinearLayoutManager(this)
+        // (v1.13.10) Fixed-size rows + a small view cache: the list
+        // never re-measures its height while scrolling, and a few
+        // off-screen rows stay bound instead of rebinding (and
+        // re-fetching thumbnails) on every scroll-back.
+        resultsList.setHasFixedSize(true)
+        resultsList.setItemViewCacheSize(4)
         resultsAdapter = SearchResultsAdapter(
             onItemClick = { item -> loadVideo(item) },
             onMenuClick = { item, anchor -> showRowMenu(item, anchor) },
@@ -598,16 +612,14 @@ class MainActivity : AppCompatActivity() {
                     // Only hide when there is more content below to
                     // scroll into; a short list never hides the top.
                     if (recyclerView.canScrollVertically(1)) {
-                        // Scrolling is an explicit "I'm done typing"
-                        // signal: ALWAYS clear the search focus, hide
-                        // the suggestions and dismiss the keyboard
-                        // first (v1.13.2, Issue 3). The old code gated
-                        // this on isKeyboardOpen(), which was true from
-                        // launch on phones (focused field bound to the
-                        // IME), so the hero could never collapse.
-                        searchInput.clearFocus()
-                        hideSuggestions()
-                        hideKeyboard()
+                        // (v1.13.10) Nothing else happens here: the
+                        // old code cleared the search focus, hid the
+                        // suggestions and dismissed the keyboard on
+                        // EVERY scroll event (an IME IPC call + a
+                        // layout transition per event), which read as
+                        // the scroll stalling. The dismissal now runs
+                        // once, inside setTopSectionHidden, only when
+                        // the top actually hides.
                         setTopSectionHidden(true)
                     }
                 } else if (dy < 0 || !recyclerView.canScrollVertically(-1)) {
@@ -1837,22 +1849,46 @@ class MainActivity : AppCompatActivity() {
      * on raw search focus / visible suggestions, which are true from
      * launch because of the TV first-focus — so the collapse could
      * never fire for a user who just opened the app and scrolled. The
-     * scroll listener now clears focus and hides suggestions first.)
-     * The change is animated (AutoTransition) so it reads as a gradual
-     * collapse, not an instant jump. A new feed/search always brings
+     * dismissal below clears focus first, so the guard passes on a
+     * swipe (v1.13.10: it used to live in the scroll listener, where
+     * it ran on every scroll event and stalled the scroll).
+     * The change is instant (v1.13.10 — was an AutoTransition):
+     * the animated transition relaid out the whole feed section,
+     * including the RecyclerView, on every hide/show, which read as
+     * the scroll stopping for a beat. A new feed/search always brings
      * the top back (see showHome, doSearch, loadCategory), so a short
      * list can never trap it hidden.
      */
     private fun setTopSectionHidden(hidden: Boolean) {
         if (hidden == topSectionHidden) return
+        // Scrolling is an explicit "I'm done typing" signal
+        // (v1.13.2, Issue 3): clear the search focus, hide the
+        // suggestions and dismiss the keyboard — once, here, only
+        // when the top actually hides. (v1.13.10) This used to run
+        // on EVERY scroll event in the listener, which stalled the
+        // scroll; the guard below still sees a cleared field, so a
+        // swipe is never blocked by the keyboard animating closed.
+        // The old code gated this on isKeyboardOpen(), which was true
+        // from launch on phones (focused field bound to the IME), so
+        // the hero could never collapse.
+        if (hidden) {
+            searchInput.clearFocus()
+            hideSuggestions()
+            hideKeyboard()
+        }
         // Only refuse while the user is actually typing: keyboard
-        // visibly open AND the search field still focused (v1.13.2,
-        // Issue 3). The scroll listener clears focus first, so a swipe
-        // is never blocked by the keyboard animating closed.
+        // visibly open AND the search field still focused. The
+        // dismissal above clears focus first, so the guard passes
+        // on a swipe.
         if (hidden && isKeyboardOpen() && searchInput.hasFocus()) return
         topSectionHidden = hidden
         val visibility = if (hidden) View.GONE else View.VISIBLE
-        TransitionManager.beginDelayedTransition(feedSection, AutoTransition())
+        // (v1.13.10) Instant toggle, no AutoTransition: the animated
+        // transition relaid out the whole feed section — including
+        // the RecyclerView — on every hide/show, which read as the
+        // scroll stopping for a beat at the point the header
+        // collapsed. The collapse is still visible (the list grows
+        // into the freed space); it just no longer animates.
         topSearchRow.visibility = visibility
         // Search mode (v1.13.4): bringing the top back restores only
         // the search row — the chips and shortcuts stay hidden until
@@ -2082,76 +2118,111 @@ class MainActivity : AppCompatActivity() {
     )
 
     /**
-     * Builds the sheet rows for [streams]: DASH 1440p/1080p (real
-     * heights, muxed MP4) first, then Best + each distinct
-     * progressive height present + one row per distinct audio stream
-     * + one row per subtitle language when captions exist,
-     * de-duplicated by the actual stream they download (BEST and P1080
-     * are usually the same file). Rows are ordered best-first. Returns
-     * empty when there is nothing downloadable at all.
+     * Builds the sheet rows for [streams]: DASH 2160p/1440p/1080p
+     * (real heights) first, then Best + each distinct progressive
+     * height present + one row per distinct audio stream + one row
+     * per subtitle language when captions exist, de-duplicated by the
+     * actual stream they download (BEST and P1080 are usually the
+     * same file). Rows are ordered best-first. Returns empty when
+     * there is nothing downloadable at all.
+     *
+     * (v1.13.10) Each DASH height offers MP4 first (AVC+AAC, when
+     * YouTube ships it) and WebM second (VP9+Opus — the only HD+
+     * download path on VP9-only videos, where no AVC stream exists
+     * to mux into MP4). A height with neither pair shows greyed out
+     * with the reason instead of being hidden. The label always
+     * carries the container ("· MP4" / "· WebM") so a row can never
+     * be confused with a progressive row of the same height.
      */
     private fun qualitySheetOptions(streams: StreamSet): List<QualityOption> {
         val options = mutableListOf<QualityOption>()
         val seenUrls = mutableSetOf<String>()
-        // DASH (v1.13.2): real 1080p / 1440p MP4 — video-only + AAC
-        // audio, muxed into one file. Only when BOTH halves exist
-        // for that height; the label carries "MP4" so it can never
-        // be confused with a progressive row of the same height.
-        for (height in listOf(1440, 1080)) {
+        // DASH (v1.13.2 MP4; v1.13.10 WebM): real 2160p / 1440p /
+        // 1080p — video-only + audio, muxed into one file.
+        for (height in listOf(2160, 1440, 1080)) {
             val dash = QualitySelector.selectDash(
                 streams.videoStreams, streams.audioStreams, height
             )
-            if (dash == null) {
-                // No AVC+AAC pair at this height (v1.13.6, §4): show
-                // the row greyed out instead of hiding it — the cap
-                // is per video, and the user can see it. VP9-only
-                // videos say so: MediaMuxer makes MP4 only, so a
-                // VP9/WebM pair can never become a downloadable MP4.
-                val extensions = QualitySelector.videoOnlyExtensionsAtHeight(
-                    streams.videoStreams, height
+            if (dash != null) {
+                val videoUrl = dash.video.url ?: continue
+                val audioUrl = dash.audio.url ?: continue
+                val size = QualitySelector.estimateDashSizeBytes(
+                    dash.video, dash.audio, streams.durationSeconds
                 )
-                val reason = if (extensions.contains("webm")) {
-                    getString(R.string.download_unavailable_vp9, height)
-                } else {
-                    getString(R.string.download_unavailable_video, height)
-                }
                 options.add(
                     QualityOption(
-                        quality = if (height == 1440) {
-                            DownloadQuality.DASH_1440
-                        } else {
-                            DownloadQuality.DASH_1080
+                        quality = when (height) {
+                            2160 -> DownloadQuality.DASH_2160
+                            1440 -> DownloadQuality.DASH_1440
+                            else -> DownloadQuality.DASH_1080
                         },
-                        label = "${height}p · MP4",
-                        sublabel = reason,
+                        label = "${dash.actualLabel} · MP4",
+                        sublabel = formatEstimatedSize(size),
                         sublabelPrefix = "",
-                        estimatedSizeBytes = -1L,
-                        streamUrl = null,
-                        enabled = false
+                        estimatedSizeBytes = size,
+                        streamUrl = videoUrl,
+                        secondStreamUrl = audioUrl,
+                        dashVideo = dash.video,
+                        dashAudio = dash.audio
                     )
                 )
                 continue
             }
-            val videoUrl = dash.video.url ?: continue
-            val audioUrl = dash.audio.url ?: continue
-            val size = QualitySelector.estimateDashSizeBytes(
-                dash.video, dash.audio, streams.durationSeconds
+            // No AVC+AAC pair at this height: try VP9+Opus → WebM
+            // (v1.13.10). Most modern HD uploads are VP9-only, so
+            // this is the row that actually unlocks the height.
+            val webm = QualitySelector.selectDashWebm(
+                streams.videoStreams, streams.audioStreams, height
             )
+            if (webm != null) {
+                val videoUrl = webm.video.url ?: continue
+                val audioUrl = webm.audio.url ?: continue
+                val size = QualitySelector.estimateDashSizeBytes(
+                    webm.video, webm.audio, streams.durationSeconds
+                )
+                options.add(
+                    QualityOption(
+                        quality = when (height) {
+                            2160 -> DownloadQuality.DASH_WEBM_2160
+                            1440 -> DownloadQuality.DASH_WEBM_1440
+                            else -> DownloadQuality.DASH_WEBM_1080
+                        },
+                        label = "${webm.actualLabel} · ${getString(R.string.download_format_webm)}",
+                        sublabel = formatEstimatedSize(size),
+                        sublabelPrefix = "",
+                        estimatedSizeBytes = size,
+                        streamUrl = videoUrl,
+                        secondStreamUrl = audioUrl,
+                        dashVideo = webm.video,
+                        dashAudio = webm.audio
+                    )
+                )
+                continue
+            }
+            // Neither pair exists at this height (v1.13.6, §4): show
+            // the row greyed out instead of hiding it — the cap is
+            // per video, and the user can see it.
+            val extensions = QualitySelector.videoOnlyExtensionsAtHeight(
+                streams.videoStreams, height
+            )
+            val reason = if (extensions.contains("webm")) {
+                getString(R.string.download_unavailable_vp9, height)
+            } else {
+                getString(R.string.download_unavailable_video, height)
+            }
             options.add(
                 QualityOption(
-                    quality = if (height == 1440) {
-                        DownloadQuality.DASH_1440
-                    } else {
-                        DownloadQuality.DASH_1080
+                    quality = when (height) {
+                        2160 -> DownloadQuality.DASH_WEBM_2160
+                        1440 -> DownloadQuality.DASH_1440
+                        else -> DownloadQuality.DASH_1080
                     },
-                    label = "${dash.actualLabel} · MP4",
-                    sublabel = formatEstimatedSize(size),
+                    label = "${height}p · MP4",
+                    sublabel = reason,
                     sublabelPrefix = "",
-                    estimatedSizeBytes = size,
-                    streamUrl = videoUrl,
-                    secondStreamUrl = audioUrl,
-                    dashVideo = dash.video,
-                    dashAudio = dash.audio
+                    estimatedSizeBytes = -1L,
+                    streamUrl = null,
+                    enabled = false
                 )
             )
         }
@@ -2665,6 +2736,12 @@ class MainActivity : AppCompatActivity() {
             // DASH pairs: video + audio combined, conservative.
             DownloadQuality.DASH_1080 -> 6_000_000L
             DownloadQuality.DASH_1440 -> 12_000_000L
+            DownloadQuality.DASH_2160 -> 24_000_000L
+            // (v1.13.10) WebM DASH pairs, same bitrates as the MP4
+            // pairs at the same height; 2160p VP9 runs ~24 Mbps.
+            DownloadQuality.DASH_WEBM_1080 -> 6_000_000L
+            DownloadQuality.DASH_WEBM_1440 -> 12_000_000L
+            DownloadQuality.DASH_WEBM_2160 -> 24_000_000L
         }
         var total = 0L
         for (item in items) {
@@ -3042,6 +3119,12 @@ class MainActivity : AppCompatActivity() {
         pendingDownloadTitle = streams.title
         pendingDownloadPageUrl = streams.pageUrl
         pendingDownloadIsAudio = false
+        // (v1.13.10) WebM DASH qualities download as .webm (VP9+Opus)
+        // instead of .mp4 — the container follows the quality, so the
+        // file extension never lies about what is inside.
+        val isWebm = quality == DownloadQuality.DASH_WEBM_1080 ||
+            quality == DownloadQuality.DASH_WEBM_1440 ||
+            quality == DownloadQuality.DASH_WEBM_2160
         lifecycleScope.launch {
             val videoUrl = video.url
             val audioUrl = audio.url
@@ -3066,7 +3149,14 @@ class MainActivity : AppCompatActivity() {
                 audioUrl = audioUrl,
                 actualLabel = video.resolution,
                 fileNameOverride = fileNameOverride,
-                subfolderOverride = subfolderOverride
+                subfolderOverride = subfolderOverride,
+                extension = if (isWebm) "webm" else "mp4",
+                mimeType = if (isWebm) "video/webm" else "video/mp4",
+                outputFormat = if (isWebm) {
+                    android.media.MediaMuxer.OutputFormat.MUXER_OUTPUT_WEBM
+                } else {
+                    android.media.MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4
+                }
             )
         }
     }
@@ -3241,6 +3331,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun videoSizeForHeight(height: Int): Pair<Int, Int> = when (height) {
+        2160 -> 3840 to 2160
+        1440 -> 2560 to 1440
         1080 -> 1920 to 1080
         720 -> 1280 to 720
         480 -> 854 to 480
@@ -3250,23 +3342,30 @@ class MainActivity : AppCompatActivity() {
 
     /** Qualities the ⋮ menu can offer for [streams] (v1.13.3): Auto
      *  always, then each height that exists as a progressive stream —
-     *  or, for 1080p only, as a DASH pair — then Audio only. */
+     *  or as a DASH height — then Audio only. (v1.13.10) 1440p and
+     *  2160p are offered as Dash via the DASH manifest: YouTube
+     *  serves 1080p+ as VP9/AV1-only DASH on most videos, and the
+     *  manifest needs no muxing, so the gate is "a video-only stream
+     *  exists at that height in ANY codec + a manifest URL" — NOT
+     *  selectDash()'s AVC gate. Progressive is only ever offered at
+     *  1080p and below (downloadQualityForHeight returns BEST above
+     *  1080, which would be a fake "1440p" playing a 720p stream).
+     *  1080p uses the same any-codec gate now: on a VP9-only video
+     *  the old AVC gate hid 1080p while 1440p was offered. */
     private fun qualityMenuOptions(streams: StreamSet): List<PlaybackQuality> {
         val options = mutableListOf<PlaybackQuality>(PlaybackQuality.Auto)
-        for (height in listOf(1080, 720, 480, 360)) {
-            if (QualitySelector.selectVideo(
+        for (height in listOf(2160, 1440, 1080, 720, 480, 360)) {
+            if (height <= 1080 && QualitySelector.selectVideo(
                     streams.videoStreams,
                     downloadQualityForHeight(height)
                 ) != null
             ) {
                 options.add(PlaybackQuality.Progressive(height))
-            } else if (height == 1080 && QualitySelector.selectDash(
-                    streams.videoStreams,
-                    streams.audioStreams,
-                    1080
-                ) != null
+            } else if (
+                QualitySelector.hasVideoOnlyAtHeight(streams.videoStreams, height) &&
+                streams.dashMpdUrl != null
             ) {
-                options.add(PlaybackQuality.Dash(1080))
+                options.add(PlaybackQuality.Dash(height))
             }
         }
         if (streams.audioStreams.isNotEmpty()) options.add(PlaybackQuality.AudioOnly)
@@ -3288,6 +3387,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun qualityMenuItemIdForHeight(height: Int): Int = when (height) {
+        2160 -> MENU_QUALITY_2160
+        1440 -> MENU_QUALITY_1440
         1080 -> MENU_QUALITY_1080
         720 -> MENU_QUALITY_720
         480 -> MENU_QUALITY_480

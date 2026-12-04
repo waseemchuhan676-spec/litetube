@@ -39,10 +39,12 @@ fun formatDuration(totalSeconds: Long): String {
  *
  * Thumbnails (v1.4.0, 16:9 rows in v1.6.0): each row shows the
  * video's 16:9 thumbnail (usually mqdefault.jpg, 320x180), loaded by
- * the shared [thumbnailLoader] (one 4 MB cache for both lists). The
- * loader tags the ImageView with the URL, so a recycled row never
- * shows a stale image; an empty/failed thumbnail leaves the
- * light-grey placeholder background visible.
+ * the shared [thumbnailLoader] (one 12 MB cache for both lists,
+ * v1.13.10). The loader tags the ImageView with the URL, so a
+ * recycled row never shows a stale image; an empty/failed thumbnail
+ * leaves the light-grey placeholder background visible. In-flight
+ * loads are cancelled in onViewRecycled (v1.13.10), so a fast scroll
+ * never queues stale downloads behind the visible rows.
  *
  * Avatar (v1.13.9): no avatar URL exists in the data, so the avatar
  * is the channel's first letter on a grey circle.
@@ -152,6 +154,17 @@ class SearchResultsAdapter(
                     .inflate(R.layout.item_result, parent, false)
                 ResultViewHolder(view)
             }
+        }
+    }
+
+    /** Cancel the row's in-flight thumbnail load when the row is
+     *  recycled (v1.13.10): a fast scroll used to queue stale
+     *  downloads behind the visible rows' thumbnails, so rows sat on
+     *  the grey placeholder while re-fetching. */
+    override fun onViewRecycled(holder: RecyclerView.ViewHolder) {
+        super.onViewRecycled(holder)
+        if (holder is ResultViewHolder) {
+            thumbnailLoader.cancel(holder.thumbnail)
         }
     }
 

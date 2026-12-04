@@ -105,19 +105,26 @@ class GalleryDownloader(
 
     /** DASH download (v1.13.2): a 1080p/1440p MP4 — video-only +
      *  AAC audio, muxed into one file by DownloadEngine, then
-     *  published the same way as a single download. The state flow
-     *  mirrors download(): one automatic retry (the engine keeps
-     *  finished parts across the retry, so it resumes instead of
-     *  restarting), and only the last error is reported. */
+     *  published the same way as a single download. (v1.13.10:
+     *  [extension]/[mimeType]/[outputFormat] select the container —
+     *  "mp4"/"video/mp4"/MPEG_4 for AVC+AAC, "webm"/"video/webm"/WEBM
+     *  for VP9+Opus — so VP9-only videos get real 1080p/1440p/2160p
+     *  downloads too.) The state flow mirrors download(): one
+     *  automatic retry (the engine keeps finished parts across the
+     *  retry, so it resumes instead of restarting), and only the last
+     *  error is reported. */
     suspend fun downloadDashVideo(
         title: String,
         videoUrl: String,
         audioUrl: String,
         actualLabel: String,
         fileNameOverride: String? = null,
-        subfolderOverride: String? = null
+        subfolderOverride: String? = null,
+        extension: String = "mp4",
+        mimeType: String = "video/mp4",
+        outputFormat: Int = android.media.MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4
     ) {
-        val fileName = QualitySelector.fileNameFor(title, fileNameOverride, "mp4")
+        val fileName = QualitySelector.fileNameFor(title, fileNameOverride, extension)
         val sub = subfolderOverride ?: settings.downloadSubfolder
         _state.value = DownloadState.Running(0)
         var lastError: Exception? = null
@@ -129,7 +136,7 @@ class GalleryDownloader(
                     videoUrl = videoUrl,
                     audioUrl = audioUrl,
                     fileName = fileName,
-                    mimeType = "video/mp4",
+                    mimeType = mimeType,
                     subfolder = sub,
                     onProgress = { downloaded, total ->
                         if (total > 0) {
@@ -137,7 +144,8 @@ class GalleryDownloader(
                                 (downloaded * 100 / total).toInt().coerceIn(0, 100)
                             )
                         }
-                    }
+                    },
+                    outputFormat = outputFormat
                 )
                 when (result) {
                     DownloadEngine.EngineResult.Success -> {

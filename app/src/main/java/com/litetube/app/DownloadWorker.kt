@@ -70,7 +70,14 @@ class DownloadWorker(
         // Resolve the stream for the queued quality (fresh URLs).
         val isAudio = item.quality == DownloadQuality.AUDIO
         val isDash = item.quality == DownloadQuality.DASH_1080 ||
-            item.quality == DownloadQuality.DASH_1440
+            item.quality == DownloadQuality.DASH_1440 ||
+            item.quality == DownloadQuality.DASH_2160 ||
+            item.quality == DownloadQuality.DASH_WEBM_1080 ||
+            item.quality == DownloadQuality.DASH_WEBM_1440 ||
+            item.quality == DownloadQuality.DASH_WEBM_2160
+        val isWebm = item.quality == DownloadQuality.DASH_WEBM_1080 ||
+            item.quality == DownloadQuality.DASH_WEBM_1440 ||
+            item.quality == DownloadQuality.DASH_WEBM_2160
         val url: String?
         val extension: String
         val mimeType: String
@@ -88,17 +95,31 @@ class DownloadWorker(
                 -1L
             }
         } else if (isDash) {
-            // DASH pair (v1.13.2): real 1080p/1440p MP4. Either half
+            // DASH pair (v1.13.2): real 1080p/1440p MP4, or (v1.13.10)
+            // 1080p/1440p/2160p WebM — VP9 video + Opus audio, the only
+            // HD+ download path on VP9-only videos. Either half
             // missing means no honest download at this height.
-            val wantedHeight =
-                if (item.quality == DownloadQuality.DASH_1440) 1440 else 1080
-            val dash = QualitySelector.selectDash(
-                streams.videoStreams, streams.audioStreams, wantedHeight
-            )
+            val wantedHeight = when (item.quality) {
+                DownloadQuality.DASH_1440 -> 1440
+                DownloadQuality.DASH_2160 -> 2160
+                DownloadQuality.DASH_WEBM_1080 -> 1080
+                DownloadQuality.DASH_WEBM_1440 -> 1440
+                DownloadQuality.DASH_WEBM_2160 -> 2160
+                else -> 1080
+            }
+            val dash = if (isWebm) {
+                QualitySelector.selectDashWebm(
+                    streams.videoStreams, streams.audioStreams, wantedHeight
+                )
+            } else {
+                QualitySelector.selectDash(
+                    streams.videoStreams, streams.audioStreams, wantedHeight
+                )
+            }
             url = dash?.video?.url
             dashAudioUrl = dash?.audio?.url
-            extension = "mp4"
-            mimeType = "video/mp4"
+            extension = if (isWebm) "webm" else "mp4"
+            mimeType = if (isWebm) "video/webm" else "video/mp4"
             estimatedBytes = if (dash != null) {
                 QualitySelector.estimateDashSizeBytes(
                     dash.video, dash.audio, streams.durationSeconds
@@ -193,7 +214,12 @@ class DownloadWorker(
                     mimeType = mimeType,
                     subfolder = item.subfolder,
                     onProgress = reportProgress,
-                    isCancelled = isCancelled
+                    isCancelled = isCancelled,
+                    outputFormat = if (isWebm) {
+                        android.media.MediaMuxer.OutputFormat.MUXER_OUTPUT_WEBM
+                    } else {
+                        android.media.MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4
+                    }
                 )
             } else {
                 DownloadEngine.download(

@@ -194,6 +194,10 @@ class SettingsActivity : AppCompatActivity() {
         // for any stored DASH name) — map to the closest listed row.
         DownloadQuality.DASH_1080 -> 1
         DownloadQuality.DASH_1440 -> 0
+        DownloadQuality.DASH_2160 -> 0
+        DownloadQuality.DASH_WEBM_1080 -> 1
+        DownloadQuality.DASH_WEBM_1440 -> 0
+        DownloadQuality.DASH_WEBM_2160 -> 0
     }
 
     /** One of the two size-limit spinners (mobile data / WiFi): No limit

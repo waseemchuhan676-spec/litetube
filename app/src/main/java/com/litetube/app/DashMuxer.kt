@@ -8,17 +8,23 @@ import java.io.File
 import java.nio.ByteBuffer
 
 /**
- * Combines a DASH video-only file and an AAC audio file into one MP4
- * (v1.13.2): no re-encoding — the video track (AVC) and the audio
- * track (AAC) are copied sample-by-sample into a new MP4 container.
+ * Combines a DASH video-only file and an audio file into one file
+ * (v1.13.2): no re-encoding — the video track and the audio track
+ * are copied sample-by-sample into a new container.
  *
- * The caller (DownloadEngine.downloadDash) only ever hands it files
- * that QualitySelector.selectDash() picked: AVC video in an MP4
- * container + AAC audio. Those are the two codecs Android's
+ * MP4 (default): the caller (DownloadEngine.downloadDash) only ever
+ * hands it files that QualitySelector.selectDash() picked: AVC video
+ * in an MP4 container + AAC audio. Those are the two codecs Android's
  * MediaMuxer accepts for MP4 output (API 18+; the app's minSdk is
- * 21). VP9/WebM video or Opus audio are never passed in — the
- * selector filters them out, so a mux never silently produces a
+ * 21). VP9/WebM video or Opus audio are never passed in for MP4 —
+ * the selector filters them out, so a mux never silently produces a
  * file a player cannot open.
+ *
+ * WebM (v1.13.10, [outputFormat] = MUXER_OUTPUT_WEBM): VP9 video +
+ * Opus audio, as picked by QualitySelector.selectDashWebm(). WebM is
+ * the platform's native VP9+Opus container (API 21+), so this is the
+ * only 1080p+ download path on VP9-only videos, where no AVC stream
+ * exists to mux into MP4.
  *
  * Blocking file I/O: the caller runs this on Dispatchers.IO. On any
  * failure the (possibly partial) output file is left for the caller
@@ -31,7 +37,12 @@ object DashMuxer {
         data class Failed(val reason: String) : MuxResult
     }
 
-    fun mux(videoFile: File, audioFile: File, outputFile: File): MuxResult {
+    fun mux(
+        videoFile: File,
+        audioFile: File,
+        outputFile: File,
+        outputFormat: Int = MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4
+    ): MuxResult {
         if (!videoFile.exists() || videoFile.length() <= 0) {
             return MuxResult.Failed("Video part is missing")
         }
@@ -54,7 +65,7 @@ object DashMuxer {
                 ?: return MuxResult.Failed("No audio track in audio part")
             muxer = MediaMuxer(
                 outputFile.absolutePath,
-                MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4
+                outputFormat
             )
             val videoOut = muxer.addTrack(videoExtractor.getTrackFormat(videoTrack))
             val audioOut = muxer.addTrack(audioExtractor.getTrackFormat(audioTrack))

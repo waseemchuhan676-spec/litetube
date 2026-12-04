@@ -78,7 +78,10 @@ object DownloadEngine {
 
     /**
      * Two-part DASH download (v1.13.2): the video-only and audio-only
-     * streams for a 1080p/1440p MP4, muxed into one file.
+     * streams for a 1080p/1440p MP4, muxed into one file. (v1.13.10:
+     * [outputFormat] selects the container — MUXER_OUTPUT_MPEG_4 for
+     * AVC+AAC, MUXER_OUTPUT_WEBM for VP9+Opus — so the same download
+     * path serves real 1080p/1440p/2160p WebM on VP9-only videos.)
      *
      * Parts live in the app cache: "<name>.video.part" / ".done" and
      * "<name>.audio.part" / ".done". A finished part is renamed to
@@ -104,7 +107,8 @@ object DownloadEngine {
         mimeType: String,
         subfolder: String,
         onProgress: (downloaded: Long, total: Long) -> Unit,
-        isCancelled: () -> Boolean = { false }
+        isCancelled: () -> Boolean = { false },
+        outputFormat: Int = android.media.MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4
     ): EngineResult {
         val videoPart = File(context.cacheDir, "$fileName.video.part")
         val videoDone = File(context.cacheDir, "$fileName.video.done")
@@ -175,9 +179,10 @@ object DownloadEngine {
                 }
             }
         }
-        // Both halves are staged: combine into one MP4.
+        // Both halves are staged: combine into one file (MP4 for
+        // AVC+AAC, WebM for VP9+Opus — see [outputFormat]).
         if (isCancelled()) return EngineResult.Cancelled
-        when (val muxedResult = DashMuxer.mux(videoDone, audioDone, muxed)) {
+        when (val muxedResult = DashMuxer.mux(videoDone, audioDone, muxed, outputFormat)) {
             DashMuxer.MuxResult.Success -> Unit
             is DashMuxer.MuxResult.Failed -> {
                 cleanup()
