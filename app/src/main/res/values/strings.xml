@@ -212,6 +212,9 @@
     <string name="player_pip">Picture in picture</string>
     <string name="player_retry">Retry</string>
     <string name="player_error_playback">Playback error. Check your connection and try again.</string>
+    <!-- Diagnostic detail under the playback error (v1.13.11): shown
+         when the resolver produced no playable stream at all. -->
+    <string name="player_error_detail_no_stream">no playable stream found</string>
     <string name="player_up_next">Up next</string>
     <string name="player_up_next_in">Playing in %1$d s</string>
     <string name="player_up_next_play_now">Play now</string>

@@ -7,9 +7,12 @@ import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.ui.PlayerView
 import okhttp3.OkHttpClient
+import org.schabi.newpipe.extractor.stream.AudioStream
+import org.schabi.newpipe.extractor.stream.VideoStream
 
 /**
  * Thin Media3 wrapper. The only tuning that matters on 1–2 GB TV boxes is
@@ -23,6 +26,16 @@ import okhttp3.OkHttpClient
 class PlayerManager(context: Context, okHttpClient: OkHttpClient) {
 
     val player: ExoPlayer = createPlayer(context, okHttpClient)
+
+    /** Media-source factory for merged playback (v1.13.11): the
+     *  player built by createPlayer() keeps its own factory for
+     *  setMediaItem() calls; merged sources are built here and handed
+     *  to setMediaSource() directly, so the factory is never
+     *  involved for them. Same OkHttp client + UA as the player. */
+    private val mediaSourceFactory = DefaultMediaSourceFactory(
+        OkHttpDataSource.Factory(okHttpClient)
+            .setUserAgent("Mozilla/5.0 (Linux; Android 10) LittleTube/1.0")
+    )
 
     /** One shared player factory (v1.13.0, §1): the Activity player
      *  and the background service must sound identical, so both build
@@ -106,6 +119,41 @@ class PlayerManager(context: Context, okHttpClient: OkHttpClient) {
             .setSubtitleConfigurations(subtitles)
             .build()
         player.setMediaItem(mediaItem)
+        player.seekTo(positionMs)
+        player.prepare()
+        player.playWhenReady = playWhenReady
+    }
+
+    /**
+     * Plays a video-only stream TOGETHER with an audio-only stream
+     * (v1.13.11): ExoPlayer's MergingMediaSource plays both in sync,
+     * so a video with no progressive stream still plays WITH sound —
+     * a lone video-only URL is silent video. Explicit MIME types
+     * (from the streams' containers) so ExoPlayer never has to sniff
+     * a video-only URL. Subtitles ride on the video item, as with
+     * playUrl(). Position / play-state behave exactly like playUrl().
+     */
+    fun playMerged(
+        video: VideoStream,
+        audio: AudioStream,
+        subtitles: List<MediaItem.SubtitleConfiguration>,
+        positionMs: Long = 0,
+        playWhenReady: Boolean = true
+    ) {
+        val videoItem = MediaItem.Builder()
+            .setUri(video.url)
+            .setMimeType(QualitySelector.videoMimeType(QualitySelector.videoExtension(video)))
+            .setSubtitleConfigurations(subtitles)
+            .build()
+        val audioItem = MediaItem.Builder()
+            .setUri(audio.url)
+            .setMimeType(QualitySelector.audioMimeType(QualitySelector.audioExtension(audio)))
+            .build()
+        val merged = MergingMediaSource(
+            mediaSourceFactory.createMediaSource(videoItem),
+            mediaSourceFactory.createMediaSource(audioItem)
+        )
+        player.setMediaSource(merged)
         player.seekTo(positionMs)
         player.prepare()
         player.playWhenReady = playWhenReady

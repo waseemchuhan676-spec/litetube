@@ -330,9 +330,22 @@ class MainActivity : AppCompatActivity() {
      *  whenever either changes. */
     private var currentQuality: PlaybackQuality = PlaybackQuality.Auto
     private var currentSubtitle: MediaItem.SubtitleConfiguration? = null
-    /** One automatic retry per resolve, on transient network errors
-     *  only (v1.13.3); reset by playBestStream for each new video. */
+    /** One automatic retry per VIDEO, on transient network errors
+     *  only (v1.13.3); the budget is per video, not per load
+     *  (v1.13.11) — a re-resolve of the same video must not reset
+     *  it, or a persistently failing network would retry forever.
+     *  playBestStream resets it only when the video changes. */
     private var playerAutoRetried = false
+    /** (v1.13.11) One automatic 360p downgrade per video, on network
+     *  errors — a 720p stream that stalls for 30 s often plays fine
+     *  at 360p. Same per-video budget as playerAutoRetried. */
+    private var playerTried360pFallback = false
+    /** The page URL the retry flags belong to (v1.13.11). */
+    private var lastPlayedPageUrl: String? = null
+    /** The URL currently handed to ExoPlayer (v1.13.11): the 360p
+     *  fallback is skipped when the failed URL already IS 360p. For
+     *  a merged source this is the video URL. Set by playSource(). */
+    private var currentPlaybackUrl: String? = null
     /** Player pre-warm job (v1.13.3, §3): building the ExoPlayer on a
      *  background thread after the home feed loads. */
     private var prewarmJob: Job? = null
@@ -369,6 +382,36 @@ class MainActivity : AppCompatActivity() {
             // report was ever diagnosable. getErrorCodeName is Media3's
             // static human-readable form of the code.
             Log.e("MainActivity", "onPlayerError: code=${error.errorCode} (${PlaybackException.getErrorCodeName(error.errorCode)}) cause=${error.cause}")
+            // (v1.13.11) Slow-connection fallback FIRST, on any network
+            // error (failed / timed out / bad HTTP status): retry once
+            // at 360p progressive before giving up — a 720p stream
+            // that stalls for 30 s often plays fine at 360p. Skipped
+            // when the failed URL already IS 360p (same URL again
+            // would just fail again), and only once per video.
+            val networkError = error.errorCode ==
+                PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
+                error.errorCode ==
+                PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ||
+                error.errorCode ==
+                PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS
+            val streams = currentStreams
+            if (networkError && !playerTried360pFallback && streams != null && playerReady) {
+                val fallback = QualitySelector.selectVideo(
+                    streams.videoStreams, DownloadQuality.P360
+                )?.stream?.url
+                if (fallback != null && fallback != currentPlaybackUrl) {
+                    playerTried360pFallback = true
+                    hidePlayerError()
+                    val position = playerManager.player.currentPosition
+                    val wasPlaying = playerManager.player.isPlaying
+                    playerManager.playUrl(
+                        fallback, listOfNotNull(currentSubtitle),
+                        position, wasPlaying
+                    )
+                    currentPlaybackUrl = fallback
+                    return
+                }
+            }
             // One automatic retry on a transient network error (a
             // dropped connection mid-video); anything else — a 403, a
             // dead stream — shows the error overlay with Retry at once.
@@ -383,7 +426,10 @@ class MainActivity : AppCompatActivity() {
                     if (currentStreams != null && playerReady) retryCurrentVideo()
                 }
             } else {
-                showPlayerError(getString(R.string.player_error_playback))
+                showPlayerError(
+                    getString(R.string.player_error_playback),
+                    playerErrorDetail(error)
+                )
             }
         }
     }
@@ -397,7 +443,11 @@ class MainActivity : AppCompatActivity() {
      *  ANY codec + a DASH manifest URL" — NOT on the AVC-only
      *  selectDash() gate, because the manifest needs no muxing and
      *  ExoPlayer plays VP9/AV1 tracks from it natively; AudioOnly
-     *  plays the best audio stream. */
+     *  plays the best audio stream. (v1.13.11) Auto never plays a
+     *  lone video-only stream any more: with no progressive stream it
+     *  plays a video+audio pair merged by ExoPlayer (see
+     *  PlaybackSource); the lone video-only URL survives only as the
+     *  last resort when no audio stream exists at all. */
     private sealed interface PlaybackQuality {
         data object Auto : PlaybackQuality
         data class Progressive(val height: Int) : PlaybackQuality
@@ -3227,17 +3277,30 @@ class MainActivity : AppCompatActivity() {
         popup.show()
     }
 
+    /** What to hand ExoPlayer for a quality (v1.13.11): a single URL
+     *  (progressive / DASH manifest / audio-only) or a video+audio
+     *  pair played together via MergingMediaSource. A lone video-only
+     *  URL is never a Merged value — it is silent video, so it only
+     *  ever appears as a last-resort Single when no audio exists. */
+    private sealed interface PlaybackSource {
+        data class Single(val url: String) : PlaybackSource
+        data class Merged(val video: VideoStream, val audio: AudioStream) : PlaybackSource
+    }
+
     /**
-     * Playback URL choice: best progressive stream first (audio included),
+     * Playback source choice: best progressive stream first (audio included),
      * otherwise the DASH manifest (Media3 plays DASH natively with audio),
+     * otherwise a video+audio pair merged by ExoPlayer (v1.13.11 —
+     * never a lone video-only stream while an audio track exists),
      * otherwise the first video stream as a last resort.
      * Subtitles (§6b): the best caption for the device locale rides
      * along — playback never waits for subtitle resolution.
      *
-     * v1.13.3: the URL choice lives in playbackUrlFor() (shared with
-     * quality switching); a video with no playable URL at all shows the
-     * error overlay with Retry instead of silently returning to a black
-     * player; the quality/subtitle state resets for the new video.
+     * v1.13.3: the choice lives in playbackSourceFor() (shared with
+     * quality switching and the screen-off handover return); a video
+     * with no playable source at all shows the error overlay with
+     * Retry instead of silently returning to a black player; the
+     * quality/subtitle state resets for the new video.
      */
     private fun playBestStream(streams: StreamSet) {
         // First video: build the player now (v1.13.2, Issue 1 — it is
@@ -3251,37 +3314,74 @@ class MainActivity : AppCompatActivity() {
         resetPlaybackSpeed()
         currentQuality = PlaybackQuality.Auto
         currentSubtitle = pickSubtitleForPlayback(streams.subtitles)
-        playerAutoRetried = false
+        // Retry budget is per video (v1.13.11): reset only when the
+        // video changes — a re-resolve of the same video keeps the
+        // budget it already spent (see the fields above).
+        if (streams.pageUrl != lastPlayedPageUrl) {
+            playerAutoRetried = false
+            playerTried360pFallback = false
+        }
+        lastPlayedPageUrl = streams.pageUrl
         hidePlayerError()
         hideEndScreen()
-        val url = playbackUrlFor(PlaybackQuality.Auto, streams)
-        if (url == null) {
-            showPlayerError(getString(R.string.player_error_playback))
+        val source = playbackSourceFor(PlaybackQuality.Auto, streams)
+        if (source == null) {
+            showPlayerError(
+                getString(R.string.player_error_playback),
+                getString(R.string.player_error_detail_no_stream)
+            )
             return
         }
-        playerManager.playUrl(url, listOfNotNull(currentSubtitle))
+        playSource(source, listOfNotNull(currentSubtitle))
         applyQualityTrackConstraints(PlaybackQuality.Auto)
     }
 
-    /** The playable URL for [quality] from already-resolved [streams],
-     *  or null when nothing can play (v1.13.3). */
-    private fun playbackUrlFor(quality: PlaybackQuality, streams: StreamSet): String? {
+    /** Hands [source] to ExoPlayer (v1.13.11) and remembers the URL
+     *  for the 360p fallback check: a Single URL as-is, a Merged
+     *  pair's video URL (never a progressive URL, so the fallback
+     *  always fires for merged playback). */
+    private fun playSource(
+        source: PlaybackSource,
+        subtitles: List<MediaItem.SubtitleConfiguration>,
+        positionMs: Long = 0,
+        playWhenReady: Boolean = true
+    ) {
+        when (source) {
+            is PlaybackSource.Single -> {
+                playerManager.playUrl(source.url, subtitles, positionMs, playWhenReady)
+                currentPlaybackUrl = source.url
+            }
+            is PlaybackSource.Merged -> {
+                playerManager.playMerged(
+                    source.video, source.audio, subtitles, positionMs, playWhenReady
+                )
+                currentPlaybackUrl = source.video.url
+            }
+        }
+    }
+
+    /** The playable source for [quality] from already-resolved [streams],
+     *  or null when nothing can play (v1.13.3, merged Auto in v1.13.11). */
+    private fun playbackSourceFor(quality: PlaybackQuality, streams: StreamSet): PlaybackSource? {
         return when (quality) {
             PlaybackQuality.Auto ->
                 QualitySelector.selectVideo(streams.videoStreams, DownloadQuality.P1080)
-                    ?.stream?.url
-                    ?: streams.dashMpdUrl
-                    ?: streams.videoStreams.firstOrNull()?.url
+                    ?.stream?.url?.let { PlaybackSource.Single(it) }
+                    ?: streams.dashMpdUrl?.let { PlaybackSource.Single(it) }
+                    ?: QualitySelector.selectMergedPair(streams.videoStreams, streams.audioStreams)
+                        ?.let { PlaybackSource.Merged(it.video, it.audio) }
+                    ?: streams.videoStreams.firstOrNull()?.url?.let { PlaybackSource.Single(it) }
             is PlaybackQuality.Progressive ->
                 QualitySelector.selectVideo(
                     streams.videoStreams,
                     downloadQualityForHeight(quality.height)
-                )?.stream?.url
-            is PlaybackQuality.Dash -> streams.dashMpdUrl
+                )?.stream?.url?.let { PlaybackSource.Single(it) }
+            is PlaybackQuality.Dash -> streams.dashMpdUrl?.let { PlaybackSource.Single(it) }
             PlaybackQuality.AudioOnly ->
-                QualitySelector.selectAudioOptions(streams.audioStreams)
+                (QualitySelector.selectAudioOptions(streams.audioStreams)
                     .firstOrNull()?.url
-                    ?: streams.audioStreams.firstOrNull()?.url
+                    ?: streams.audioStreams.firstOrNull()?.url)
+                    ?.let { PlaybackSource.Single(it) }
         }
     }
 
@@ -3302,10 +3402,10 @@ class MainActivity : AppCompatActivity() {
     private fun reapplyPlaybackAtCurrentPosition() {
         val streams = currentStreams ?: return
         if (!playerReady) return
-        val url = playbackUrlFor(currentQuality, streams) ?: return
+        val source = playbackSourceFor(currentQuality, streams) ?: return
         val position = playerManager.player.currentPosition
         val wasPlaying = playerManager.player.isPlaying
-        playerManager.playUrl(url, listOfNotNull(currentSubtitle), position, wasPlaying)
+        playSource(source, listOfNotNull(currentSubtitle), position, wasPlaying)
         applyQualityTrackConstraints(currentQuality)
     }
 
@@ -3623,12 +3723,32 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** Playback error overlay (v1.13.3): a message + Retry over the
-     *  player, instead of a black player or a silent stall. */
-    private fun showPlayerError(message: String) {
+     *  player, instead of a black player or a silent stall.
+     *  (v1.13.11) [detail] is a small second line under the message —
+     *  the real ExoPlayer error code — so the user's next screenshot
+     *  shows the exact failure instead of only "Check your
+     *  connection". The main message is unchanged. */
+    private fun showPlayerError(message: String, detail: String? = null) {
         if (!::playerErrorOverlay.isInitialized) return
-        playerErrorText.text = message
+        playerErrorText.text =
+            if (detail.isNullOrBlank()) message else "$message\n$detail"
         playerErrorOverlay.visibility = View.VISIBLE
         playerView.hideController()
+    }
+
+    /** Short diagnostic line for the error overlay (v1.13.11): the
+     *  ExoPlayer error code + a short cause, e.g. "code 2002 ·
+     *  io_network_connection_timeout". Same information as the
+     *  onPlayerError log line, visible on screen. */
+    private fun playerErrorDetail(error: PlaybackException): String {
+        val name = PlaybackException.getErrorCodeName(error.errorCode)
+            .removePrefix("ERROR_CODE_").lowercase()
+        val cause = error.cause
+        val causePart = if (cause == null) "" else {
+            val msg = cause.message?.takeIf { it.isNotBlank() }?.take(60)
+            " · ${cause.javaClass.simpleName}${if (msg != null) ": $msg" else ""}"
+        }
+        return "code ${error.errorCode} · $name$causePart"
     }
 
     private fun hidePlayerError() {
@@ -3952,10 +4072,10 @@ class MainActivity : AppCompatActivity() {
                         handedOverPositionMs
                     }
                 stopService(Intent(this, PlaybackService::class.java))
-                val url = playbackUrlFor(currentQuality, streams)
-                if (url != null) {
-                    playerManager.playUrl(
-                        url, listOfNotNull(currentSubtitle),
+                val source = playbackSourceFor(currentQuality, streams)
+                if (source != null) {
+                    playSource(
+                        source, listOfNotNull(currentSubtitle),
                         resumePosition, wasPlaying
                     )
                     applyQualityTrackConstraints(currentQuality)

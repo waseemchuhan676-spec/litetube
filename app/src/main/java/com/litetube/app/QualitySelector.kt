@@ -157,6 +157,41 @@ object QualitySelector {
         return DashSelection(video, audio, video.resolution)
     }
 
+    /**
+     * Best video-only + audio-only pair for merged playback
+     * (v1.13.11): when YouTube ships no progressive stream at all,
+     * ExoPlayer can still play a video-only stream TOGETHER with an
+     * audio-only stream via MergingMediaSource — never a silent
+     * video-only file. Video is capped at [maxHeight] (1080p: a phone
+     * that cannot decode a 2160p stream can still play 1080p) and AVC
+     * (mp4 container) is preferred over VP9/AV1 for decoder
+     * compatibility; audio prefers AAC (m4a) over Opus (webm).
+     * Returns null when either half is missing — the caller then
+     * falls back to the DASH manifest or the lone video stream.
+     */
+    fun selectMergedPair(
+        videoStreams: List<VideoStream>,
+        audioStreams: List<AudioStream>,
+        maxHeight: Int = 1080
+    ): DashSelection? {
+        val video = videoStreams
+            .filter { it.isVideoOnly && it.url != null && heightOf(it) in 1..maxHeight }
+            .sortedWith(
+                compareByDescending<VideoStream> { heightOf(it) }
+                    .thenByDescending { videoExtension(it).lowercase() == "mp4" }
+                    .thenByDescending { it.bitrate }
+            )
+            .firstOrNull() ?: return null
+        val audio = audioStreams
+            .filter { it.url != null }
+            .sortedWith(
+                compareByDescending<AudioStream> { audioExtension(it).lowercase() == "m4a" }
+                    .thenByDescending { it.averageBitrate }
+            )
+            .firstOrNull() ?: return null
+        return DashSelection(video, audio, video.resolution)
+    }
+
     /** True when a video-only stream exists at [height] in ANY codec
      *  (v1.13.10): the playback menu's DASH gate — the DASH manifest
      *  needs no muxing, so VP9/AV1 heights count here even though
