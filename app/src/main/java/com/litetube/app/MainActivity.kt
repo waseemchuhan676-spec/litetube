@@ -553,7 +553,6 @@ class MainActivity : AppCompatActivity() {
         // never re-measures its height while scrolling, and a few
         // off-screen rows stay bound instead of rebinding (and
         // re-fetching thumbnails) on every scroll-back.
-        resultsList.setHasFixedSize(true)
         resultsList.setItemViewCacheSize(4)
         resultsAdapter = SearchResultsAdapter(
             onItemClick = { item -> loadVideo(item) },
