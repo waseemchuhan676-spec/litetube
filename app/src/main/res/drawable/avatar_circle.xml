@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Channel avatar circle (v1.13.9): a plain grey circle behind the
+     channel's first letter. No avatar URL exists in the data, so the
+     letter is the avatar. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="oval">
+    <solid android:color="@color/lt_text_secondary" />
+</shape>

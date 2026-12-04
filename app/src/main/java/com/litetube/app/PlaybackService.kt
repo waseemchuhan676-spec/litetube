@@ -17,6 +17,7 @@ import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import okhttp3.OkHttpClient
+import java.util.concurrent.TimeUnit
 
 /**
  * Background audio (v1.13.0, §1): the ONLY place audio plays outside
@@ -67,7 +68,14 @@ class PlaybackService : MediaSessionService() {
         }
         val exoPlayer = PlayerManager.createPlayer(
             this,
-            OkHttpClient(),
+            // v1.13.9: explicit timeouts (connect 15 s, read/write 30 s)
+            // for the background-audio player, instead of OkHttp's
+            // 10 s defaults.
+            OkHttpClient.Builder()
+                .connectTimeout(15, TimeUnit.SECONDS)
+                .readTimeout(30, TimeUnit.SECONDS)
+                .writeTimeout(30, TimeUnit.SECONDS)
+                .build(),
             trackSelector
         )
         // Main thread here (Service.onCreate): apply the wake lock now

@@ -26,6 +26,7 @@ import android.text.Editable
 import android.text.TextWatcher
 import android.transition.AutoTransition
 import android.transition.TransitionManager
+import android.util.Log
 import android.view.GestureDetector
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -159,7 +160,15 @@ import org.schabi.newpipe.extractor.stream.VideoStream
  */
 class MainActivity : AppCompatActivity() {
 
-    private val okHttpClient = OkHttpClient()
+    // v1.13.9: explicit timeouts (connect 15 s, read/write 30 s) for
+    // the player data source, instead of OkHttp's 10 s defaults — a
+    // slow read on a weak connection used to surface as an instant
+    // "network error" with no retry.
+    private val okHttpClient = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
+        .build()
     private lateinit var repository: YoutubeRepository
     private lateinit var playerManager: PlayerManager
     /** True once the ExoPlayer has been created (v1.13.2, Issue 1):
@@ -355,6 +364,11 @@ class MainActivity : AppCompatActivity() {
         }
 
         override fun onPlayerError(error: PlaybackException) {
+            // v1.13.9: log the real error code — the overlay only ever
+            // showed the generic "Check your connection" string, so no
+            // report was ever diagnosable. getErrorCodeName is Media3's
+            // static human-readable form of the code.
+            Log.e("MainActivity", "onPlayerError: code=${error.errorCode} (${PlaybackException.getErrorCodeName(error.errorCode)}) cause=${error.cause}")
             // One automatic retry on a transient network error (a
             // dropped connection mid-video); anything else — a 403, a
             // dead stream — shows the error overlay with Retry at once.

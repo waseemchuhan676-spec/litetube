@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Flat feed-row background (v1.13.9, YouTube-style rows): at rest
+     the row is a plain white band — no border, no corners, no box —
+     so it reads as a natural list row. Focused (D-Pad/TV): brand-red
+     border + very light red fill, so focus stays unmistakable.
+     Pressed: light-grey fill for touch feedback. -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_focused="true">
+        <shape android:shape="rectangle">
+            <solid android:color="@color/lt_focus_fill" />
+            <stroke
+                android:width="2dp"
+                android:color="@color/lt_red" />
+        </shape>
+    </item>
+    <item android:state_pressed="true">
+        <shape android:shape="rectangle">
+            <solid android:color="#EEEEEE" />
+        </shape>
+    </item>
+    <item>
+        <shape android:shape="rectangle">
+            <solid android:color="@color/lt_surface" />
+        </shape>
+    </item>
+</selector>

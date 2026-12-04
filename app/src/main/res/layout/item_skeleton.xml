@@ -1,21 +1,23 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Skeleton loading card (v1.13.2, mobile UX fix, Issue 1): grey
+<!-- Skeleton loading row (v1.13.2, mobile UX fix, Issue 1): grey
      placeholder rows shown while the home feed loads and there is no
      disk-cached feed to show, so the home reads as "videos loading"
-     instead of an empty page. Same card shape as item_result (190dp
+     instead of an empty page. Same flat shape as item_result (190dp
      thumbnail block + title/meta bars), never clickable and never
-     focusable — the adapter binds no listeners to this view type. -->
+     focusable — the adapter binds no listeners to this view type.
+     (v1.13.9): flattened with the feed rows — no card background,
+     plain grey thumbnail block. -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
-    android:layout_marginBottom="12dp"
-    android:background="@drawable/card_bg"
+    android:layout_marginBottom="16dp"
+    android:background="@color/lt_surface"
     android:orientation="vertical">
 
     <View
         android:layout_width="match_parent"
         android:layout_height="190dp"
-        android:background="@drawable/thumb_rounded" />
+        android:background="@color/lt_thumb_placeholder" />
 
     <LinearLayout
         android:layout_width="match_parent"

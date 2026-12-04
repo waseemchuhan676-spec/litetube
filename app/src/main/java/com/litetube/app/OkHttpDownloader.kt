@@ -5,6 +5,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.schabi.newpipe.extractor.downloader.Downloader
 import org.schabi.newpipe.extractor.downloader.Request
 import org.schabi.newpipe.extractor.downloader.Response
+import java.util.concurrent.TimeUnit
 
 /**
  * NewPipeExtractor needs a Downloader implementation; this one is plain
@@ -12,7 +13,14 @@ import org.schabi.newpipe.extractor.downloader.Response
  * so this blocking execute() never touches the main thread.
  */
 class OkHttpDownloader(
-    private val client: OkHttpClient = OkHttpClient()
+    // v1.13.9: explicit timeouts (connect 15 s, read/write 30 s)
+    // instead of OkHttp's 10 s defaults — a slow read on a weak
+    // connection used to surface as an instant "network error".
+    private val client: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
+        .build()
 ) : Downloader() {
 
     override fun execute(request: Request): Response {

@@ -23,24 +23,29 @@ fun formatDuration(totalSeconds: Long): String {
 }
 
 /**
- * Search results adapter. Each video is a vertical CARD (v1.6.0,
- * VidMate reference): a large 16:9 thumbnail on top, title + meta
- * below, and a download icon + ⋮ button on the meta line. The whole
- * card is one focusable unit for D-Pad; the download icon and the ⋮
- * button are two extra focus stops per card.
+ * Search results adapter. Each video is a flat YouTube-style row
+ * (v1.13.9 — was a vertical CARD, v1.6.0 VidMate reference): a
+ * full-width 16:9 thumbnail on top, then the channel avatar + title
+ * + channel • duration below, and a download icon + ⋮ button on the
+ * meta line. No card container, no border, no box background. The
+ * whole row is one tap target (a single tap starts playback at once);
+ * the download icon and the ⋮ button are two extra focus stops per row.
  *
- * Focus chain per card: card --RIGHT--> download button --RIGHT-->
+ * Focus chain per row: row --RIGHT--> download button --RIGHT-->
  * ⋮ button; LEFT walks back the same way (handled in code below,
- * because a button cannot resolve its parent card by id —
+ * because a button cannot resolve its parent row by id —
  * findViewById only searches downwards). UP/DOWN fall through to the
- * list's normal geometric card-to-card movement.
+ * list's normal geometric row-to-row movement.
  *
- * Thumbnails (v1.4.0, 16:9 cards in v1.6.0): each card shows the
+ * Thumbnails (v1.4.0, 16:9 rows in v1.6.0): each row shows the
  * video's 16:9 thumbnail (usually mqdefault.jpg, 320x180), loaded by
  * the shared [thumbnailLoader] (one 4 MB cache for both lists). The
- * loader tags the ImageView with the URL, so a recycled card never
+ * loader tags the ImageView with the URL, so a recycled row never
  * shows a stale image; an empty/failed thumbnail leaves the
  * light-grey placeholder background visible.
+ *
+ * Avatar (v1.13.9): no avatar URL exists in the data, so the avatar
+ * is the channel's first letter on a grey circle.
  */
 class SearchResultsAdapter(
     private val onItemClick: (VideoItem) -> Unit,
@@ -97,6 +102,7 @@ class SearchResultsAdapter(
 
     class ResultViewHolder(view: View) : RecyclerView.ViewHolder(view) {
         val thumbnail: ImageView = view.findViewById(R.id.resultThumbnail)
+        val avatar: TextView = view.findViewById(R.id.resultAvatar)
         val title: TextView = view.findViewById(R.id.resultTitle)
         val meta: TextView = view.findViewById(R.id.resultMeta)
         val downloadButton: ImageButton = view.findViewById(R.id.rowDownloadButton)
@@ -160,6 +166,10 @@ class SearchResultsAdapter(
         val resultHolder = holder as ResultViewHolder
         val item = itemAt(position) ?: return
         thumbnailLoader.load(item.thumbnailUrl, resultHolder.thumbnail)
+        // Avatar (v1.13.9): the channel's first letter — no avatar URL
+        // exists in the data.
+        resultHolder.avatar.text =
+            item.uploader.firstOrNull()?.uppercaseChar()?.toString() ?: ""
         resultHolder.title.text = item.title
         val duration = formatDuration(item.durationSeconds)
         resultHolder.meta.text = if (duration.isEmpty()) {
@@ -170,7 +180,7 @@ class SearchResultsAdapter(
         resultHolder.itemView.setOnClickListener { onItemClick(item) }
         resultHolder.downloadButton.setOnClickListener { onDownloadClick(item) }
         resultHolder.menuButton.setOnClickListener { onMenuClick(item, it) }
-        // D-Pad: RIGHT walks card -> download icon -> ⋮ button (the XML
+        // D-Pad: RIGHT walks row -> download icon -> ⋮ button (the XML
         // nextFocusRight is the same route; this is the deterministic
         // fallback). LEFT walks back the same way.
         resultHolder.itemView.setOnKeyListener { _, keyCode, event ->

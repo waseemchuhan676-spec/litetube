@@ -1,12 +1,15 @@
 package com.litetube.app
 
+import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
+import java.io.IOException
 import org.schabi.newpipe.extractor.NewPipe
 import org.schabi.newpipe.extractor.ServiceList
 import org.schabi.newpipe.extractor.stream.AudioStream
@@ -233,9 +236,7 @@ class YoutubeRepository {
      */
     suspend fun resolveStream(pageUrl: String): StreamSet? {
         return try {
-            val info = withContext(Dispatchers.IO) {
-                StreamInfo.getInfo(ServiceList.YouTube, pageUrl)
-            }
+            val info = fetchStreamInfo(pageUrl)
             StreamSet(
                 title = info.name,
                 uploader = info.uploaderName,
@@ -247,6 +248,9 @@ class YoutubeRepository {
                 subtitles = info.subtitles.orEmpty()
             )
         } catch (e: Exception) {
+            // v1.13.9: log the real cause — the caller only ever saw
+            // a null, so no report was ever diagnosable.
+            Log.e(TAG, "resolveStream failed for $pageUrl: ${e.javaClass.simpleName}: ${e.message}", e)
             null
         }
     }
@@ -359,12 +363,32 @@ class YoutubeRepository {
         }
     }
 
+    /**
+     * Resolve [pageUrl] to its [StreamInfo], retrying ONCE on a
+     * transient I/O failure (v1.13.9): a single dropped packet or a
+     * slow read during resolution used to be an instant error screen —
+     * the player already retries once on transient errors, the resolve
+     * path never did. Non-I/O failures (parsing, extractor errors)
+     * fail at once; retrying them cannot help.
+     */
+    private suspend fun fetchStreamInfo(pageUrl: String): StreamInfo {
+        return try {
+            withContext(Dispatchers.IO) {
+                StreamInfo.getInfo(ServiceList.YouTube, pageUrl)
+            }
+        } catch (e: IOException) {
+            Log.w(TAG, "fetchStreamInfo: transient failure for $pageUrl, retrying once: ${e.javaClass.simpleName}: ${e.message}")
+            delay(1000)
+            withContext(Dispatchers.IO) {
+                StreamInfo.getInfo(ServiceList.YouTube, pageUrl)
+            }
+        }
+    }
+
     suspend fun loadStream(pageUrl: String) {
         _state.value = VideoState.Loading
         _state.value = try {
-            val info = withContext(Dispatchers.IO) {
-                StreamInfo.getInfo(ServiceList.YouTube, pageUrl)
-            }
+            val info = fetchStreamInfo(pageUrl)
             VideoState.Ready(
                 StreamSet(
                     title = info.name,
@@ -390,6 +414,10 @@ class YoutubeRepository {
                 )
             )
         } catch (e: Exception) {
+            // v1.13.9: log the real cause — the UI only ever showed the
+            // generic "Check your connection" string, so no report was
+            // ever diagnosable.
+            Log.e(TAG, "loadStream failed for $pageUrl: ${e.javaClass.simpleName}: ${e.message}", e)
             VideoState.Error(e.message ?: "Could not load this video")
         }
     }
@@ -425,6 +453,7 @@ class YoutubeRepository {
     }
 
     companion object {
+        private const val TAG = "YoutubeRepository"
         /** How many search results to gather (initial page + next pages). */
         private const val MAX_SEARCH_RESULTS = 30
         /** Page-fetch cap for one search, so an empty-but-paged result set

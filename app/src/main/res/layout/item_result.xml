@@ -1,54 +1,75 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Video card (v1.6.0, VidMate reference): a vertical card, NOT a
-     horizontal row. Large 16:9 thumbnail on top (190dp, rounded top
-     corners, clipped to the card outline), title + channel/meta below,
-     and a download icon + vertical-dots button on the meta line. The
-     whole card is one focusable unit for D-Pad; the download icon and
-     the dots button are two extra focus stops (see
-     SearchResultsAdapter): card RIGHT to download icon, RIGHT to dots
-     button; LEFT walks back the same way.
-     The thumbnail is never focusable. The card background is
-     @drawable/card_bg (white + thin border, red border on focus).
-     (v1.13.6, §2): no focusableInTouchMode anywhere here — the
-     first touch must fire the click, not just focus the card;
-     D-Pad focus is unaffected (focusable stays true). -->
+<!-- Video row, YouTube-style (v1.13.9): FLAT — no card container, no
+     border, no elevation, no box background. Full-width 16:9 thumbnail
+     edge-to-edge with square corners, below it the channel avatar,
+     title + channel • duration, and the download + ⋮ buttons at the
+     end — the same rhythm as YouTube's mobile feed. The row reads as
+     a natural list row, not a boxed card.
+     The whole row is one tap target: a single tap anywhere (thumbnail
+     or text) starts playback at once (SearchResultsAdapter: itemView
+     click -> loadVideo -> auto-play on Ready). Only the download and
+     ⋮ buttons are separate stops, as on YouTube's ⋮ menu.
+     D-Pad: the row stays one focusable unit (RIGHT walks row ->
+     download icon -> ⋮ button, see the adapter); the background is
+     @drawable/row_focus — plain white at rest, red border + light
+     fill only while focused, grey fill while pressed — so the
+     resting row is flat and focus stays visible on TV.
+     The thumbnail is never focusable. No avatar URL exists in the
+     data (VideoItem carries no avatar), so the avatar is the
+     channel's first letter on a grey circle. -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/resultRow"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
-    android:layout_marginBottom="12dp"
-    android:background="@drawable/card_bg"
+    android:layout_marginBottom="16dp"
+    android:background="@drawable/row_focus"
     android:focusable="true"
     android:nextFocusRight="@+id/rowDownloadButton"
     android:orientation="vertical">
 
-    <!-- Large 16:9 thumbnail. Fixed 190dp height with centerCrop: on a
-         phone this is ~1.8:1, i.e. 16:9 for the card width. Rounded top
-         corners via thumb_rounded + clipToOutline (API 21+); the
-         placeholder grey shows while it loads or when the video has no
-         thumbnail. -->
+    <!-- Full-width thumbnail, edge-to-edge, square corners. Fixed
+         190dp height with centerCrop: on a phone this is ~1.8:1, i.e.
+         16:9 for the row width. The plain grey background is the
+         placeholder while the thumbnail loads or when the video has
+         none. -->
     <ImageView
         android:id="@+id/resultThumbnail"
         android:layout_width="match_parent"
         android:layout_height="190dp"
-        android:background="@drawable/thumb_rounded"
-        android:clipToOutline="true"
+        android:background="@color/lt_thumb_placeholder"
         android:contentDescription="@string/thumbnail"
         android:focusable="false"
         android:focusableInTouchMode="false"
         android:scaleType="centerCrop" />
 
-    <!-- Title + meta, with the download icon and ⋮ on the same line. -->
+    <!-- Avatar + title/meta, with the download icon and ⋮ on the same
+         line. -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:padding="12dp">
+        android:paddingStart="12dp"
+        android:paddingTop="12dp"
+        android:paddingEnd="4dp"
+        android:paddingBottom="4dp">
+
+        <!-- Channel avatar: first letter of the channel name. -->
+        <TextView
+            android:id="@+id/resultAvatar"
+            android:layout_width="36dp"
+            android:layout_height="36dp"
+            android:background="@drawable/avatar_circle"
+            android:focusable="false"
+            android:gravity="center"
+            android:textColor="@android:color/white"
+            android:textSize="16sp"
+            android:textStyle="bold" />
 
         <LinearLayout
             android:layout_width="0dp"
             android:layout_height="wrap_content"
+            android:layout_marginStart="12dp"
             android:layout_weight="1"
             android:orientation="vertical">
 
@@ -60,8 +81,7 @@
                 android:focusable="false"
                 android:maxLines="2"
                 android:textColor="@color/lt_text_primary"
-                android:textSize="15sp"
-                android:textStyle="bold" />
+                android:textSize="14sp" />
 
             <TextView
                 android:id="@+id/resultMeta"
@@ -72,7 +92,7 @@
                 android:maxLines="1"
                 android:paddingTop="2dp"
                 android:textColor="@color/lt_text_secondary"
-                android:textSize="13sp" />
+                android:textSize="12sp" />
 
         </LinearLayout>
 
