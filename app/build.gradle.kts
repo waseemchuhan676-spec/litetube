@@ -66,6 +66,17 @@ android {
     }
 }
 
+// (v1.13.13) The PipePipe fork extractor pulls OkHttp 5.4.0, whose
+// okhttp-android AAR requires compileSdk 36 (the app uses 34) and
+// fails the build. The fork only uses okhttp3.Call / ResponseBody /
+// HttpUrl, all stable since 4.x, so pin OkHttp back to the app's
+// 4.12.0. This drops okhttp-android:5.4.0 from the graph entirely.
+configurations.all {
+    resolutionStrategy {
+        force("com.squareup.okhttp3:okhttp:4.12.0")
+    }
+}
+
 dependencies {
     // AndroidX core + lifecycle (lifecycleScope for MainActivity).
     implementation("androidx.core:core-ktx:1.13.1")
