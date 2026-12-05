@@ -498,7 +498,7 @@
             android:layout_height="0dp"
             android:layout_weight="1">
 
-            <androidx.recyclerview.widget.RecyclerView
+            <com.litetube.app.SlowFlingRecyclerView
                 android:id="@+id/resultsList"
                 android:layout_width="match_parent"
                 android:layout_height="match_parent"
@@ -777,7 +777,7 @@
                         android:textStyle="bold"
                         android:visibility="gone" />
 
-                    <androidx.recyclerview.widget.RecyclerView
+                    <com.litetube.app.SlowFlingRecyclerView
                         android:id="@+id/relatedList"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"

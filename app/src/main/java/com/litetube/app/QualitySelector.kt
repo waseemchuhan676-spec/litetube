@@ -163,21 +163,27 @@ object QualitySelector {
      * ExoPlayer can still play a video-only stream TOGETHER with an
      * audio-only stream via MergingMediaSource — never a silent
      * video-only file. Video is capped at [maxHeight] (1080p: a phone
-     * that cannot decode a 2160p stream can still play 1080p) and AVC
-     * (mp4 container) is preferred over VP9/AV1 for decoder
-     * compatibility; audio prefers AAC (m4a) over Opus (webm).
+     * that cannot decode a 2160p stream can still play 1080p).
+     * Video is ranked by codec after height — AVC > VP9 > AV1 — so
+     * a stream the device cannot decode never wins on bitrate
+     * alone; [avcOnly] restricts the video half to AVC streams
+     * (decoder-error fallback). Audio prefers AAC (m4a) over Opus
+     * (webm).
      * Returns null when either half is missing — the caller then
      * falls back to the DASH manifest or the lone video stream.
      */
     fun selectMergedPair(
         videoStreams: List<VideoStream>,
         audioStreams: List<AudioStream>,
-        maxHeight: Int = 1080
+        maxHeight: Int = 1080,
+        avcOnly: Boolean = false
     ): DashSelection? {
         val video = videoStreams
             .filter { it.isVideoOnly && it.url != null && heightOf(it) in 1..maxHeight }
+            .filter { !avcOnly || codecRank(it) == CODEC_RANK_AVC }
             .sortedWith(
                 compareByDescending<VideoStream> { heightOf(it) }
+                    .thenByDescending { codecRank(it) }
                     .thenByDescending { videoExtension(it).lowercase() == "mp4" }
                     .thenByDescending { it.bitrate }
             )
@@ -190,6 +196,27 @@ object QualitySelector {
             )
             .firstOrNull() ?: return null
         return DashSelection(video, audio, video.resolution)
+    }
+
+    /**
+     * Decoder-compatibility rank of a video stream's codec
+     * (v1.13.12): AVC decodes everywhere, VP9 almost everywhere,
+     * AV1 only on newer hardware — so an AV1 1080p stream must not
+     * outrank an AVC 1080p stream the way the old bitrate sort let
+     * it. Unknown/null codec (no itag data) ranks lowest. Values
+     * come from VideoStream.getCodec() (e.g. "avc1.640028", "vp9",
+     * "av01.0.08M.08").
+     */
+    const val CODEC_RANK_AVC = 3
+
+    private fun codecRank(stream: VideoStream): Int {
+        val codec = stream.codec?.lowercase() ?: return 0
+        return when {
+            codec.startsWith("avc1") -> CODEC_RANK_AVC
+            codec.startsWith("vp9") || codec.startsWith("vp09") -> 2
+            codec.startsWith("av01") -> 1
+            else -> 0
+        }
     }
 
     /** True when a video-only stream exists at [height] in ANY codec

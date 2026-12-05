@@ -340,6 +340,15 @@ class MainActivity : AppCompatActivity() {
      *  errors — a 720p stream that stalls for 30 s often plays fine
      *  at 360p. Same per-video budget as playerAutoRetried. */
     private var playerTried360pFallback = false
+    /** (v1.13.12) One automatic AVC-only retry per video, on decoder
+     *  errors — the chosen pair used a codec this device cannot
+     *  decode (usually AV1). Same per-video budget as the flags
+     *  above; reset in playBestStream when the video changes. */
+    private var playerTriedAvcFallback = false
+    /** (v1.13.12) One automatic re-resolve per video, on HTTP 403 —
+     *  googlevideo URLs expire, and a fresh resolve gives fresh URLs.
+     *  Same per-video budget as the flags above. */
+    private var playerTriedResolveOn403 = false
     /** The page URL the retry flags belong to (v1.13.11). */
     private var lastPlayedPageUrl: String? = null
     /** The URL currently handed to ExoPlayer (v1.13.11): the 360p
@@ -411,16 +420,79 @@ class MainActivity : AppCompatActivity() {
                     currentPlaybackUrl = fallback
                     return
                 }
+                // (v1.13.12) Merged playback has no progressive stream
+                // to fall back to — the P360 lookup above is always
+                // null there. Retry the merged pair at a lower height
+                // instead: a 1080p merged stream that stalls for 30 s
+                // often plays at 480p. Only once per video, and never
+                // the same pair again.
+                val downgrade = QualitySelector.selectMergedPair(
+                    streams.videoStreams, streams.audioStreams, maxHeight = 480
+                )?.takeIf { it.video.url != currentPlaybackUrl }
+                    ?: QualitySelector.selectMergedPair(
+                        streams.videoStreams, streams.audioStreams, maxHeight = 360
+                    )?.takeIf { it.video.url != currentPlaybackUrl }
+                if (downgrade != null) {
+                    playerTried360pFallback = true
+                    hidePlayerError()
+                    val position = playerManager.player.currentPosition
+                    val wasPlaying = playerManager.player.isPlaying
+                    playerManager.playMerged(
+                        downgrade.video, downgrade.audio,
+                        listOfNotNull(currentSubtitle), position, wasPlaying
+                    )
+                    currentPlaybackUrl = downgrade.video.url
+                    return
+                }
+            }
+            // (v1.13.12) Decoder errors: the chosen pair uses a codec
+            // this device cannot decode (usually AV1 on a TV/box
+            // without AV1 hardware). Retry once with an AVC-only
+            // merged pair instead of showing the overlay at once.
+            val decoderError = error.errorCode ==
+                PlaybackException.ERROR_CODE_DECODER_INIT_FAILED ||
+                error.errorCode ==
+                PlaybackException.ERROR_CODE_DECODER_QUERY_FAILED ||
+                error.errorCode ==
+                PlaybackException.ERROR_CODE_VIDEO_FRAME_PROCESSING_FAILED
+            if (decoderError && !playerTriedAvcFallback && streams != null && playerReady) {
+                val avcPair = QualitySelector.selectMergedPair(
+                    streams.videoStreams, streams.audioStreams, avcOnly = true
+                )?.takeIf { it.video.url != currentPlaybackUrl }
+                if (avcPair != null) {
+                    playerTriedAvcFallback = true
+                    hidePlayerError()
+                    val position = playerManager.player.currentPosition
+                    val wasPlaying = playerManager.player.isPlaying
+                    playerManager.playMerged(
+                        avcPair.video, avcPair.audio,
+                        listOfNotNull(currentSubtitle), position, wasPlaying
+                    )
+                    currentPlaybackUrl = avcPair.video.url
+                    return
+                }
             }
             // One automatic retry on a transient network error (a
-            // dropped connection mid-video); anything else — a 403, a
-            // dead stream — shows the error overlay with Retry at once.
+            // dropped connection mid-video).
             val transient = error.errorCode ==
                 PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
                 error.errorCode ==
                 PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT
             if (transient && !playerAutoRetried && currentStreams != null) {
                 playerAutoRetried = true
+                lifecycleScope.launch {
+                    delay(1500)
+                    if (currentStreams != null && playerReady) retryCurrentVideo()
+                }
+            } else if (error.errorCode ==
+                PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS &&
+                !playerTriedResolveOn403 && currentStreams != null
+            ) {
+                // (v1.13.12) A 403 usually means the googlevideo URLs
+                // expired — re-resolve once for fresh URLs instead of
+                // showing the overlay at once. Anything else shows the
+                // error overlay with Retry.
+                playerTriedResolveOn403 = true
                 lifecycleScope.launch {
                     delay(1500)
                     if (currentStreams != null && playerReady) retryCurrentVideo()
@@ -2545,7 +2617,11 @@ class MainActivity : AppCompatActivity() {
                         // poster; a failed search keeps the old status
                         // line (v1.13.3).
                         if (playerSection.visibility == View.VISIBLE) {
-                            showPlayerError(getString(R.string.status_error))
+                            // (v1.13.12) The resolve failure's class
+                            // (e.g. "ExtractionException: ...") rides
+                            // as the detail line, the way the player
+                            // error detail shows the ExoPlayer code.
+                            showPlayerError(getString(R.string.status_error), state.message)
                         } else {
                             statusText.text = getString(R.string.status_error)
                         }
@@ -3320,6 +3396,8 @@ class MainActivity : AppCompatActivity() {
         if (streams.pageUrl != lastPlayedPageUrl) {
             playerAutoRetried = false
             playerTried360pFallback = false
+            playerTriedAvcFallback = false
+            playerTriedResolveOn403 = false
         }
         lastPlayedPageUrl = streams.pageUrl
         hidePlayerError()
@@ -3337,15 +3415,25 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** Hands [source] to ExoPlayer (v1.13.11) and remembers the URL
-     *  for the 360p fallback check: a Single URL as-is, a Merged
-     *  pair's video URL (never a progressive URL, so the fallback
-     *  always fires for merged playback). */
+     *  for the fallback checks: a Single URL as-is, a Merged pair's
+     *  video URL. (v1.13.12) A blank Single URL is never handed to
+     *  ExoPlayer — it used to arrive here as the extractor's empty
+     *  dashMpdUrl ("Malformed URL", code 1004) and is now mapped to
+     *  null in the repository, but this guard keeps a blank URL from
+     *  ever reaching the player again. */
     private fun playSource(
         source: PlaybackSource,
         subtitles: List<MediaItem.SubtitleConfiguration>,
         positionMs: Long = 0,
         playWhenReady: Boolean = true
     ) {
+        if (source is PlaybackSource.Single && source.url.isBlank()) {
+            showPlayerError(
+                getString(R.string.player_error_playback),
+                getString(R.string.player_error_detail_no_stream)
+            )
+            return
+        }
         when (source) {
             is PlaybackSource.Single -> {
                 playerManager.playUrl(source.url, subtitles, positionMs, playWhenReady)

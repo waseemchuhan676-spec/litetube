@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import java.io.IOException
 import org.schabi.newpipe.extractor.NewPipe
+import org.schabi.newpipe.extractor.exceptions.ExtractionException
 import org.schabi.newpipe.extractor.ServiceList
 import org.schabi.newpipe.extractor.stream.AudioStream
 import org.schabi.newpipe.extractor.stream.StreamInfo
@@ -242,7 +243,12 @@ class YoutubeRepository {
                 uploader = info.uploaderName,
                 durationSeconds = info.duration,
                 pageUrl = pageUrl,
-                dashMpdUrl = info.dashMpdUrl,
+                // (v1.13.12) The extractor returns "" (not null) when
+                // no DASH manifest exists; "" is non-null, so
+                // playbackSourceFor() handed ExoPlayer an empty URL
+                // ("Malformed URL", code 1004). Map blank to null so
+                // the merged-pair branch is reachable.
+                dashMpdUrl = info.dashMpdUrl.takeIf { it.isNotBlank() },
                 videoStreams = info.videoStreams,
                 audioStreams = info.audioStreams,
                 subtitles = info.subtitles.orEmpty()
@@ -368,8 +374,8 @@ class YoutubeRepository {
      * transient I/O failure (v1.13.9): a single dropped packet or a
      * slow read during resolution used to be an instant error screen —
      * the player already retries once on transient errors, the resolve
-     * path never did. Non-I/O failures (parsing, extractor errors)
-     * fail at once; retrying them cannot help.
+     * path never did. (v1.13.12) Extractor/parsing failures are
+     * retried once too — they can be transient server-side.
      */
     private suspend fun fetchStreamInfo(pageUrl: String): StreamInfo {
         return try {
@@ -378,6 +384,16 @@ class YoutubeRepository {
             }
         } catch (e: IOException) {
             Log.w(TAG, "fetchStreamInfo: transient failure for $pageUrl, retrying once: ${e.javaClass.simpleName}: ${e.message}")
+            delay(1000)
+            withContext(Dispatchers.IO) {
+                StreamInfo.getInfo(ServiceList.YouTube, pageUrl)
+            }
+        } catch (e: ExtractionException) {
+            // (v1.13.12) Extraction/parsing failures can also be
+            // transient server-side — retry once the same way.
+            // ParsingException is a subclass of ExtractionException,
+            // so it is covered here.
+            Log.w(TAG, "fetchStreamInfo: extractor failure for $pageUrl, retrying once: ${e.javaClass.simpleName}: ${e.message}")
             delay(1000)
             withContext(Dispatchers.IO) {
                 StreamInfo.getInfo(ServiceList.YouTube, pageUrl)
@@ -395,7 +411,12 @@ class YoutubeRepository {
                     uploader = info.uploaderName,
                     durationSeconds = info.duration,
                     pageUrl = pageUrl,
-                    dashMpdUrl = info.dashMpdUrl,
+                    // (v1.13.12) The extractor returns "" (not null) when
+                    // no DASH manifest exists; "" is non-null, so
+                    // playbackSourceFor() handed ExoPlayer an empty URL
+                    // ("Malformed URL", code 1004). Map blank to null so
+                    // the merged-pair branch is reachable.
+                    dashMpdUrl = info.dashMpdUrl.takeIf { it.isNotBlank() },
                     videoStreams = info.videoStreams,
                     audioStreams = info.audioStreams,
                     subtitles = info.subtitles.orEmpty(),
@@ -418,7 +439,7 @@ class YoutubeRepository {
             // generic "Check your connection" string, so no report was
             // ever diagnosable.
             Log.e(TAG, "loadStream failed for $pageUrl: ${e.javaClass.simpleName}: ${e.message}", e)
-            VideoState.Error(e.message ?: "Could not load this video")
+            VideoState.Error("${e.javaClass.simpleName}: ${e.message ?: "Could not load this video"}")
         }
     }
 
