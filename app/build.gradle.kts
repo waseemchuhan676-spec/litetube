@@ -14,8 +14,8 @@ android {
         applicationId = "com.litetube.app"
         minSdk = 21
         targetSdk = 34
-        versionCode = 26
-        versionName = "1.13.12"
+        versionCode = 27
+        versionName = "1.13.13"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -104,9 +104,12 @@ dependencies {
     implementation("androidx.work:work-runtime-ktx:2.9.0")
 
     // NewPipeExtractor: client-side stream resolution, no proxy, no server.
-    // Pinned to a verified JitPack release; bump this one line when YouTube
-    // changes break extraction (that is the only maintenance this app needs).
-    implementation("com.github.TeamNewPipe:NewPipeExtractor:v0.27.1")
+    // (v1.13.13, tv_samsung test) Swapped to the PipePipe fork extractor:
+    // upstream v0.27.1 has no player-client switch and YouTube is
+    // retiring its VISIONOS client. Pinned to the v5.6.2-era commit
+    // 60fbf00e (3 Dec 2026) — the fork has no tags, so pin the full SHA.
+    // JitPack coordinate: com.github.InfinityLoop1308.PipePipeExtractor.
+    implementation("com.github.InfinityLoop1308.PipePipeExtractor:extractor:60fbf00ea3e4bad4570b1788195008f73d46d0e6")
 
     // Firebase Analytics (v1.13.1): GA property "LiteTube" (566184068),
     // Firebase project litetube-4e2d1. No code changes needed — Analytics

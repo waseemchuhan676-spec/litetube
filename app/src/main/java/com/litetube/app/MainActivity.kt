@@ -3404,9 +3404,12 @@ class MainActivity : AppCompatActivity() {
         hideEndScreen()
         val source = playbackSourceFor(PlaybackQuality.Auto, streams)
         if (source == null) {
+            // (v1.13.13) Show the stream counts so a phone test proves
+            // whether the extractor returned anything at all.
             showPlayerError(
                 getString(R.string.player_error_playback),
-                getString(R.string.player_error_detail_no_stream)
+                getString(R.string.player_error_detail_no_stream) +
+                    " (video=${streams.videoStreams.size} audio=${streams.audioStreams.size})"
             )
             return
         }
@@ -3430,7 +3433,7 @@ class MainActivity : AppCompatActivity() {
         if (source is PlaybackSource.Single && source.url.isBlank()) {
             showPlayerError(
                 getString(R.string.player_error_playback),
-                getString(R.string.player_error_detail_no_stream)
+                getString(R.string.player_error_detail_no_stream) + " (blank url)"
             )
             return
         }

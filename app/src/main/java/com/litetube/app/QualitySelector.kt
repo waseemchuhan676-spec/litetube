@@ -47,8 +47,10 @@ data class SelectedVideo(val stream: VideoStream, val actualLabel: String)
  */
 object QualitySelector {
 
+    // (v1.13.13) "1080p60" used to parse as 108060 (all digits kept),
+    // silently excluding every 60fps stream. Take only the leading digits.
     private fun heightOf(stream: VideoStream): Int =
-        stream.resolution.filter { it.isDigit() }.toIntOrNull() ?: 0
+        stream.resolution.takeWhile { it.isDigit() }.toIntOrNull() ?: 0
 
     fun selectVideo(streams: List<VideoStream>, wanted: DownloadQuality): SelectedVideo? {
         val progressive = streams.filter { !it.isVideoOnly }

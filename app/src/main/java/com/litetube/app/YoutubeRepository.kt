@@ -77,6 +77,12 @@ class YoutubeRepository {
         synchronized(NewPipeInitLock) {
             if (!NewPipeInitLock.initialized) {
                 NewPipe.init(OkHttpDownloader())
+                // (v1.13.13, tv_samsung test) YouTube is retiring the
+                // VISIONOS client — it now returns no usable streams.
+                // tv_samsung uses direct formats (no SABR, no poToken),
+                // so playback uses plain URLs again. If this works, the
+                // permanent fix is the PipePipe fork + SABR port.
+                NewPipe.setYoutubePlayerClient("tv_samsung")
                 NewPipeInitLock.initialized = true
             }
         }
@@ -238,6 +244,9 @@ class YoutubeRepository {
     suspend fun resolveStream(pageUrl: String): StreamSet? {
         return try {
             val info = fetchStreamInfo(pageUrl)
+            // (v1.13.13) Log the stream counts — a phone test proves
+            // whether the extractor returned anything at all.
+            Log.i(TAG, "resolveStream client=${NewPipe.getYoutubePlayerClient()} video=${info.videoStreams.size} audio=${info.audioStreams.size} blankVideoUrls=${info.videoStreams.count { it.url.isNullOrBlank() }} blankAudioUrls=${info.audioStreams.count { it.url.isNullOrBlank() }} dash=${if (info.dashMpdUrl.isBlank()) "none" else "present"}")
             StreamSet(
                 title = info.name,
                 uploader = info.uploaderName,
@@ -405,6 +414,9 @@ class YoutubeRepository {
         _state.value = VideoState.Loading
         _state.value = try {
             val info = fetchStreamInfo(pageUrl)
+            // (v1.13.13) Log the stream counts — a phone test proves
+            // whether the extractor returned anything at all.
+            Log.i(TAG, "loadStream client=${NewPipe.getYoutubePlayerClient()} video=${info.videoStreams.size} audio=${info.audioStreams.size} blankVideoUrls=${info.videoStreams.count { it.url.isNullOrBlank() }} blankAudioUrls=${info.audioStreams.count { it.url.isNullOrBlank() }} dash=${if (info.dashMpdUrl.isBlank()) "none" else "present"}")
             VideoState.Ready(
                 StreamSet(
                     title = info.name,

@@ -2,6 +2,8 @@ package com.litetube.app
 
 import okhttp3.OkHttpClient
 import okhttp3.RequestBody.Companion.toRequestBody
+import org.schabi.newpipe.extractor.downloader.AsyncCallback
+import org.schabi.newpipe.extractor.downloader.CancellableCall
 import org.schabi.newpipe.extractor.downloader.Downloader
 import org.schabi.newpipe.extractor.downloader.Request
 import org.schabi.newpipe.extractor.downloader.Response
@@ -49,5 +51,57 @@ class OkHttpDownloader(
                 response.request.url.toString()
             )
         }
+    }
+
+    /**
+     * Async execute, required by the PipePipe fork's Downloader
+     * (upstream v0.27.1 has only the blocking execute()). Same
+     * request building as execute(); the result is delivered to
+     * the callback on OkHttp's dispatcher thread.
+     */
+    override fun executeAsync(request: Request, callback: AsyncCallback): CancellableCall {
+        val builder = okhttp3.Request.Builder().url(request.url())
+        for ((name, values) in request.headers()) {
+            for (value in values) {
+                builder.addHeader(name, value)
+            }
+        }
+        when (request.httpMethod()) {
+            "POST" -> builder.post((request.dataToSend() ?: ByteArray(0)).toRequestBody())
+            "HEAD" -> builder.head()
+            else -> builder.get()
+        }
+        val call = client.newCall(builder.build())
+        val cancellable = CancellableCall(call)
+        call.enqueue(object : okhttp3.Callback {
+            override fun onFailure(call: okhttp3.Call, e: java.io.IOException) {
+                cancellable.setFinished()
+                callback.onError(e)
+            }
+
+            override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) {
+                response.use {
+                    val headers = mutableMapOf<String, List<String>>()
+                    for (name in it.headers.names()) {
+                        headers[name] = it.headers.values(name)
+                    }
+                    val body = it.body?.string() ?: ""
+                    val result = Response(
+                        it.code,
+                        it.message,
+                        headers,
+                        body,
+                        it.request.url.toString()
+                    )
+                    cancellable.setFinished()
+                    try {
+                        callback.onSuccess(result)
+                    } catch (e: Exception) {
+                        callback.onError(e)
+                    }
+                }
+            }
+        })
+        return cancellable
     }
 }
