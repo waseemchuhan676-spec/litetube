@@ -500,7 +500,7 @@ class YoutubeRepository {
             if (sabr.isEmpty()) return "none"
             val info = sabr.firstNotNullOfOrNull { it.deliveryMethodInfo as? YoutubeSabrInfo }
             val usable = info != null && !info.serverAbrStreamingUrl.isNullOrBlank() &&
-                info.poToken != null && info.poToken.isNotEmpty()
+                info.poToken?.isNotEmpty() == true
             "count=${sabr.size} info=${if (usable) "usable" else "missing"}"
         } catch (e: Exception) {
             "unknown"
