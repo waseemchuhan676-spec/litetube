@@ -500,7 +500,7 @@ class YoutubeRepository {
             if (sabr.isEmpty()) return "none"
             val info = sabr.firstNotNullOfOrNull { it.deliveryMethodInfo as? YoutubeSabrInfo }
             val usable = info != null && !info.serverAbrStreamingUrl.isNullOrBlank() &&
-                !info.poToken.isNullOrEmpty()
+                info.poToken != null && info.poToken.isNotEmpty()
             "count=${sabr.size} info=${if (usable) "usable" else "missing"}"
         } catch (e: Exception) {
             "unknown"
@@ -540,7 +540,7 @@ class YoutubeRepository {
                     return@withContext
                 }
                 val token = info.poToken
-                if (token.isNullOrEmpty()) {
+                if (token == null || token.isEmpty()) {
                     Log.w(TAG, "probeSabr: SabrInfo has no poToken (minting failed or empty) videoId=${info.videoId}")
                     return@withContext
                 }
