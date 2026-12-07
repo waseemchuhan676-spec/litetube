@@ -262,6 +262,7 @@ class PoTokenWebView private constructor(
                 .header("Accept", "application/json")
                 .header("Content-Type", "application/json+protobuf")
                 .header("x-user-agent", "grpc-web-javascript/0.1")
+                .header("x-goog-api-key", "AIzaSyDyT5W0Jh49F30Pqqtyfdf7pDLFKLJoAnw")
                 .post(body)
                 .build()
             botguardClient.newCall(request).execute().use { response ->
