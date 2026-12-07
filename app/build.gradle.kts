@@ -12,7 +12,7 @@ android {
 
     defaultConfig {
         applicationId = "com.litetube.app"
-        minSdk = 21
+        minSdk = 24
         targetSdk = 34
         versionCode = 27
         versionName = "1.13.13"
@@ -128,13 +128,14 @@ dependencies {
     // BoM pins all Firebase artifacts to one tested version set.
     // Pinned to 33.16.0 (last BoM whose firebase-analytics is minSdk 21):
     // BoM 35.x maps analytics 24.0.0 (minSdk 24) and BoM 34.x maps
-    // analytics 23.x with minSdk-23 transitive deps — both break the
-    // manifest merge on this app's minSdk 21. Do NOT raise without
-    // raising the app's minSdk first.
+    // analytics 23.x with minSdk-23 transitive deps — both broke the
+    // manifest merge on the app's old minSdk 21. minSdk is now 24
+    // (hybrid SABR + yt-dlp, 7 Dec 2026), so the pin can be revisited —
+    // but do NOT raise the BoM without testing.
     implementation(platform("com.google.firebase:firebase-bom:33.16.0"))
     implementation("com.google.firebase:firebase-analytics")
 
-    // Desugaring runtime for minSdk 21 (see compileOptions note above).
+    // Desugaring runtime for minSdk 24 (see compileOptions note above).
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs_nio:2.0.4")
 }
 

@@ -25,7 +25,7 @@ extractor bump (see below); the updater then ships that build to users.
 ```
 settings.gradle.kts / build.gradle.kts / gradle.properties
 app/
-  build.gradle.kts            # minSdk 21, targetSdk 34, Java 17, desugaring
+  build.gradle.kts            # minSdk 24, targetSdk 34, Java 17, desugaring
   src/main/AndroidManifest.xml
   src/main/java/com/litetube/app/
     MainActivity.kt           # search -> play -> download orchestration
