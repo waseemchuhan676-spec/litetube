@@ -2,7 +2,7 @@ package com.litetube.app
 
 import okhttp3.OkHttpClient
 import okhttp3.RequestBody.Companion.toRequestBody
-import org.schabi.newpipe.extractor.downloader.AsyncCallback
+import org.schabi.newpipe.extractor.downloader.Downloader.AsyncCallback
 import org.schabi.newpipe.extractor.downloader.CancellableCall
 import org.schabi.newpipe.extractor.downloader.Downloader
 import org.schabi.newpipe.extractor.downloader.Request
@@ -48,6 +48,7 @@ class OkHttpDownloader(
                 response.message,
                 headers,
                 body,
+                body.toByteArray(),
                 response.request.url.toString()
             )
         }
@@ -91,6 +92,7 @@ class OkHttpDownloader(
                         it.message,
                         headers,
                         body,
+                        body.toByteArray(),
                         it.request.url.toString()
                     )
                     cancellable.setFinished()

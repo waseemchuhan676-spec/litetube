@@ -456,33 +456,17 @@ class YoutubeRepository {
     }
 
     /**
-     * The card thumbnail for a video (v1.6.0): the video cards are
-     * large 16:9, so prefer the smallest 16:9 image the extractor
-     * returned — usually mqdefault.jpg (320x180), a big look without
-     * a big download. Fallbacks: a "mqdefault.jpg" URL, then the
-     * smallest image of any shape, then the first image. Empty when
-     * the extractor gave no thumbnails at all (the card then shows
-     * the placeholder). Never throws.
+     * The card thumbnail for a video (v1.6.0): the fork's InfoItem
+     * carries a single thumbnail URL (thumbnailUrl), so return it
+     * when present. Empty when the extractor gave no thumbnail at
+     * all (the card then shows the placeholder). Never throws.
      */
     private fun cardThumbnail(item: StreamInfoItem): String {
-        val images = try {
-            item.thumbnails
+        return try {
+            item.thumbnailUrl?.takeIf { it.isNotBlank() } ?: ""
         } catch (e: Exception) {
-            emptyList()
+            ""
         }
-        if (images.isEmpty()) return ""
-        // 16:9 is a width/height ratio of ~1.78; accept 1.70–1.85 so
-        // slightly off sizes still count as wide.
-        val wide = images
-            .filter { it.width > 0 && it.height > 0 }
-            .filter { it.width.toDouble() / it.height in 1.70..1.85 }
-            .minByOrNull { it.width * it.height }
-        if (wide != null) return wide.url
-        return images.firstOrNull { it.url.contains("mqdefault.jpg") }?.url
-            ?: images.filter { it.width > 0 && it.height > 0 }
-                .minByOrNull { it.width * it.height }?.url
-            ?: images.firstOrNull()?.url
-            ?: ""
     }
 
     companion object {
