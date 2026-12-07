@@ -76,8 +76,19 @@ class OkHttpDownloader(
         val cancellable = CancellableCall(call)
         call.enqueue(object : okhttp3.Callback {
             override fun onFailure(call: okhttp3.Call, e: java.io.IOException) {
-                cancellable.setFinished()
-                callback.onError(e)
+                // The extractor's await() must only return AFTER the
+                // callback has run: it reads the fields the callback
+                // assigns (e.g. playerResponse) right after awaiting.
+                // Finishing the latch first let the extractor thread
+                // win the race and see a null playerResponse every
+                // time (MWEB: the synchronous poToken minting delays
+                // the player call by seconds, so the other two calls
+                // are already finished and give no await padding).
+                try {
+                    callback.onError(e)
+                } finally {
+                    cancellable.setFinished()
+                }
             }
 
             override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) {
@@ -95,11 +106,12 @@ class OkHttpDownloader(
                         body.toByteArray(),
                         it.request.url.toString()
                     )
-                    cancellable.setFinished()
                     try {
                         callback.onSuccess(result)
                     } catch (e: Exception) {
                         callback.onError(e)
+                    } finally {
+                        cancellable.setFinished()
                     }
                 }
             }
