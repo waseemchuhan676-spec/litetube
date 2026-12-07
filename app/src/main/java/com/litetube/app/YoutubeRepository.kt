@@ -13,7 +13,9 @@ import java.io.IOException
 import org.schabi.newpipe.extractor.NewPipe
 import org.schabi.newpipe.extractor.exceptions.ExtractionException
 import org.schabi.newpipe.extractor.ServiceList
+import org.schabi.newpipe.extractor.services.youtube.sabr.YoutubeSabrInfo
 import org.schabi.newpipe.extractor.stream.AudioStream
+import org.schabi.newpipe.extractor.stream.DeliveryMethod
 import org.schabi.newpipe.extractor.stream.StreamInfo
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
 import org.schabi.newpipe.extractor.stream.SubtitlesStream
@@ -48,6 +50,12 @@ data class StreamSet(
     val dashMpdUrl: String?,
     val videoStreams: List<VideoStream>,
     val audioStreams: List<AudioStream>,
+    /** SABR streams among [videoStreams]/[audioStreams] (Phase 1):
+     *  count of streams whose delivery method is SABR. The overlay
+     *  shows "(sabr)" when either count is > 0; 0 means the
+     *  extractor gave only direct-URL streams. */
+    val sabrVideoCount: Int = 0,
+    val sabrAudioCount: Int = 0,
     /** Subtitle tracks the extractor found (v1.13.0, §6b): language,
      *  format and URL per track; empty when the video has no captions. */
     val subtitles: List<SubtitlesStream> = emptyList(),
@@ -77,12 +85,14 @@ class YoutubeRepository {
         synchronized(NewPipeInitLock) {
             if (!NewPipeInitLock.initialized) {
                 NewPipe.init(OkHttpDownloader())
-                // (v1.13.13, tv_samsung test) YouTube is retiring the
-                // VISIONOS client — it now returns no usable streams.
-                // tv_samsung uses direct formats (no SABR, no poToken),
-                // so playback uses plain URLs again. If this works, the
-                // permanent fix is the PipePipe fork + SABR port.
-                NewPipe.setYoutubePlayerClient("tv_samsung")
+                // (Phase 1, hybrid SABR port) MWEB is the client whose
+                // player response carries SABR streams
+                // (serverAbrStreamingUrl + videoPlaybackUstreamerConfig
+                // + poToken). tv_samsung gave direct URLs only and is
+                // borrowed time; VISIONOS is retired. Direct-URL
+                // playback stays as the fallback until the SABR
+                // player lands (Phase 3).
+                NewPipe.setYoutubePlayerClient("mweb")
                 NewPipeInitLock.initialized = true
             }
         }
@@ -246,7 +256,9 @@ class YoutubeRepository {
             val info = fetchStreamInfo(pageUrl)
             // (v1.13.13) Log the stream counts — a phone test proves
             // whether the extractor returned anything at all.
-            Log.i(TAG, "resolveStream client=${NewPipe.getYoutubePlayerClient()} video=${info.videoStreams.size} audio=${info.audioStreams.size} blankVideoUrls=${info.videoStreams.count { it.url.isNullOrBlank() }} blankAudioUrls=${info.audioStreams.count { it.url.isNullOrBlank() }} dash=${if (info.dashMpdUrl.isBlank()) "none" else "present"}")
+            // (Phase 1) Also log the SABR breakdown so the phone test
+            // proves the MWEB client returned SABR streams.
+            Log.i(TAG, "resolveStream client=${NewPipe.getYoutubePlayerClient()} video=${info.videoStreams.size} audio=${info.audioStreams.size} blankVideoUrls=${info.videoStreams.count { it.url.isNullOrBlank() }} blankAudioUrls=${info.audioStreams.count { it.url.isNullOrBlank() }} dash=${if (info.dashMpdUrl.isBlank()) "none" else "present"} sabr=${sabrSummary(info.videoStreams, info.audioStreams)}")
             StreamSet(
                 title = info.name,
                 uploader = info.uploaderName,
@@ -260,6 +272,8 @@ class YoutubeRepository {
                 dashMpdUrl = info.dashMpdUrl.takeIf { it.isNotBlank() },
                 videoStreams = info.videoStreams,
                 audioStreams = info.audioStreams,
+                sabrVideoCount = info.videoStreams.count { it.deliveryMethod == DeliveryMethod.SABR },
+                sabrAudioCount = info.audioStreams.count { it.deliveryMethod == DeliveryMethod.SABR },
                 subtitles = info.subtitles.orEmpty()
             )
         } catch (e: Exception) {
@@ -416,7 +430,9 @@ class YoutubeRepository {
             val info = fetchStreamInfo(pageUrl)
             // (v1.13.13) Log the stream counts — a phone test proves
             // whether the extractor returned anything at all.
-            Log.i(TAG, "loadStream client=${NewPipe.getYoutubePlayerClient()} video=${info.videoStreams.size} audio=${info.audioStreams.size} blankVideoUrls=${info.videoStreams.count { it.url.isNullOrBlank() }} blankAudioUrls=${info.audioStreams.count { it.url.isNullOrBlank() }} dash=${if (info.dashMpdUrl.isBlank()) "none" else "present"}")
+            // (Phase 1) Also log the SABR breakdown so the phone test
+            // proves the MWEB client returned SABR streams.
+            Log.i(TAG, "loadStream client=${NewPipe.getYoutubePlayerClient()} video=${info.videoStreams.size} audio=${info.audioStreams.size} blankVideoUrls=${info.videoStreams.count { it.url.isNullOrBlank() }} blankAudioUrls=${info.audioStreams.count { it.url.isNullOrBlank() }} dash=${if (info.dashMpdUrl.isBlank()) "none" else "present"} sabr=${sabrSummary(info.videoStreams, info.audioStreams)}")
             VideoState.Ready(
                 StreamSet(
                     title = info.name,
@@ -431,6 +447,8 @@ class YoutubeRepository {
                     dashMpdUrl = info.dashMpdUrl.takeIf { it.isNotBlank() },
                     videoStreams = info.videoStreams,
                     audioStreams = info.audioStreams,
+                    sabrVideoCount = info.videoStreams.count { it.deliveryMethod == DeliveryMethod.SABR },
+                    sabrAudioCount = info.audioStreams.count { it.deliveryMethod == DeliveryMethod.SABR },
                     subtitles = info.subtitles.orEmpty(),
                     relatedItems = info.relatedItems.orEmpty()
                         .filterIsInstance<StreamInfoItem>()
@@ -452,6 +470,25 @@ class YoutubeRepository {
             // ever diagnosable.
             Log.e(TAG, "loadStream failed for $pageUrl: ${e.javaClass.simpleName}: ${e.message}", e)
             VideoState.Error("${e.javaClass.simpleName}: ${e.message ?: "Could not load this video"}")
+        }
+    }
+
+    /**
+     * SABR diagnostics (Phase 1): how many of the given streams use
+     * the SABR delivery method, and whether a SABR stream carries a
+     * usable YoutubeSabrInfo (serverAbrStreamingUrl + poToken).
+     * Returns "none" when no stream is SABR. Never throws.
+     */
+    private fun sabrSummary(video: List<VideoStream>, audio: List<AudioStream>): String {
+        return try {
+            val sabr = (video + audio).filter { it.deliveryMethod == DeliveryMethod.SABR }
+            if (sabr.isEmpty()) return "none"
+            val info = sabr.firstNotNullOfOrNull { it.deliveryMethodInfo as? YoutubeSabrInfo }
+            val usable = info != null && !info.serverAbrStreamingUrl.isNullOrBlank() &&
+                !info.poToken.isNullOrEmpty()
+            "count=${sabr.size} info=${if (usable) "usable" else "missing"}"
+        } catch (e: Exception) {
+            "unknown"
         }
     }
 

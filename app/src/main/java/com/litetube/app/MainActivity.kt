@@ -3406,10 +3406,11 @@ class MainActivity : AppCompatActivity() {
         if (source == null) {
             // (v1.13.13) Show the stream counts so a phone test proves
             // whether the extractor returned anything at all.
+            // (Phase 1) Append "sabr" when SABR streams are present.
             showPlayerError(
                 getString(R.string.player_error_playback),
                 getString(R.string.player_error_detail_no_stream) +
-                    " (video=${streams.videoStreams.size} audio=${streams.audioStreams.size})"
+                    " (video=${streams.videoStreams.size} audio=${streams.audioStreams.size}${if (streams.sabrVideoCount + streams.sabrAudioCount > 0) " sabr" else ""})"
             )
             return
         }
