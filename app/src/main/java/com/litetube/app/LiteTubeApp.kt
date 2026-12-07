@@ -21,8 +21,16 @@ class LiteTubeApp : Application() {
     lateinit var updateManager: UpdateManager
         private set
 
+    companion object {
+        // (Phase 1) Process-wide Application reference, used by the
+        // poToken generator to create its WebView.
+        lateinit var instance: LiteTubeApp
+            private set
+    }
+
     override fun onCreate() {
         super.onCreate()
+        instance = this
         updateManager = UpdateManager(
             context = this,
             updateJsonUrl = "https://littletube.vercel.app/update.json",

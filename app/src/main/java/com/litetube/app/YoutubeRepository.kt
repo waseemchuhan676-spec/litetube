@@ -1,6 +1,7 @@
 package com.litetube.app
 
 import android.util.Log
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -8,12 +9,15 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.IOException
 import org.schabi.newpipe.extractor.NewPipe
 import org.schabi.newpipe.extractor.exceptions.ExtractionException
 import org.schabi.newpipe.extractor.ServiceList
 import org.schabi.newpipe.extractor.services.youtube.sabr.YoutubeSabrInfo
+import org.schabi.newpipe.extractor.services.youtube.sabr.YoutubeSabrRequest
+import org.schabi.newpipe.extractor.services.youtube.sabr.YoutubeSabrSession
 import org.schabi.newpipe.extractor.stream.AudioStream
 import org.schabi.newpipe.extractor.stream.DeliveryMethod
 import org.schabi.newpipe.extractor.stream.StreamInfo
@@ -93,6 +97,15 @@ class YoutubeRepository {
                 // playback stays as the fallback until the SABR
                 // player lands (Phase 3).
                 NewPipe.setYoutubePlayerClient("mweb")
+                // (Phase 1) Register the poToken resolver the fork
+                // extractor calls for MWEB player requests: the
+                // resolver mints the token in a WebView running
+                // YouTube's BotGuard (see PoTokenGenerator). On mint
+                // failure it returns an empty token (never null) so
+                // getInfo() still surfaces streams.
+                NewPipe.setYoutubePoTokenResolver { videoId ->
+                    PoTokenGenerator.resolve(videoId)
+                }
                 NewPipeInitLock.initialized = true
             }
         }
@@ -433,8 +446,7 @@ class YoutubeRepository {
             // (Phase 1) Also log the SABR breakdown so the phone test
             // proves the MWEB client returned SABR streams.
             Log.i(TAG, "loadStream client=${NewPipe.getYoutubePlayerClient()} video=${info.videoStreams.size} audio=${info.audioStreams.size} blankVideoUrls=${info.videoStreams.count { it.url.isNullOrBlank() }} blankAudioUrls=${info.audioStreams.count { it.url.isNullOrBlank() }} dash=${if (info.dashMpdUrl.isBlank()) "none" else "present"} sabr=${sabrSummary(info.videoStreams, info.audioStreams)}")
-            VideoState.Ready(
-                StreamSet(
+            val streamSet = StreamSet(
                     title = info.name,
                     uploader = info.uploaderName,
                     durationSeconds = info.duration,
@@ -463,7 +475,10 @@ class YoutubeRepository {
                             )
                         }
                 )
-            )
+            // (Phase 1) SABR session probe — fire-and-forget, so the
+            // Ready state is not delayed. Runs once per video.
+            probeSabrSessionAsync(streamSet)
+            VideoState.Ready(streamSet)
         } catch (e: Exception) {
             // v1.13.9: log the real cause — the UI only ever showed the
             // generic "Check your connection" string, so no report was
@@ -489,6 +504,72 @@ class YoutubeRepository {
             "count=${sabr.size} info=${if (usable) "usable" else "missing"}"
         } catch (e: Exception) {
             "unknown"
+        }
+    }
+
+    /**
+     * SABR session probe (Phase 1, diagnostics only — NOT playback):
+     * fire-and-forget, once per video. Creates a YoutubeSabrSession
+     * from the first SABR stream's info, sets the poToken, and sends
+     * one preparation request (first video + first audio format) to
+     * prove the session returns timelines + init segments. Logs the
+     * segment count, backoff, deferral, protection status, the first
+     * segment bytes (hex, first 16 bytes only) and a per-segment
+     * summary. No data is retained and nothing is wired into the
+     * player; playback branches are untouched.
+     */
+    private var probedSabrPageUrl: String? = null
+
+    private fun probeSabrSessionAsync(streams: StreamSet) {
+        if (probedSabrPageUrl == streams.pageUrl) return
+        probedSabrPageUrl = streams.pageUrl
+        CoroutineScope(Dispatchers.IO).launch {
+            probeSabrSession(streams)
+        }
+    }
+
+    private suspend fun probeSabrSession(streams: StreamSet) {
+        withContext(Dispatchers.IO) {
+            try {
+                val sabrVideo = streams.videoStreams.firstOrNull { it.deliveryMethod == DeliveryMethod.SABR }
+                val sabrAudio = streams.audioStreams.firstOrNull { it.deliveryMethod == DeliveryMethod.SABR }
+                val info = (sabrVideo?.deliveryMethodInfo as? YoutubeSabrInfo)
+                    ?: (sabrAudio?.deliveryMethodInfo as? YoutubeSabrInfo)
+                if (info == null) {
+                    Log.i(TAG, "probeSabr: no YoutubeSabrInfo for ${streams.pageUrl}")
+                    return@withContext
+                }
+                val token = info.poToken
+                if (token.isNullOrEmpty()) {
+                    Log.w(TAG, "probeSabr: SabrInfo has no poToken (minting failed or empty) videoId=${info.videoId}")
+                    return@withContext
+                }
+                val videoFormat = info.formats.firstOrNull { it.isVideo }
+                val audioFormat = info.formats.firstOrNull { it.isAudio }
+                val chosen = listOfNotNull(videoFormat, audioFormat)
+                if (chosen.isEmpty()) {
+                    Log.w(TAG, "probeSabr: SabrInfo has no formats videoId=${info.videoId}")
+                    return@withContext
+                }
+                val session = YoutubeSabrSession(info)
+                session.setPoToken(token)
+                // Phase 1: no reload logic yet — a null reloader means
+                // the session simply cannot refresh the info.
+                session.setInfoReloader { _, _ -> null }
+                val seen = mutableListOf<String>()
+                var firstBytes = ""
+                val result = session.requestOnce(YoutubeSabrRequest.preparation(0L, chosen)) { segment ->
+                    val header = segment.header
+                    val data = segment.data
+                    if (firstBytes.isEmpty() && data != null && data.isNotEmpty()) {
+                        firstBytes = data.take(16).joinToString("") { "%02x".format(it) }
+                    }
+                    seen.add("itag=${header.itag} init=${header.isInitSegment} seq=${header.sequenceNumber} len=${segment.length}")
+                }
+                Log.i(TAG, "probeSabr videoId=${info.videoId} segments=${result.segmentCount} backoffMs=${result.backoffMs} deferred=${result.isDeferred} protection=${result.protectionStatus} firstBytes=$firstBytes parts=[${seen.joinToString("; ")}]")
+            } catch (e: Exception) {
+                Log.e(TAG, "probeSabr failed: ${e.javaClass.simpleName}: ${e.message}", e)
+            }
         }
     }
 
