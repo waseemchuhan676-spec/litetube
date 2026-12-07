@@ -120,7 +120,7 @@ dependencies {
     // retiring its VISIONOS client. Pinned to the v5.6.2-era commit
     // 60fbf00e (3 Dec 2026) — the fork has no tags, so pin the full SHA.
     // JitPack coordinate: com.github.InfinityLoop1308.PipePipeExtractor.
-    implementation("com.github.InfinityLoop1308.PipePipeExtractor:extractor:60fbf00ea3e4bad4570b1788195008f73d46d0e6")
+    implementation("com.github.waseemchuhan676-spec.PipePipeExtractor:extractor:121df9c6b7b509f2a3d0e3fb0478566c2ec9818c")
 
     // Firebase Analytics (v1.13.1): GA property "LiteTube" (566184068),
     // Firebase project litetube-4e2d1. No code changes needed — Analytics
@@ -137,3 +137,4 @@ dependencies {
     // Desugaring runtime for minSdk 21 (see compileOptions note above).
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs_nio:2.0.4")
 }
+
