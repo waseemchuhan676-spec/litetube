@@ -789,6 +789,13 @@ class MainActivity : AppCompatActivity() {
             }
         })
 
+        // (v1.15.0, signed config) BEFORE the first YoutubeRepository
+        // is created: load the last verified cached config
+        // synchronously (it decides the player client for the first
+        // resolve) and fetch the signed remote config in the
+        // background. Never blocks playback: no fetch =
+        // cached/defaults, and no error is ever shown to the user.
+        RemoteConfig.start(applicationContext)
         repository = YoutubeRepository()
         // PlayerManager is NOT created here anymore (v1.13.2, Issue 1):
         // ExoPlayer setup is heavy and used to run before the first
@@ -4327,6 +4334,9 @@ class MainActivity : AppCompatActivity() {
         if (info.videoItag != null) parts.append(" itag=${info.videoItag}")
         if (info.audioItag != null) parts.append(" audioItag=${info.audioItag}")
         if (info.compression != null) parts.append(" compression=${info.compression}")
+        // (v1.15.0, signed config) Same cfg marker as the debug line,
+        // so an error screenshot also proves the config was picked up.
+        parts.append(RemoteConfig.diagnosticsSuffix())
         return parts.toString()
     }
 
@@ -4360,7 +4370,11 @@ class MainActivity : AppCompatActivity() {
         if (info.compression != null) parts += "compression ${info.compression}"
         if (info.lastSegmentSequence != null) parts += "seg ${info.lastSegmentSequence}"
         parts += "token ${if (PoTokenGenerator.getCachedWebClientPoToken().isNotEmpty()) "present" else "empty"}"
-        return "SABR · " + parts.joinToString(" · ")
+        // (v1.15.0, signed config) The config marker: ` · cfg=v1`
+        // when the active config's configLiveTest flag is on — the
+        // on-screen proof the signed config was picked up. Long-press
+        // a playing SABR video and screenshot this line.
+        return "SABR · " + parts.joinToString(" · ") + RemoteConfig.diagnosticsSuffix()
     }
 
     /** Toggles the hidden SABR debug line. A long-press while it is

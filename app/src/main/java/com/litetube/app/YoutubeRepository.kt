@@ -119,7 +119,16 @@ class YoutubeRepository {
                 // borrowed time; VISIONOS is retired. Direct-URL
                 // playback stays as the fallback until the SABR
                 // player lands (Phase 3).
-                NewPipe.setYoutubePlayerClient("mweb")
+                // (v1.15.0, signed config) The player client comes
+                // from the active signed config (cached/remote) or
+                // the baked-in default "mweb" — RemoteConfig.start()
+                // in MainActivity/PlaybackService onCreate loads the
+                // cached config before this runs. v1 signs mweb, so
+                // this changes nothing until a later signed config
+                // says otherwise; an unknown client value keeps the
+                // current client (resolved in RemoteConfig).
+                NewPipe.setYoutubePlayerClient(RemoteConfig.activeClient())
+                RemoteConfig.markClientApplied(RemoteConfig.activeClient())
                 // (Phase 1) Register the poToken resolver the fork
                 // extractor calls for MWEB player requests: the
                 // resolver mints the token in a WebView running

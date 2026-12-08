@@ -133,6 +133,11 @@ class PlaybackService : MediaSessionService() {
 
     override fun onCreate() {
         super.onCreate()
+        // (v1.15.0, signed config) Same launch hook as MainActivity:
+        // cached config before the first YoutubeRepository is created
+        // (playSabrAudio below), remote fetch in the background.
+        // Idempotent — a no-op when MainActivity already started it.
+        RemoteConfig.start(applicationContext)
         createNotificationChannel()
         // Audio-only: never decode video in the background.
         val trackSelector = DefaultTrackSelector(this).apply {

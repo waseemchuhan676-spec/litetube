@@ -68,6 +68,7 @@ import com.litetube.app.sabr.manifest.SabrManifest
 import com.google.protobuf.ByteString
 import com.litetube.app.LiteTubeApp
 import com.litetube.app.PoTokenGenerator
+import com.litetube.app.RemoteConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
@@ -428,8 +429,14 @@ class SabrClient private constructor(
         // (v1.14.3 Stage I, item 23) Explicit timeouts, matching the
         // direct-URL client pattern: a stalled SABR POST must fail
         // loudly instead of hanging the loader thread forever.
-        .connectTimeout(SABR_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-        .readTimeout(SABR_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        // (v1.15.0, signed config) The timeouts come from the active
+        // signed config when it sets them, else the baked-in 30 s
+        // below. Read at construction — a SabrClient is built per
+        // playback session, so a config change applies to the next
+        // session, not a running one. v1 signs an empty sabr object,
+        // so this changes nothing.
+        .connectTimeout(RemoteConfig.sabrConnectTimeoutMs() ?: SABR_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        .readTimeout(RemoteConfig.sabrReadTimeoutMs() ?: SABR_TIMEOUT_MS, TimeUnit.MILLISECONDS)
         .addInterceptor { chain ->
             val request = chain.request().newBuilder()
                 .addHeader("Content-Type", CONTENT_TYPE)
