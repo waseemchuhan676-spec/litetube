@@ -21,38 +21,39 @@ class RemoteConfigTest {
           "config": {
             "client": "mweb",
             "endpoints": {},
-            "fallbackOrder": ["sabr", "dash", "progressive"],
+            "fallbackOrder": ["progressive", "dash", "sabr"],
             "featureFlags": {"configLiveTest": true},
-            "notes": "v1 initial signed config. No behaviour change vs baked-in defaults except diagnostics (cfg=v1). client mweb = current default; empty endpoints/sabr = use baked-in defaults.",
+            "notes": "v1 initial signed config. No behaviour change vs baked-in defaults except diagnostics (cfg=v1). client mweb = current default; fallbackOrder matches the baked-in playbackSourceFor order (progressive direct URL, then dash, then sabr); empty endpoints/sabr = use baked-in defaults.",
             "sabr": {},
             "version": 1
           },
           "keyId": "lt-config-1",
-          "signature": "8gAKj9sEw/kJ2LZhwUYQgaQoIMNPiFfa5OCnrSE6bCRhZRjxpjbHD+X1woXEdVLirP9pAEM7C5w5idBzfs6rDg==",
+          "signature": "Qk32TubdOV27k8TUaAiFWYTx/I+7b3n8tnpGTHqEfJ2lfaOi8www5z/WVPzTcw2Zjrnlx2YlWBmC7NmVWEVkDQ==",
           "version": 1
         }
     """.trimIndent()
 
-    /** The exact canonical bytes the v1 signature covers (322). */
+    /** The exact canonical bytes the v1 signature covers (429). */
     private val v1Canonical =
-        "{\"client\":\"mweb\",\"endpoints\":{},\"fallbackOrder\":[\"sabr\",\"dash\",\"progressive\"]," +
+        "{\"client\":\"mweb\",\"endpoints\":{},\"fallbackOrder\":[\"progressive\",\"dash\",\"sabr\"]," +
             "\"featureFlags\":{\"configLiveTest\":true}," +
             "\"notes\":\"v1 initial signed config. No behaviour change vs baked-in defaults except diagnostics (cfg=v1). " +
-            "client mweb = current default; empty endpoints/sabr = use baked-in defaults.\"," +
+            "client mweb = current default; fallbackOrder matches the baked-in playbackSourceFor order " +
+            "(progressive direct URL, then dash, then sabr); empty endpoints/sabr = use baked-in defaults.\"," +
             "\"sabr\":{},\"version\":1}"
 
     @Test
     fun v1CanonicalBytesAreExact() {
         val (canonical, parsed, signature) =
             RemoteConfigJson.parseEnvelope(RemoteConfigJson.parse(v1Envelope))
-        assertEquals(322, canonical.toByteArray(Charsets.UTF_8).size)
+        assertEquals(429, canonical.toByteArray(Charsets.UTF_8).size)
         assertEquals(v1Canonical, canonical)
         assertEquals(1, parsed.version)
         assertEquals("mweb", parsed.client)
-        assertEquals(listOf("sabr", "dash", "progressive"), parsed.fallbackOrder)
+        assertEquals(listOf("progressive", "dash", "sabr"), parsed.fallbackOrder)
         assertTrue(parsed.configLiveTest)
         assertEquals(
-            "8gAKj9sEw/kJ2LZhwUYQgaQoIMNPiFfa5OCnrSE6bCRhZRjxpjbHD+X1woXEdVLirP9pAEM7C5w5idBzfs6rDg==",
+            "Qk32TubdOV27k8TUaAiFWYTx/I+7b3n8tnpGTHqEfJ2lfaOi8www5z/WVPzTcw2Zjrnlx2YlWBmC7NmVWEVkDQ==",
             signature
         )
     }

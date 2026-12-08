@@ -548,17 +548,17 @@ object RemoteConfig {
      * three-kind vocabulary that is ["progressive", "dash", "sabr"]:
      * "progressive" covers Single + Merged + first-video (all direct
      * progressive URLs; the config vocabulary has no "merged" entry).
-     * DISCREPANCY (v1.15.0, reported, not silently "fixed"): the
-     * signed v1 config says ["sabr", "dash", "progressive"] — SABR
-     * first. That is NOT the baked-in order, and applying it would
-     * flip the primary playback path to SABR-first for every mixed
-     * set (a behaviour change on top of an un-phone-tested SABR
-     * core). So v1's fallbackOrder is parsed, validated and logged,
-     * but playback selection keeps this baked-in order until a
-     * corrected signed config is issued — either ["progressive",
-     * "dash", "sabr"] (no behaviour change) or an explicit decision
-     * to make SABR primary (a behaviour change, phone-tested on its
-     * own). See litetube-phase2-sabr-playback-2026-12-08.md.
+     * NOTE (v1.15.0): the first signed v1 config said ["sabr",
+     * "dash", "progressive"] — SABR first — which is NOT this
+     * baked-in order; applying it would have flipped the primary
+     * playback path (a behaviour change on top of an un-phone-tested
+     * SABR core). It was caught before release and the config was
+     * re-signed with ["progressive", "dash", "sabr"], matching this
+     * order exactly. fallbackOrder is still parsed, validated and
+     * logged but NOT applied to playback selection in v1.15.0 —
+     * wiring the apply is a follow-up; a future config that wants
+     * SABR primary is a behaviour change needing its own phone test.
+     * See litetube-phase2-sabr-playback-2026-12-08.md.
      */
     val DEFAULT_FALLBACK_ORDER = listOf("progressive", "dash", "sabr")
 
@@ -867,9 +867,10 @@ object RemoteConfig {
                 active.client
             }
             // The config's fallbackOrder is recorded (and logged) but
-            // NOT applied to playback selection in v1 — see
-            // DEFAULT_FALLBACK_ORDER. The active order stays baked-in
-            // until a corrected signed config is issued.
+            // NOT applied to playback selection in v1.15.0 — see
+            // DEFAULT_FALLBACK_ORDER. The corrected signed v1 matches
+            // the baked-in order, so nothing is lost; wiring the
+            // apply is a follow-up.
             if (parsed.fallbackOrder.isNotEmpty() &&
                 parsed.fallbackOrder != DEFAULT_FALLBACK_ORDER
             ) {
