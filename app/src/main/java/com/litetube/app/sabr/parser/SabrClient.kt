@@ -23,8 +23,6 @@
  *   chunk source's init watchdog and duration reconciliation, and a
  *   public fatal-error accessor so the chunk source can surface a
  *   dead session through maybeThrowError.
- */
-package com.litetube.app.sabr.parser
  * - `LibreTubeApp.instance` -> LiteTube's `LiteTubeApp.instance` (same shape:
  *   Application singleton), for the HDR check. (The bandwidth meter that
  *   used to live here is gone in v1.14.3 Stage I — see the EWMA note in
@@ -280,7 +278,7 @@ data class SabrDebugInfo(
             acc.lastOrNull()?.let { partition ->
                 partition.add(Pair(id, segment))
             } ?: throw SabrProtocolException(
-                "SabrClient: buffered-range partition missing for itag=${id.itag}"
+                "SabrClient: buffered-range partition missing for itag=$id"
             )
             acc
         }.map { partition ->

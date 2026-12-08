@@ -621,7 +621,7 @@ class YoutubeRepository {
             if (all.isEmpty()) return null
             if (!all.all { it.deliveryMethod == DeliveryMethod.SABR }) return null
             val sabrInfo = all.mapNotNull { it.deliveryMethodInfo as? YoutubeSabrInfo }.firstOrNull()
-            if (sabrInfo?.poToken.isNullOrEmpty()) sabrInfo?.videoId ?: pageUrl else null
+            if (sabrInfo?.poToken?.isEmpty() ?: true) sabrInfo?.videoId ?: pageUrl else null
         } catch (e: Exception) {
             null
         }

@@ -11,7 +11,6 @@ import org.schabi.newpipe.extractor.NewPipe
 import org.schabi.newpipe.extractor.services.youtube.YoutubeParsingHelper
 import org.schabi.newpipe.extractor.services.youtube.YoutubePoTokenResult
 import java.util.concurrent.locks.ReentrantLock
-import kotlin.math.minOf
 
 /**
  * PoToken minting for the fork extractor's MWEB player requests,
