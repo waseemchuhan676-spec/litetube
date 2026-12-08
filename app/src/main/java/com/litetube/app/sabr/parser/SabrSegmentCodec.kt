@@ -160,3 +160,32 @@ internal fun checkSegmentNotOverflowing(segment: Segment) {
         )
     }
 }
+
+/**
+ * (v1.15.3, P1-3) Pad a base64url string to a multiple of 4 before
+ * decoding (fork padBase64 style): the fork's ustreamer config and
+ * poTokens are routinely unpadded, and android.util.Base64 rejects
+ * them. Pure — unit-tested.
+ */
+internal fun padBase64Url(value: String): String {
+    val cleaned = value.trim()
+    val remainder = cleaned.length % 4
+    return if (remainder == 0) cleaned else cleaned + "=".repeat(4 - remainder)
+}
+
+/**
+ * (v1.15.3, P1-5) Sample MIME type for a Media3 `codecs` string
+ * (e.g. "av01.0.08M.08" -> "video/av01"), or null when the codec is
+ * unknown. Pure — unit-tested.
+ */
+internal fun codecMimeFromCodecs(codecs: String?): String? {
+    val c = codecs?.trim()?.lowercase().orEmpty()
+    return when {
+        c.startsWith("avc1") -> "video/avc"
+        c.startsWith("vp09") || c.startsWith("vp08") -> "video/vp9"
+        c.startsWith("av01") -> "video/av01"
+        c.startsWith("hev1") || c.startsWith("hvc1") -> "video/hevc"
+        c.startsWith("mp4v") -> "video/mp4v-es"
+        else -> null
+    }
+}

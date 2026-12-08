@@ -54,6 +54,7 @@ import androidx.media3.common.C
 import androidx.media3.common.StreamKey
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.offline.FilterableManifest
+import com.litetube.app.sabr.parser.padBase64Url
 import org.schabi.newpipe.extractor.services.youtube.sabr.YoutubeSabrInfo
 import org.schabi.newpipe.extractor.stream.DeliveryMethod
 import org.schabi.newpipe.extractor.stream.Stream
@@ -130,25 +131,27 @@ class SabrManifest(
      */
     internal constructor(
         videoId: String,
-        streamInfo: StreamInfo
-    ) : this(videoId, streamInfo, requireSabrInfo(videoId, streamInfo))
+        streamInfo: StreamInfo,
+        excludedSampleMimes: Set<String> = emptySet()
+    ) : this(videoId, streamInfo, requireSabrInfo(videoId, streamInfo), excludedSampleMimes)
 
     private constructor(
         videoId: String,
         streamInfo: StreamInfo,
-        sabrInfo: YoutubeSabrInfo
+        sabrInfo: YoutubeSabrInfo,
+        excludedSampleMimes: Set<String> = emptySet()
     ) : this(
         videoId,
         (sabrInfo.serverAbrStreamingUrl?.takeIf { it.isNotBlank() }
             ?: throw IllegalArgumentException(
                 "SabrManifest: no serverAbrStreamingUrl for $videoId"
             )).toUri(),
-        Base64.decode(
+        decodeUstreamerConfig(
             sabrInfo.videoPlaybackUstreamerConfig?.takeIf { it.isNotBlank() }
                 ?: throw IllegalArgumentException(
                     "SabrManifest: no videoPlaybackUstreamerConfig for $videoId"
                 ),
-            Base64.URL_SAFE
+            videoId
         ),
         streamInfo.duration * 1000,
     ) {
@@ -217,6 +220,10 @@ class SabrManifest(
         val audioAdaptationSets = streamInfo.audioStreams.orEmpty()
             .filter { it.deliveryMethod == DeliveryMethod.SABR }
             .mapNotNull { stream ->
+                // (v1.15.3, P1-6) Strict itag + audioTrackId first;
+                // a track-id mismatch (multi-track/dubbed audio, or
+                // a null id on either side) must not drop the only
+                // audio: fall back to an itag-only match.
                 val format = pickFormat(
                     sabrInfo.formats.filter {
                         it.itag == stream.itag &&
@@ -224,7 +231,18 @@ class SabrManifest(
                             it.audioTrackId == stream.audioTrackId
                     },
                     videoId
-                )
+                ) ?: pickFormat(
+                    sabrInfo.formats.filter {
+                        it.itag == stream.itag && (it.isAudio || it.mimeType == null)
+                    },
+                    videoId
+                )?.also {
+                    Log.w(
+                        TAG,
+                        "SabrManifest: $videoId audio itag=${stream.itag} " +
+                            "track=${stream.audioTrackId} fell back to itag-only match"
+                    )
+                }
                 if (format == null) {
                     Log.w(
                         TAG,
@@ -251,7 +269,33 @@ class SabrManifest(
         // as such (see hasVideoRepresentations /
         // hasAudioRepresentations) so sabrSourceFor returns null
         // instead of building a source the player cannot decode.
-        adaptationSets = filterPlayable(videoAdaptionSets + audioAdaptationSets, videoId)
+        adaptationSets = filterPlayable(
+            videoAdaptionSets + audioAdaptationSets, videoId, excludedSampleMimes
+        )
+        // (v1.15.3, P1-6) When streams existed but nothing survived
+        // pairing/filtering, say so loudly with the counts: the
+        // overlay alone cannot tell "no video" from "video dropped"
+        // (Geo News: video=6 audio=1 sabr, yet no playable stream).
+        val pairedVideoCount =
+            videoAdaptionSets.flatMap { it.representations }.count { it != null }
+        val pairedAudioCount =
+            audioAdaptationSets.flatMap { it.representations }.count { it != null }
+        if (sabrVideoStreams.isNotEmpty() && !hasVideoRepresentations) {
+            Log.w(
+                TAG,
+                "SabrManifest: $videoId dropped all ${sabrVideoStreams.size} SABR video streams " +
+                    "in pairing/filtering (paired=$pairedVideoCount, playable after filtering=0)"
+            )
+        }
+        if (streamInfo.audioStreams.orEmpty().any { it.deliveryMethod == DeliveryMethod.SABR } &&
+            !hasAudioRepresentations
+        ) {
+            Log.w(
+                TAG,
+                "SabrManifest: $videoId dropped all SABR audio streams " +
+                    "in pairing/filtering (paired=$pairedAudioCount, playable after filtering=0)"
+            )
+        }
     }
 
     override fun copy(streamKeys: List<StreamKey>): SabrManifest {
@@ -260,6 +304,25 @@ class SabrManifest(
 
     companion object {
         private const val TAG = "SabrManifest"
+
+        /**
+         * (v1.15.3, P1-3) Pad-first base64url decode of the ustreamer
+         * config, mirroring YoutubeRepository.decodeBase64UrlBytes:
+         * the fork returns the config unpadded and a bare
+         * Base64.decode throws — which used to fail the whole
+         * manifest build (and the video) with the exact video=0
+         * overlay. Throws IllegalArgumentException with a distinct
+         * message on undecodable input.
+         */
+        private fun decodeUstreamerConfig(config: String, videoId: String): ByteArray {
+            return try {
+                Base64.decode(padBase64Url(config), Base64.URL_SAFE)
+            } catch (e: IllegalArgumentException) {
+                throw IllegalArgumentException(
+                    "SabrManifest: videoPlaybackUstreamerConfig is not valid base64url for $videoId"
+                )
+            }
+        }
 
         /**
          * (v1.14.3 Stage III, item 39) Pick one format from the
@@ -315,6 +378,7 @@ class SabrManifest(
         private fun filterPlayable(
             sets: List<AdaptationSet>,
             videoId: String,
+            excludedSampleMimes: Set<String> = emptySet(),
         ): List<AdaptationSet> {
             val codecList = runCatching { MediaCodecList(MediaCodecList.REGULAR_CODECS) }
                 .getOrNull()
@@ -329,6 +393,15 @@ class SabrManifest(
             return sets.mapNotNull { set ->
                 val kept = set.representations.filterNotNull().filter { rep ->
                     when {
+                        rep.format.sampleMimeType?.let { it in excludedSampleMimes } == true -> {
+                            Log.w(
+                                TAG,
+                                "SabrManifest: dropping itag=${rep.sabrFormat.itag} " +
+                                    "sampleMimeType=${rep.format.sampleMimeType} " +
+                                    "for $videoId (codec excluded after decoder failure)"
+                            )
+                            false
+                        }
                         rep.format.containerMimeType == null &&
                             rep.format.sampleMimeType == null -> {
                             Log.w(
@@ -385,20 +458,34 @@ class SabrManifest(
         }
 
         /**
+         * (v1.15.3, P1-1) First SABR stream carrying a [YoutubeSabrInfo],
+         * over all three stream lists. The fork attaches the same info
+         * instance to every SABR stream's `deliveryMethodInfo`; the
+         * first one found wins. The scan MUST include videoOnlyStreams:
+         * the fork puts SABR video there, so a scan of videoStreams +
+         * audioStreams alone misses a video whose SABR video is
+         * video-only and whose audio is direct-URL (or missing) — and
+         * the manifest build then throws even though a playable SABR
+         * video exists. Pure scan — unit-tested.
+         */
+        internal fun findSabrInfo(streams: Iterable<Stream>): YoutubeSabrInfo? =
+            streams.asSequence()
+                .filter { it.deliveryMethod == DeliveryMethod.SABR }
+                .mapNotNull { it.deliveryMethodInfo as? YoutubeSabrInfo }
+                .firstOrNull()
+
+        /**
          * The fork attaches the same [YoutubeSabrInfo] instance to every
          * SABR stream's `deliveryMethodInfo`; the first one found wins.
          */
         private fun requireSabrInfo(videoId: String, streamInfo: StreamInfo): YoutubeSabrInfo {
-            val streams = ArrayList<Stream>()
-            streams += streamInfo.videoStreams.orEmpty()
-            streams += streamInfo.audioStreams.orEmpty()
-            return streams.asSequence()
-                .filter { it.deliveryMethod == DeliveryMethod.SABR }
-                .mapNotNull { it.deliveryMethodInfo as? YoutubeSabrInfo }
-                .firstOrNull()
-                ?: throw IllegalArgumentException(
-                    "SabrManifest: no YoutubeSabrInfo on any SABR stream for $videoId"
-                )
+            return findSabrInfo(
+                streamInfo.videoStreams.orEmpty() +
+                    streamInfo.videoOnlyStreams.orEmpty() +
+                    streamInfo.audioStreams.orEmpty()
+            ) ?: throw IllegalArgumentException(
+                "SabrManifest: no YoutubeSabrInfo on any SABR stream for $videoId"
+            )
         }
     }
 }

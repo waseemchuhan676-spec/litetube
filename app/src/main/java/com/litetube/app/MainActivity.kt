@@ -71,6 +71,7 @@ import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.litetube.app.sabr.manifest.SabrManifest
 import com.litetube.app.sabr.parser.SabrClient
 import com.litetube.app.sabr.parser.SabrHttpException
+import com.litetube.app.sabr.parser.codecMimeFromCodecs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -382,6 +383,24 @@ class MainActivity : AppCompatActivity() {
      *  SABR load failures — a new SABR source at 480p (track pin) at
      *  the same position. Same per-video budget as above. */
     private var playerTriedSabrLowQuality = false
+    /** (v1.15.3, P1-5) One SABR codec-exclusion rebuild per video, on
+     *  decoder errors — rebuild the manifest without the failed
+     *  codec before spending the refresh (a re-resolve would pick
+     *  the same codec and fail the same way). Same per-video budget
+     *  as the flags above; reset in playBestStream. */
+    private var playerTriedSabrCodecFallback = false
+    /** (v1.15.3, P1-5) Sample mime types excluded from the SABR
+     *  manifest after a decoder failure (e.g. "video/av01").
+     *  Threaded into sabrSourceFor's manifest build; reset per video. */
+    private val sabrExcludedCodecs = mutableSetOf<String>()
+    /** (v1.15.3, P1-4) True while the first-play 720p cap on a SABR
+     *  Auto source is active; lifted on the first rendered frame. */
+    private var sabrInitialCapApplied = false
+    /** (v1.15.3, P1-6) Why the last SABR source build failed, for the
+     *  error overlay's detail line — null when the source built or
+     *  no SABR source was attempted. Set by sabrSourceFor, read by
+     *  playBestStream's no-source branch. */
+    private var sabrSourceFailureReason: String? = null
     /** (v1.14.3 Stage IV, item 47) True once the current playback
      *  attempt has rendered its first frame. A SABR LOAD failure
      *  before this is a start-up failure (re-resolve once with a
@@ -432,6 +451,14 @@ class MainActivity : AppCompatActivity() {
 
         override fun onRenderedFirstFrame() {
             playerRenderedFirstFrame = true
+            // (v1.15.3, P1-4) Lift the first-play 720p cap now that a
+            // frame has rendered: Auto may climb from here. Only
+            // while the quality is still Auto — a user-picked Dash
+            // pin must survive its own first frame.
+            if (sabrInitialCapApplied && currentQuality == PlaybackQuality.Auto) {
+                sabrInitialCapApplied = false
+                clearTrackSizeConstraints()
+            }
             hidePlayerPoster()
         }
 
@@ -470,6 +497,34 @@ class MainActivity : AppCompatActivity() {
             if (currentPlaybackSource is PlaybackSource.Sabr && playerReady) {
                 val kind = sabrFailureKind(error)
                 Log.w("MainActivity", "onPlayerError: SABR failure $kind (code=${error.errorCode}) causeChain=${causeChain(error)}")
+                // (v1.15.3, P1-5) SABR decoder error: the chosen codec
+                // failed (usually AV1 on a box without an AV1
+                // decoder). Rebuild the manifest WITHOUT that codec
+                // before spending the refresh — a re-resolve would
+                // pick the same codec and fail the same way, and the
+                // 480p pin below keeps the codec too.
+                if (!playerTriedSabrCodecFallback && isSabrDecoderError(error)) {
+                    val codec = failedSabrCodec(error)
+                    if (codec != null && codec !in sabrExcludedCodecs) {
+                        playerTriedSabrCodecFallback = true
+                        sabrExcludedCodecs += codec
+                        sabrInitialCapApplied = false
+                        clearTrackSizeConstraints()
+                        Log.w("MainActivity", "onPlayerError: SABR decoder failure, excluding codec $codec and rebuilding")
+                        val streams = currentStreams
+                        val rebuilt = streams?.let { playbackSourceFor(currentQuality, it) }
+                        if (rebuilt != null) {
+                            hidePlayerError()
+                            val position = playerManager.player.currentPosition
+                            val wasPlaying = playerManager.player.isPlaying
+                            playSource(rebuilt, listOfNotNull(currentSubtitle), position, wasPlaying)
+                            applyQualityTrackConstraints(currentQuality)
+                        } else {
+                            showPlayerError(sabrErrorHeadline(kind, error), playerErrorDetail(error))
+                        }
+                        return
+                    }
+                }
                 if (!playerTriedSabrRefresh &&
                     (kind == SabrFailureKind.ATTESTATION ||
                         kind == SabrFailureKind.RELOAD ||
@@ -1355,6 +1410,17 @@ class MainActivity : AppCompatActivity() {
         prewarmJob?.cancel()
         prewarmJob = null
         playerManager = PlayerManager(this, okHttpClient)
+        // (v1.15.3, P1-4) Prefer AVC over VP9/AV1 at equal height in
+        // track selection: AVC decodes everywhere, VP9 almost
+        // everywhere, AV1 only on newer hardware. The selector still
+        // climbs by bandwidth; this only breaks ties between codecs.
+        // It applies to SABR and DASH-manifest sources alike
+        // (progressive URLs are single tracks, so it cannot change
+        // them). The background service builds its own player and
+        // disables the video renderer, so it is unaffected.
+        val codecParams = playerManager.player.trackSelectionParameters.buildUpon()
+        codecParams.setPreferredVideoMimeTypes("video/avc", "video/vp9", "video/av01")
+        playerManager.player.trackSelectionParameters = codecParams.build()
         // Main thread here: apply the wake lock now (v1.13.8 — it must
         // never run on a background thread).
         playerManager.applyWakeMode()
@@ -3663,6 +3729,11 @@ class MainActivity : AppCompatActivity() {
             playerTriedResolveOn403 = false
             playerTriedSabrRefresh = false
             playerTriedSabrLowQuality = false
+            // (v1.15.3, P1-5/P1-4) A new video clears the codec
+            // exclusion and the first-play cap with it.
+            playerTriedSabrCodecFallback = false
+            sabrExcludedCodecs.clear()
+            sabrInitialCapApplied = false
             // (v1.14.3 Stage IV, item 47) A new video is a fresh
             // playback attempt: no frame has rendered for it yet.
             playerRenderedFirstFrame = false
@@ -3673,23 +3744,36 @@ class MainActivity : AppCompatActivity() {
         lastPlayedPageUrl = streams.pageUrl
         hidePlayerError()
         hideEndScreen()
+        // (v1.15.3, P1-6) A fresh source attempt clears the previous
+        // SABR failure reason; sabrSourceFor sets it when it fails.
+        sabrSourceFailureReason = null
         val source = playbackSourceFor(PlaybackQuality.Auto, streams)
         if (source == null) {
             // (v1.13.13) Show the stream counts so a phone test proves
             // whether the extractor returned anything at all.
             // (Phase 1) Append "sabr" when SABR streams are present.
+            // (v1.15.3, P1-6) Append the SABR failure reason when
+            // there is one, so the overlay names the cause instead of
+            // only the counts.
             showPlayerError(
                 getString(R.string.player_error_playback),
                 getString(R.string.player_error_detail_no_stream) +
-                    " (video=${streams.videoStreams.size} audio=${streams.audioStreams.size}${if (streams.sabrVideoCount + streams.sabrAudioCount > 0) " sabr" else ""})"
+                    " (video=${streams.videoStreams.size} audio=${streams.audioStreams.size}${if (streams.sabrVideoCount + streams.sabrAudioCount > 0) " sabr" else ""})" +
+                    (sabrSourceFailureReason?.let { " · $it" } ?: "")
             )
             return
         }
-        // (v1.14.0) Auto + SABR means unconstrained: drop any
-        // low-quality pin a previous retry of this video left behind
-        // (the quality was just reset to Auto above, so a pin would
-        // cap a fresh resolve at 480p while the menu says Auto).
-        if (source is PlaybackSource.Sabr) clearTrackSizeConstraints()
+        // (v1.15.3, P1-4) Auto + SABR starts capped at 720p: Media3's
+        // bandwidth meter measures in-memory segment copies, so Auto
+        // can jump straight to 4K on a slow box and delay the first
+        // frame. The cap is max-only (lower renditions stay
+        // selectable) and is lifted on the first rendered frame. A
+        // stale pin from a previous retry is overwritten by the cap,
+        // so it cannot survive into this video either.
+        if (source is PlaybackSource.Sabr) {
+            capTrackSize(720)
+            sabrInitialCapApplied = true
+        }
         // (v1.14.3 Stage II, item 27) SABR-only set whose resolve-time
         // token was missing: say so honestly instead of attempting a
         // SABR session that cannot authenticate and failing with a
@@ -3853,35 +3937,59 @@ class MainActivity : AppCompatActivity() {
      *  empty adaptation set. */
     @OptIn(UnstableApi::class)
     private fun sabrSourceFor(streams: StreamSet, audioOnly: Boolean = false): PlaybackSource.Sabr? {
-        // (v1.14.3 Stage IV, item 56 / D6) Live streams are excluded
-        // from SABR — no DVR support in this pass. The direct/HLS
-        // path (already tried first by playbackSourceFor) handles
-        // live; returning null here keeps a live set on it.
+        // (v1.14.3 Stage IV, item 56 / D6, amended v1.15.3 P1-2)
+        // True live streams are excluded from SABR — no DVR support
+        // in this pass. POST_LIVE (a finished live stream) is a VOD
+        // and stays SABR-playable. The direct/HLS path (already tried
+        // first by playbackSourceFor) handles live; returning null
+        // here keeps a live set on it.
         if (streams.streamType == StreamType.LIVE_STREAM ||
-            streams.streamType == StreamType.AUDIO_LIVE_STREAM ||
-            streams.streamType == StreamType.POST_LIVE_STREAM
+            streams.streamType == StreamType.AUDIO_LIVE_STREAM
         ) {
             Log.i(
                 "MainActivity",
-                "sabrSourceFor: live/post-live stream excluded from SABR (streamType=${streams.streamType}) for ${streams.pageUrl}"
+                "sabrSourceFor: live stream excluded from SABR (streamType=${streams.streamType}) for ${streams.pageUrl}"
             )
+            sabrSourceFailureReason = "live streams are not supported yet"
             return null
         }
-        if (streams.sabrVideoCount + streams.sabrAudioCount == 0) return null
-        val streamInfo = streams.streamInfo ?: return null
-        val sabrInfo = sabrInfoOf(streams) ?: return null
+        if (streams.sabrVideoCount + streams.sabrAudioCount == 0) {
+            sabrSourceFailureReason = "no SABR streams in this set"
+            return null
+        }
+        val streamInfo = streams.streamInfo
+        if (streamInfo == null) {
+            sabrSourceFailureReason = "no stream info for this video"
+            return null
+        }
+        val sabrInfo = sabrInfoOf(streams)
+        if (sabrInfo == null) {
+            sabrSourceFailureReason = "no SABR info on any stream"
+            return null
+        }
         val manifest = try {
-            SabrManifest(sabrInfo.videoId, streamInfo)
+            SabrManifest(sabrInfo.videoId, streamInfo, sabrExcludedCodecs)
         } catch (e: IllegalArgumentException) {
             Log.w("MainActivity", "sabrSourceFor: cannot build SabrManifest: ${e.message}")
+            sabrSourceFailureReason = e.message
             return null
         }
         if (audioOnly && !manifest.hasAudioRepresentations) {
             Log.w("MainActivity", "sabrSourceFor: manifest has no SABR audio representations for ${sabrInfo.videoId}")
+            sabrSourceFailureReason = "no playable SABR audio representations"
             return null
         }
         if (!audioOnly && !manifest.hasVideoRepresentations) {
             Log.w("MainActivity", "sabrSourceFor: manifest has no SABR video representations for ${sabrInfo.videoId}")
+            sabrSourceFailureReason = "no playable SABR video representations"
+            return null
+        }
+        // (v1.15.3, P1-6) A manifest with video but no audio would
+        // play silently with no error and no on-screen indication:
+        // say so instead of playing silent video.
+        if (!audioOnly && manifest.hasVideoRepresentations && !manifest.hasAudioRepresentations) {
+            Log.w("MainActivity", "sabrSourceFor: manifest has SABR video but no SABR audio representations for ${sabrInfo.videoId}")
+            sabrSourceFailureReason = "video has no playable audio track"
             return null
         }
         return PlaybackSource.Sabr(manifest, audioOnly)
@@ -3980,6 +4088,18 @@ class MainActivity : AppCompatActivity() {
         val (width, h) = videoSizeForHeight(height)
         val params = playerManager.player.trackSelectionParameters.buildUpon()
         params.setMinVideoSize(width, h).setMaxVideoSize(width, h)
+        playerManager.player.trackSelectionParameters = params.build()
+    }
+
+    /** (v1.15.3, P1-4) Caps the track selector's video size at
+     *  [height] (max only, no floor): lower renditions stay
+     *  selectable, unlike pinTrackSize which forces min == max.
+     *  Used for the first-play SABR Auto cap. */
+    private fun capTrackSize(height: Int) {
+        if (!playerReady) return
+        val (width, h) = videoSizeForHeight(height)
+        val params = playerManager.player.trackSelectionParameters.buildUpon()
+        params.setMinVideoSize(0, 0).setMaxVideoSize(width, h)
         playerManager.player.trackSelectionParameters = params.build()
     }
 
@@ -4375,6 +4495,9 @@ class MainActivity : AppCompatActivity() {
         if (info.videoItag != null) parts.append(" itag=${info.videoItag}")
         if (info.audioItag != null) parts.append(" audioItag=${info.audioItag}")
         if (info.compression != null) parts.append(" compression=${info.compression}")
+        // (v1.15.3, P1-5) Codecs excluded after a decoder failure, so
+        // an error screenshot shows the fallback that was tried.
+        if (sabrExcludedCodecs.isNotEmpty()) parts.append(" exclCodec=${sabrExcludedCodecs.joinToString(",")}")
         // (v1.15.0, signed config) Same cfg marker as the debug line,
         // so an error screenshot also proves the config was picked up.
         parts.append(RemoteConfig.diagnosticsSuffix())
@@ -4476,6 +4599,32 @@ class MainActivity : AppCompatActivity() {
             cause = cause.cause
         }
         return SabrFailureKind.LOAD
+    }
+
+    /** (v1.15.3, P1-5) True when [error] is a decoder failure
+     *  (init/query/frame-processing): the chosen codec cannot be
+     *  decoded on this device. */
+    private fun isSabrDecoderError(error: PlaybackException): Boolean =
+        error.errorCode == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED ||
+            error.errorCode == PlaybackException.ERROR_CODE_DECODER_QUERY_FAILED ||
+            error.errorCode == PlaybackException.ERROR_CODE_VIDEO_FRAME_PROCESSING_FAILED
+
+    /** (v1.15.3, P1-5) Sample MIME type of the SABR video codec that
+     *  just failed, or null when it cannot be determined. Prefers the
+     *  selected representation of the current SABR source (the itag
+     *  the debug snapshot names); falls back to the mime named in the
+     *  error's cause chain. */
+    private fun failedSabrCodec(error: PlaybackException): String? {
+        val source = currentPlaybackSource as? PlaybackSource.Sabr
+        val videoItag = SabrClient.lastDebugInfo()?.videoItag
+        val rep = source?.manifest?.adaptationSets
+            ?.flatMap { it.representations }?.filterNotNull()
+            ?.firstOrNull { it.sabrFormat.itag == videoItag }
+        rep?.format?.sampleMimeType?.takeIf { it.isNotBlank() }?.let { return it }
+        rep?.format?.codecs?.let { codecMimeFromCodecs(it) }?.let { return it }
+        val chain = causeChain(error)
+        return listOf("video/av01", "video/vp9", "video/avc", "video/hevc", "video/mp4v-es")
+            .firstOrNull { chain.contains(it) }
     }
 
     /** (v1.14.3 Stage IV, item 50) The error-overlay headline for a
