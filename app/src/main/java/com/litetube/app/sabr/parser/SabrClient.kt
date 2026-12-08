@@ -59,11 +59,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import misc.Common.CompressionType
 import misc.Common.FormatId
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import org.brotli.dec.BrotliInputStream
 import video_streaming.BufferedRangeOuterClass.BufferedRange
 import video_streaming.ClientAbrStateOuterClass.ClientAbrState
 import video_streaming.FormatInitializationMetadataOuterClass.FormatInitializationMetadata
@@ -82,8 +84,12 @@ import video_streaming.StreamerContextOuterClass.StreamerContext
 import video_streaming.StreamerContextOuterClass.StreamerContext.SabrContext
 import video_streaming.UmpPartId.UMPPartId
 import video_streaming.VideoPlaybackAbrRequestOuterClass.VideoPlaybackAbrRequest
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.IOException
 import java.io.InputStream
 import java.time.Instant
+import java.util.zip.GZIPInputStream
 import kotlin.math.max
 
 class PlaybackRequest(
@@ -633,6 +639,12 @@ class SabrClient private constructor(
                     ((header.timeRange.durationTicks.toDouble() / header.timeRange.timescale.toDouble()) * 1000).toLong()
                 }
 
+                // (v1.14.2) Log the compression flag per segment: the
+                // next phone test's logcat shows whether the server
+                // compresses segments for this client at all — the
+                // MEDIA_END handler below decompresses them, and this
+                // line is what proves the flag was (or was not) set.
+                Log.i(TAG, "processPart: MEDIA_HEADER itag=${header.formatId.itag} init=${header.isInitSeg} seq=${header.sequenceNumber} contentLength=${header.contentLength} compression=${header.compressionAlgorithm}")
                 if (videoId != this.videoId) {
                     Log.e(TAG, "processPart: Received unexpected media header for $videoId")
                     throw Exception("Header mismatch")
@@ -661,7 +673,11 @@ class SabrClient private constructor(
                 // repeated segment are skipped, when their header is found and their not added
                 // to the partial segment queue
                 val segment = partialSegments[headerId] ?: return
-                //TODO: decompress gzipped data (not send for the WEB client)
+                // (v1.14.2) No per-part decompression here: a gzip/brotli
+                // stream spans the whole segment, so it is decompressed
+                // once, at MEDIA_END, after the length check — see
+                // maybeDecompressSegment. (Upstream's TODO above this
+                // line is the same gap, unhandled there.)
                 segment.data.add(parser.data())
             }
 
@@ -678,6 +694,27 @@ class SabrClient private constructor(
                         "processPart: Content length mismatch for segment $headerId: expected ${segment.header.contentLength}, got $segmentLength"
                     )
                     throw Exception("Content length mismatch")
+                }
+
+                // (v1.14.2) Decompress when the server sent this segment
+                // compressed: MediaHeader.compression_algorithm 1 = GZIP,
+                // 2 = BROTLI. The length check above runs on the WIRE
+                // bytes (the header's contentLength is the compressed
+                // length); decompression runs after it, before the
+                // segment is stored. Uncompressed segments (algorithm
+                // 0/unset) pass through byte-identical. This mirrors the
+                // fork extractor's SabrMediaSegmentCollector
+                // .maybeDecompress — LiteTube fed the compressed bytes
+                // straight to ExoPlayer, which could match no container
+                // and failed every video with code 3003
+                // (UnrecognizedInputFormatException), 8 Dec 2026.
+                // Upstream LibreTube has the same gap (a TODO, no
+                // decompression) — its "not sent for the WEB client"
+                // note does not cover the visionOS client used here.
+                val decompressed = maybeDecompressSegment(segment)
+                if (decompressed != null) {
+                    segment.data.clear()
+                    segment.data.add(decompressed)
                 }
 
                 val format = initializedFormats[segment.header.itag]!!
@@ -796,6 +833,64 @@ class SabrClient private constructor(
             else -> {
                 Log.w(TAG, "processPart: Unhandled UMP part ${part.type}")
             }
+        }
+    }
+
+    /**
+     * Decompresses a completed segment when the server sent it
+     * compressed (see MEDIA_END), or null when the segment is
+     * uncompressed and must pass through byte-identical. Mirrors the
+     * fork extractor's SabrMediaSegmentCollector.maybeDecompress:
+     * algorithm 1 = GZIP, 2 = BROTLI, 0/unset = raw. Anything else
+     * throws instead of handing unknown bytes to the player. The
+     * input is the CONCATENATED segment bytes — a gzip/brotli stream
+     * spans the whole segment, so per-part decompression would fail.
+     */
+    private fun maybeDecompressSegment(segment: Segment): ByteArray? {
+        val algorithm = segment.header.compressionAlgorithm
+        if (algorithm == CompressionType.UNKNOWN) return null
+        val compressed = segment.data.fold(ByteArrayOutputStream()) { out, bytes ->
+            out.write(bytes)
+            out
+        }.toByteArray()
+        val decompressed = when (algorithm) {
+            CompressionType.GZIP -> gunzip(compressed)
+            CompressionType.BROTLI -> brotli(compressed)
+            else -> throw Exception("Unsupported SABR media compression: $algorithm")
+        }
+        Log.i(TAG, "maybeDecompress: itag=${segment.header.itag} seq=${segment.sequenceNumber} init=${segment.header.isInitSeg} algorithm=$algorithm compressed=${compressed.size} -> decompressed=${decompressed.size}")
+        return decompressed
+    }
+
+    private fun gunzip(bytes: ByteArray): ByteArray {
+        try {
+            val output = ByteArrayOutputStream()
+            GZIPInputStream(ByteArrayInputStream(bytes)).use { input ->
+                val buffer = ByteArray(8192)
+                var read: Int
+                while (input.read(buffer).also { read = it } != -1) {
+                    output.write(buffer, 0, read)
+                }
+            }
+            return output.toByteArray()
+        } catch (e: IOException) {
+            throw Exception("Could not decompress gzip SABR media segment", e)
+        }
+    }
+
+    private fun brotli(bytes: ByteArray): ByteArray {
+        try {
+            val output = ByteArrayOutputStream()
+            BrotliInputStream(ByteArrayInputStream(bytes)).use { input ->
+                val buffer = ByteArray(8192)
+                var read: Int
+                while (input.read(buffer).also { read = it } != -1) {
+                    output.write(buffer, 0, read)
+                }
+            }
+            return output.toByteArray()
+        } catch (e: IOException) {
+            throw Exception("Could not decompress brotli SABR media segment", e)
         }
     }
 

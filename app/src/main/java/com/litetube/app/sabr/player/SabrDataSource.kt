@@ -57,6 +57,19 @@ class SabrDataSource(
             throw IOException("Sabr segment load failed: ${e.message}", e)
         }
 
+        // (v1.14.2) Diagnostic: the first bytes actually handed to
+        // ExoPlayer. If the next phone test still fails with code
+        // 3003, this line settles whether the player got gzip
+        // (1f8b…), a real container (ftyp / EBML 1a45dfa3) or
+        // something else entirely — read together with the
+        // MEDIA_HEADER compression log in SabrClient.
+        val firstBytes = segment.data.firstOrNull()?.take(16)
+            ?.joinToString("") { "%02x".format(it.toInt() and 0xFF) }.orEmpty()
+        Log.i(
+            SabrClient::class.java.name,
+            "open: segment itag=${segment.header.itag} seq=${segment.header.sequenceNumber} init=${segment.header.isInitSeg} bytes=${segment.length()} firstBytes=$firstBytes"
+        )
+
         data = CompositeBuffer(segment.data)
         return data!!.remaining().toLong()
     }

@@ -20,8 +20,8 @@ android {
         applicationId = "com.litetube.app"
         minSdk = 24
         targetSdk = 34
-        versionCode = 29
-        versionName = "1.14.1"
+        versionCode = 30
+        versionName = "1.14.2"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -140,6 +140,14 @@ dependencies {
     // at dex time. protoc is pinned to 4.35.1 below to match this runtime
     // exactly (LibreTube uses 4.33.5; the .proto files compile identically).
     implementation("com.google.protobuf:protobuf-java:4.35.1")
+
+    // SABR playback (Phase 2, v1.14.2): Brotli decoder for SABR media
+    // segments the server sends with MediaHeader.compression_algorithm
+    // = BROTLI (2). Same artifact + version the PipePipe fork extractor
+    // already uses (its SabrMediaSegmentCollector.maybeDecompress).
+    // GZIP needs no dependency (java.util.zip). Without this, a
+    // brotli-compressed segment could not be decoded at all.
+    implementation("org.brotli:dec:0.1.2")
 
     // Firebase Analytics (v1.13.1): GA property "LiteTube" (566184068),
     // Firebase project litetube-4e2d1. No code changes needed — Analytics
