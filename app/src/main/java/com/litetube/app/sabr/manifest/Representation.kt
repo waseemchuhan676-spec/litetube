@@ -102,7 +102,7 @@ data class Representation(
             .setChannelCount(audioStream.itagItem?.audioChannels?.takeIf { it > 0 } ?: 2)
             .setLanguage(
                 audioStream.audioTrackId?.take(2)
-                    ?: runCatching { Xtags(sabrFormat.xtags.orEmpty()).language() }.getOrNull()
+                    ?: safeXtagsLanguage(sabrFormat.xtags)
                     ?: audioStream.audioLocale
             )
             .setRoleFlags(roleFlagsFor(sabrFormat))
@@ -127,3 +127,16 @@ data class Representation(
         }
     }
 }
+
+/**
+ * Best-effort language from an xtags string; null when malformed.
+ * Top-level (not a lambda in a constructor delegation call): the audio
+ * secondary constructor calls this from its `this(...)` delegation, where
+ * a `runCatching { ... }` lambda is rejected by the compiler
+ * ("Cannot access '<this>' before the instance has been initialized",
+ * CI run #48). A plain function call is fine there. Behaviour is identical
+ * to the previous inline lookup: a malformed xtags string never crashes
+ * manifest building, and the caller falls through to the next locale.
+ */
+private fun safeXtagsLanguage(xtags: String?): String? =
+    runCatching { Xtags(xtags.orEmpty()).language() }.getOrNull()
