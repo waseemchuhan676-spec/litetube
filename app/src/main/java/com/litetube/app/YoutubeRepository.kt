@@ -4,6 +4,7 @@ import android.util.Base64
 import android.util.Log
 import com.litetube.app.sabr.parser.ReloadedSabrInfo
 import com.litetube.app.sabr.parser.SabrClient
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -198,12 +199,22 @@ class YoutubeRepository {
         _state.value = VideoState.Loading
         _state.value = try {
             VideoState.Results(fetchSearchItems(query, MAX_SEARCH_RESULTS))
+        } catch (e: CancellationException) {
+            // (v1.15.2, P0-7) A cancelled search must not surface as
+            // an Error state.
+            throw e
         } catch (e: Exception) {
             // (v1.14.0, G15) Log the failure: search() used to swallow
             // it with no Log call, so a search failure and a
             // video-load failure were indistinguishable in a report.
-            Log.e(TAG, "search failed for \"$query\": ${e.javaClass.simpleName}: ${e.message}", e)
-            VideoState.Error(e.message ?: "Search failed")
+            // (v1.15.2, P0-2) Log the active player client too: the
+            // search extractor runs under it. The fork's exception
+            // carries no HTTP status, so there is none to log here.
+            Log.e(TAG, "search failed for \"$query\": ${e.javaClass.simpleName}: ${e.message} (client=${NewPipe.getYoutubePlayerClient()})", e)
+            // (v1.15.2, P0-2) Carry the exception class in the Error
+            // message itself, the way loadStream does — the UI shows
+            // it as the detail line under the generic error.
+            VideoState.Error("${e.javaClass.simpleName}: ${e.message ?: "Search failed"}")
         }
     }
 
@@ -218,7 +229,22 @@ class YoutubeRepository {
     private suspend fun fetchSearchItems(query: String, maxResults: Int): List<VideoItem> {
         return withContext(Dispatchers.IO) {
             val extractor = ServiceList.YouTube.getSearchExtractor(query)
-            extractor.fetchPage()
+            // (v1.15.2, P0-3) Mirror fetchStreamInfo(): one retry of
+            // the first page on a transient failure, with the cached
+            // poToken invalidated first so the retry mints fresh.
+            try {
+                extractor.fetchPage()
+            } catch (e: IOException) {
+                PoTokenGenerator.invalidateCachedToken()
+                Log.w(TAG, "fetchSearchItems: first page failed for \"$query\", retrying once: ${e.javaClass.simpleName}: ${e.message}")
+                delay(1000)
+                extractor.fetchPage()
+            } catch (e: ExtractionException) {
+                PoTokenGenerator.invalidateCachedToken()
+                Log.w(TAG, "fetchSearchItems: first page failed for \"$query\", retrying once: ${e.javaClass.simpleName}: ${e.message}")
+                delay(1000)
+                extractor.fetchPage()
+            }
             val found = mutableListOf<VideoItem>()
             var page = extractor.initialPage
             var pagesFetched = 0
@@ -629,6 +655,10 @@ class YoutubeRepository {
             // Ready state is not delayed. Runs once per video.
             probeSabrSessionAsync(streamSet)
             VideoState.Ready(streamSet)
+        } catch (e: CancellationException) {
+            // (v1.15.2, P0-7) A cancelled load (user closed the player
+            // while resolving) must not surface as an Error state.
+            throw e
         } catch (e: Exception) {
             // v1.13.9: log the real cause — the UI only ever showed the
             // generic "Check your connection" string, so no report was

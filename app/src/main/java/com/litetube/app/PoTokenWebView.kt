@@ -13,6 +13,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -50,6 +51,10 @@ class PoTokenWebView private constructor(
 ) {
     private val webView = WebView(context)
     private val poTokenContinuations = mutableMapOf<String, Continuation<String>>()
+    /** (v1.15.2, P0-8) Guards close(): a timed-out mint may already
+     *  have closed this generator when closeWebView() runs, and
+     *  destroy() must not run twice. */
+    private var closed = false
     private val exceptionHandler = CoroutineExceptionHandler { _, exception ->
         onInitializationError(exception)
     }
@@ -183,13 +188,24 @@ class PoTokenWebView private constructor(
         if (BuildConfig.DEBUG) {
             Log.d(TAG, "generatePoToken() called with identifier $identifier")
         }
-        return suspendCancellableCoroutine { continuation ->
-            poTokenContinuations[identifier] = continuation
-            val u8Identifier = stringToU8(identifier)
+        // (v1.15.2, P0-8) Bound the mint: the JS callback may never
+        // fire (dead WebView, swallowed BotGuard error), and without
+        // a timeout playback stalls on a spinner forever.
+        return withTimeout(MINT_TIMEOUT_MS) {
+            suspendCancellableCoroutine { continuation ->
+                continuation.invokeOnCancellation {
+                    poTokenContinuations.remove(identifier)
+                    // Release the WebView on cancel so a timed-out mint
+                    // does not leave a live renderer behind; close()
+                    // must run on the main thread.
+                    Handler(Looper.getMainLooper()).post { close() }
+                }
+                poTokenContinuations[identifier] = continuation
+                val u8Identifier = stringToU8(identifier)
 
-            Handler(Looper.getMainLooper()).post {
-                webView.evaluateJavascript(
-                    """try {
+                Handler(Looper.getMainLooper()).post {
+                    webView.evaluateJavascript(
+                        """try {
                         identifier = "$identifier"
                         u8Identifier = $u8Identifier
                         poTokenU8 = obtainPoToken(webPoSignalOutput, integrityToken, u8Identifier)
@@ -202,7 +218,8 @@ class PoTokenWebView private constructor(
                     } catch (error) {
                         $JS_INTERFACE.onObtainPoTokenError(identifier, error + "\n" + error.stack)
                     }""",
-                ) {}
+                    ) {}
+                }
             }
         }
     }
@@ -303,10 +320,14 @@ class PoTokenWebView private constructor(
     }
 
     /**
-     * Releases all [webView] resources.
+     * Releases all [webView] resources. Idempotent (v1.15.2, P0-8):
+     * a timed-out mint may already have closed this generator when
+     * closeWebView() runs, and destroy() must not run twice.
      */
     @MainThread
     fun close() = with(webView) {
+        if (closed) return
+        closed = true
         clearHistory()
         // clears RAM cache and disk cache (globally for all WebViews)
         clearCache(true)
@@ -322,6 +343,11 @@ class PoTokenWebView private constructor(
 
     companion object {
         private val TAG = PoTokenWebView::class.simpleName
+        /** (v1.15.2, P0-8) One mint budget, shared by the init wait
+         *  and the token mint (and by PoTokenGenerator's outer
+         *  bound): 60 s. A WebView that never calls back must fail
+         *  loudly instead of hanging playback forever. */
+        const val MINT_TIMEOUT_MS = 60_000L
         private const val REQUEST_KEY = "O43z0dpjhgX20SCx4KAo"
         private val JS_INTERFACE = PoTokenWebView::class.simpleName!!
         private const val USER_AGENT =
@@ -334,10 +360,18 @@ class PoTokenWebView private constructor(
             .build()
 
         suspend fun newPoTokenGenerator(context: Context): PoTokenWebView {
-            return suspendCancellableCoroutine { continuation ->
-                Handler(Looper.getMainLooper()).post {
-                    val poTokenWebView = PoTokenWebView(context, continuation)
-                    poTokenWebView.loadHtmlAndObtainBotguard(context)
+            // (v1.15.2, P0-8) Bound the init wait the same way as the
+            // mint: a BotGuard/JS failure that never resumes the
+            // continuation used to hang the caller forever.
+            return withTimeout(MINT_TIMEOUT_MS) {
+                suspendCancellableCoroutine { continuation ->
+                    Handler(Looper.getMainLooper()).post {
+                        val poTokenWebView = PoTokenWebView(context, continuation)
+                        continuation.invokeOnCancellation {
+                            Handler(Looper.getMainLooper()).post { poTokenWebView.close() }
+                        }
+                        poTokenWebView.loadHtmlAndObtainBotguard(context)
+                    }
                 }
             }
         }

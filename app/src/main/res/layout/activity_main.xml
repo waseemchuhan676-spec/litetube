@@ -484,6 +484,18 @@
             android:textColor="@color/lt_text_secondary"
             android:textSize="14sp" />
 
+        <!-- Visible Retry on the search-error state (v1.15.2, P0-3):
+             re-runs the last query; hidden on Loading / Results. -->
+        <Button
+            android:id="@+id/searchRetryButton"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center_horizontal"
+            android:layout_marginTop="8dp"
+            android:focusable="true"
+            android:text="@string/player_retry"
+            android:visibility="gone" />
+
         <!-- Search results (and, on launch, the home feed). Each video is a
              card; the list itself is the D-Pad step between the shortcuts
              row and the bottom nav. Bottom padding (with clipToPadding

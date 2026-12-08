@@ -182,6 +182,11 @@ class MainActivity : AppCompatActivity() {
      *  the player is built lazily on the first video instead of in
      *  onCreate, so the first frame is not delayed by player setup. */
     private var playerReady = false
+    /** The in-flight first-video resolve (loadVideo / process-death
+     *  restore): cancelled by closePlayer() so a video closed while
+     *  still resolving does not pop back open when the resolve lands
+     *  (v1.15.2, P0-7). */
+    private var loadStreamJob: Job? = null
     private lateinit var downloader: GalleryDownloader
     private lateinit var resultsAdapter: SearchResultsAdapter
     private lateinit var suggestionsAdapter: SuggestionAdapter
@@ -215,6 +220,10 @@ class MainActivity : AppCompatActivity() {
     private lateinit var searchInput: EditText
     private lateinit var voiceButton: ImageButton
     private lateinit var statusText: TextView
+    /** Visible Retry action on the search-error state (v1.15.2, P0-3):
+     *  re-runs the last query (doSearch reads the search box, which
+     *  still holds the failed query). */
+    private lateinit var searchRetryButton: Button
     private lateinit var loadingBar: ProgressBar
     /** Faint "LiteTube" wordmark in the empty results area (v1.13.4). */
     private lateinit var emptyWatermark: TextView
@@ -784,6 +793,11 @@ class MainActivity : AppCompatActivity() {
                         // entry (or a TV) falls back to closing.
                         if (isTelevision || !enterPipMode()) closePlayer()
                     }
+                    // (v1.15.2, P0-7) Player section up but no
+                    // streams yet = still resolving: close the player
+                    // section (and cancel the load) instead of
+                    // exiting the app.
+                    playerSection.visibility == View.VISIBLE -> closePlayer()
                     else -> { isEnabled = false; onBackPressedDispatcher.onBackPressed() }
                 }
             }
@@ -842,6 +856,8 @@ class MainActivity : AppCompatActivity() {
 
         searchInput = findViewById(R.id.searchInput)
         statusText = findViewById(R.id.statusText)
+        searchRetryButton = findViewById(R.id.searchRetryButton)
+        searchRetryButton.setOnClickListener { doSearch() }
         loadingBar = findViewById(R.id.loadingBar)
         videoTitle = findViewById(R.id.videoTitle)
         videoMeta = findViewById(R.id.videoMeta)
@@ -1062,7 +1078,10 @@ class MainActivity : AppCompatActivity() {
             feedSection.visibility = View.GONE
             playerSection.visibility = View.VISIBLE
             showPlayerPoster(currentThumbnailUrl)
-            lifecycleScope.launch { repository.loadStream(url) }
+            // (v1.15.2, P0-7) Same tracking as loadVideo(): BACK / ×
+            // while this re-resolve is in flight cancels it.
+            loadStreamJob?.cancel()
+            loadStreamJob = lifecycleScope.launch { repository.loadStream(url) }
         }
     }
 
@@ -1966,6 +1985,11 @@ class MainActivity : AppCompatActivity() {
      * navigation while a video is playing.
      */
     private fun closePlayer() {
+        // (v1.15.2, P0-7) Cancel an in-flight resolve first: without
+        // this the Ready branch would re-open the player when the
+        // resolve lands after the user closed it.
+        loadStreamJob?.cancel()
+        loadStreamJob = null
         if (isFullscreen) setFullscreen(false)
         clearPlayerLockQuietly()
         dismissQualitySheet()
@@ -1976,7 +2000,10 @@ class MainActivity : AppCompatActivity() {
         // Save the position before the player is stopped (§4).
         saveWatchPosition()
         stopHistorySaving()
-        playerManager.stopPlayback()
+        // (v1.15.2, P0-7) playerManager is lateinit and is only built
+        // lazily (prewarm / first Ready): tapping × while the first
+        // video is still resolving used to crash here.
+        if (playerReady) playerManager.stopPlayback()
         currentStreams = null
         currentPlaybackSource = null
         currentPlaybackUrl = null
@@ -2742,11 +2769,13 @@ class MainActivity : AppCompatActivity() {
                     }
                     is VideoState.Loading -> {
                         loadingBar.visibility = View.VISIBLE
+                        searchRetryButton.visibility = View.GONE
                         statusText.text = getString(R.string.status_loading)
                         updateEmptyWatermark()
                     }
                     is VideoState.Results -> {
                         loadingBar.visibility = View.GONE
+                        searchRetryButton.visibility = View.GONE
                         resultsAdapter.submit(state.items)
                         statusText.text = if (state.items.isEmpty()) {
                             getString(R.string.status_no_results)
@@ -2840,7 +2869,16 @@ class MainActivity : AppCompatActivity() {
                                 state.message
                             )
                         } else {
-                            statusText.text = getString(R.string.status_error)
+                            // (v1.15.2, P0-2) Show the real failure
+                            // under the generic line, the way the
+                            // player error shows its detail — the next
+                            // screenshot then names the exception
+                            // instead of only "Something went wrong".
+                            // (v1.15.2, P0-3) Offer a visible Retry
+                            // that re-runs the last query.
+                            statusText.text =
+                                "${getString(R.string.status_error)}\n${state.message}"
+                            searchRetryButton.visibility = View.VISIBLE
                         }
                         updateEmptyWatermark()
                     }
@@ -4255,7 +4293,10 @@ class MainActivity : AppCompatActivity() {
         feedSection.visibility = View.GONE
         playerSection.visibility = View.VISIBLE
         showPlayerPoster(item.thumbnailUrl)
-        lifecycleScope.launch { repository.loadStream(item.url) }
+        // (v1.15.2, P0-7) Track the resolve so closePlayer() can
+        // cancel it if the user taps × / BACK while it is in flight.
+        loadStreamJob?.cancel()
+        loadStreamJob = lifecycleScope.launch { repository.loadStream(item.url) }
     }
 
     /** End screen / related tap: same path as a feed card (v1.13.3). */

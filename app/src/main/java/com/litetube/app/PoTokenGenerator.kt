@@ -4,7 +4,9 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import android.webkit.CookieManager
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.json.JSONArray
 import org.json.JSONObject
 import org.schabi.newpipe.extractor.NewPipe
@@ -123,33 +125,56 @@ object PoTokenGenerator {
             return cached
         }
 
-        val token = runBlocking {
-            if (webPoTokenGenerator?.isExpired() == true) {
-                closeWebView()
-                webPoTokenGenerator = null
-            }
-            webPoTokenGenLock.lock()
-            try {
-                val generator = webPoTokenGenerator ?: run {
-                    if (!supportsWebView()) {
-                        throw PoTokenException("WebView is not supported on this device")
+        val token = try {
+            runBlocking {
+                // (v1.15.2, P0-8) Bound the whole mint (create + JS)
+                // to one budget: a WebView that never calls back used
+                // to hang the caller forever. The budget covers the
+                // retry below too, so the lock is never held across
+                // an unbounded wait.
+                withTimeout(PoTokenWebView.MINT_TIMEOUT_MS) {
+                    if (webPoTokenGenerator?.isExpired() == true) {
+                        closeWebView()
+                        webPoTokenGenerator = null
                     }
-                    PoTokenWebView.newPoTokenGenerator(LiteTubeApp.instance).also {
-                        webPoTokenGenerator = it
+                    webPoTokenGenLock.lock()
+                    try {
+                        val generator = webPoTokenGenerator ?: run {
+                            if (!supportsWebView()) {
+                                throw PoTokenException("WebView is not supported on this device")
+                            }
+                            PoTokenWebView.newPoTokenGenerator(LiteTubeApp.instance).also {
+                                webPoTokenGenerator = it
+                            }
+                        }
+                        generator.generatePoToken(videoId)
+                    } catch (e: TimeoutCancellationException) {
+                        // A timeout is terminal for this call — never
+                        // retry it into a second wait; the outer catch
+                        // below converts it to the named error.
+                        throw e
+                    } catch (e: Exception) {
+                        // retry once with a fresh WebView (LibreTube does the same)
+                        closeWebView()
+                        webPoTokenGenerator = null
+                        if (!supportsWebView()) throw e
+                        val generator = PoTokenWebView.newPoTokenGenerator(LiteTubeApp.instance)
+                        webPoTokenGenerator = generator
+                        generator.generatePoToken(videoId)
+                    } finally {
+                        webPoTokenGenLock.unlock()
                     }
                 }
-                generator.generatePoToken(videoId)
-            } catch (e: Exception) {
-                // retry once with a fresh WebView (LibreTube does the same)
-                closeWebView()
-                webPoTokenGenerator = null
-                if (!supportsWebView()) throw e
-                val generator = PoTokenWebView.newPoTokenGenerator(LiteTubeApp.instance)
-                webPoTokenGenerator = generator
-                generator.generatePoToken(videoId)
-            } finally {
-                webPoTokenGenLock.unlock()
             }
+        } catch (e: TimeoutCancellationException) {
+            // (v1.15.2, P0-8) The mint budget ran out: drop the
+            // WebView and the cached token and surface a named error
+            // so the SABR refresh ladder can run — never a silent
+            // infinite stall.
+            closeWebView()
+            webPoTokenGenerator = null
+            invalidateCachedToken()
+            throw PoTokenException("mint timed out")
         }
         poToken = token
         // (v1.14.3 Stage II, item 26/D10) Unified token clock: the
