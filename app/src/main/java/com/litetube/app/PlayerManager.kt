@@ -1,6 +1,7 @@
 package com.litetube.app
 
 import android.content.Context
+import android.util.Log
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.util.UnstableApi
@@ -48,6 +49,11 @@ class PlayerManager(context: Context, okHttpClient: OkHttpClient) {
      *  Two players never run together (see MainActivity.playAsMusic /
      *  PlaybackService). */
     companion object {
+        // (v1.14.3 Stage V, item 58d) TAG for consistency with the
+        // rest of the SABR layer (this file's only log, playSabr,
+        // used the literal before).
+        private const val TAG = "PlayerManager"
+
         /** [trackSelector] is only used by the background service
          *  (§1), which disables the video renderer for audio-only. */
         fun createPlayer(
@@ -184,8 +190,24 @@ class PlayerManager(context: Context, okHttpClient: OkHttpClient) {
         manifest: SabrManifest,
         subtitles: List<MediaItem.SubtitleConfiguration>,
         positionMs: Long = 0,
-        playWhenReady: Boolean = true
+        playWhenReady: Boolean = true,
+        /** (v1.14.3 Stage IV, item 55) True when the caller disabled
+         *  the video track (⋮ menu "Audio only" on a SABR video) —
+         *  MainActivity passes PlaybackSource.Sabr.audioOnly. */
+        audioOnly: Boolean = false
     ) {
+        // (v1.14.3 Stage IV, item 55) One line per SABR start so a
+        // phone test proves what the player was actually asked for.
+        val videoFormats = manifest.adaptationSets
+            .filter { it.type == C.TRACK_TYPE_VIDEO }
+            .sumOf { it.representations.size }
+        val audioFormats = manifest.adaptationSets
+            .filter { it.type == C.TRACK_TYPE_AUDIO }
+            .sumOf { it.representations.size }
+        Log.i(
+            TAG,
+            "playSabr: videoId=${manifest.videoId} audioOnly=$audioOnly videoFormats=$videoFormats audioFormats=$audioFormats"
+        )
         val mediaItem = MediaItem.Builder()
             .setUri("https://www.youtube.com/watch?v=${manifest.videoId}")
             .build()

@@ -21,6 +21,13 @@ import video_streaming.UmpPartId.UMPPartId
  * ```
  */
 class UmpParser(private var buf: ByteArray) {
+    // (v1.14.3 Stage V, item 58d) TAG for consistency with the rest
+    // of the SABR layer. No log is added: the spec names no log for
+    // this file, and no speculative logging is added in this pass.
+    companion object {
+        private const val TAG = "UmpParser"
+    }
+
     private var position = 0
 
     /**

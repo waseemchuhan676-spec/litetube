@@ -8,14 +8,27 @@
  * - PoToken: uses LiteTube's Phase 1 `PoTokenGenerator` (an object, not a
  *   class). `getCachedWebClientPoToken()` returns a raw token String ("" when
  *   none/expired) instead of a PoTokenResult, and `getWebClientPoToken(videoId)`
- *   returns the same raw String; both call sites wrap it with
- *   `ByteString.copyFrom(token.toByteArray())`, mirroring upstream's
- *   `ByteString.copyFrom(streamingDataPoToken.toByteArray())` (LibreTube's
- *   streamingDataPoToken IS that same raw string — see its PoTokenGenerator,
- *   `PoTokenResult(visitorData, poToken, poToken)`). Made public in
- *   PoTokenGenerator.kt in Stage 3 (it was private when this file was staged).
+ *   returns the same raw String. (v1.14.3 Stage I, D1) That string is a
+ *   base64url encoding of the raw token bytes (PoTokenWebView's
+ *   `u8ToBase64`), so BOTH call sites base64url-decode it (pad first,
+ *   fork `padBase64` style) and send the DECODED bytes — the fork does
+ *   the same and upstream's UTF-8-of-the-string form is wrong for this
+ *   client. Decode failure logs and falls back to UTF-8 bytes once.
+ *   Made public in PoTokenGenerator.kt in Stage 3 (it was private when
+ *   this file was staged).
+ * - (v1.14.3 Stage III) Manifest/chunk-source hardening support:
+ *   per-format downloaded-segment cap 64 (D8), init segment returned
+ *   for a segment-0 request regardless of its stored sequence number,
+ *   thread-safe init-segment / metadata-duration snapshots for the
+ *   chunk source's init watchdog and duration reconciliation, and a
+ *   public fatal-error accessor so the chunk source can surface a
+ *   dead session through maybeThrowError.
+ */
+package com.litetube.app.sabr.parser
  * - `LibreTubeApp.instance` -> LiteTube's `LiteTubeApp.instance` (same shape:
- *   Application singleton), for the bandwidth meter and the HDR check.
+ *   Application singleton), for the HDR check. (The bandwidth meter that
+ *   used to live here is gone in v1.14.3 Stage I — see the EWMA note in
+ *   the class body.)
  * - `DisplayHelper.supportsHdr` -> local `supportsHdr()` below (default
  *   display's HdrCapabilities via DisplayManager; false on any failure).
  *   LiteTube has no DisplayHelper.
@@ -33,23 +46,25 @@
  *   parses UMP parts incrementally as they arrive (64 KiB reads, complete
  *   parts processed at once, at most one incomplete part buffered). Peak
  *   memory is one part + one chunk, never the whole batch. The peek helpers
- *   (`readVarintAt` / `partLengthAt`) replicate UmpParser's varint scheme
- *   exactly and never consume bytes, so an incomplete part stays buffered
- *   verbatim. Everything else — the single-thread dispatcher + runBlocking
- *   shape, the visionOS User-Agent + StreamerContext.client_info, the
- *   deliberate throw on ReloadPlayerResponse, the one attestation
- *   regeneration — is upstream verbatim.
+ *   (`readVarintAt` / `partLengthAt`, now in UmpStreamFramer.kt) replicate
+ *   UmpParser's varint scheme exactly and never consume bytes, so an
+ *   incomplete part stays buffered verbatim. Everything else — the
+ *   single-thread dispatcher + runBlocking shape, the visionOS User-Agent +
+ *   StreamerContext.client_info — is upstream verbatim; the deliberate
+ *   throw on ReloadPlayerResponse and the one attestation regeneration
+ *   are NOT (v1.14.3 Stage I replaced them with the reloader hot-swap
+ *   and the 3-strike regen bound — see media() and processPart).
  */
 package com.litetube.app.sabr.parser
 
 import android.content.Context
 import android.hardware.display.DisplayManager
+import android.util.Base64
 import android.util.Log
 import android.view.Display
 import androidx.annotation.OptIn
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
 import com.litetube.app.sabr.manifest.Representation
 import com.litetube.app.sabr.manifest.SabrManifest
 import com.google.protobuf.ByteString
@@ -65,7 +80,6 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
-import org.brotli.dec.BrotliInputStream
 import video_streaming.BufferedRangeOuterClass.BufferedRange
 import video_streaming.ClientAbrStateOuterClass.ClientAbrState
 import video_streaming.FormatInitializationMetadataOuterClass.FormatInitializationMetadata
@@ -84,13 +98,72 @@ import video_streaming.StreamerContextOuterClass.StreamerContext
 import video_streaming.StreamerContextOuterClass.StreamerContext.SabrContext
 import video_streaming.UmpPartId.UMPPartId
 import video_streaming.VideoPlaybackAbrRequestOuterClass.VideoPlaybackAbrRequest
-import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.FilterInputStream
 import java.io.IOException
 import java.io.InputStream
 import java.time.Instant
-import java.util.zip.GZIPInputStream
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 import kotlin.math.max
+
+/**
+ * (v1.14.3 Stage I, spec item 10) Typed HTTP failure from a SABR POST,
+ * so the error classification (Stage III/IV) can tell a 403 from any
+ * other HTTP failure instead of substring-matching a message.
+ */
+class SabrHttpException(val code: Int) : Exception("HTTP request failed: $code")
+
+/**
+ * (v1.14.3 Stage I, spec items 8/18) Named protocol violation inside
+ * the SABR session (bad redirect, media for an uninitialised itag,
+ * length mismatch, unsupported compression, ...). Carries a specific
+ * message instead of an NPE or a bare Exception.
+ */
+class SabrProtocolException(message: String) : Exception(message)
+
+/**
+ * (v1.14.3 Stage I, spec item 7) Fresh SABR session info for a
+ * RELOAD_PLAYER_RESPONSE hot-swap: a new streaming URL, a new
+ * ustreamer config and a new poToken (raw bytes), for the same video.
+ * Set by the repository (Stage II); this client only consumes it.
+ */
+data class ReloadedSabrInfo(
+    val url: String,
+    val ustreamerConfig: ByteArray,
+    val poToken: ByteArray,
+) {
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is ReloadedSabrInfo) return false
+        return url == other.url &&
+            ustreamerConfig.contentEquals(other.ustreamerConfig) &&
+            poToken.contentEquals(other.poToken)
+    }
+
+    override fun hashCode(): Int {
+        var result = url.hashCode()
+        result = 31 * result + ustreamerConfig.contentHashCode()
+        result = 31 * result + poToken.contentHashCode()
+        return result
+    }
+}
+
+/**
+ * (v1.14.3 Stage I, spec item 7) The provider a [SabrClient] calls on
+ * a RELOAD_PLAYER_RESPONSE part to re-resolve the video's SABR info.
+ * Set once via [SabrClient.setInfoReloader] (by YoutubeRepository
+ * init, Stage II); null until then, in which case a reload is fatal
+ * exactly as in v1.14.0–v1.14.2.
+ */
+typealias SabrInfoReloader = suspend (videoId: String) -> ReloadedSabrInfo?
+
+/**
+ * Control-flow marker: a RELOAD_PLAYER_RESPONSE part arrived while a
+ * reloader is set and budget remains. Caught inside [SabrClient.media],
+ * never shown to the player.
+ */
+internal class ReloadRequestedException : Exception("Server requested player reload")
 
 class PlaybackRequest(
     /* Format for which new media data is being requested */
@@ -138,9 +211,23 @@ data class Segment(
 }
 
 /**
- * An initialized format within a video stream.
+ * (v1.14.3 Stage V, item 59) Diagnostic snapshot of the current
+ * SABR session for MainActivity's error detail line and hidden
+ * long-press debug line. Itags, the effective segment compression
+ * algorithm name and the last served segment sequence only — no
+ * token, no URL, no media bytes. Every field is nullable: absent
+ * means unknown, never invented.
  */
-private data class InitializedFormat(
+data class SabrDebugInfo(
+    val videoItag: Int?,
+    val audioItag: Int?,
+    val compression: String?,
+    val lastSegmentSequence: Long?,
+)
+
+/**
+ * An initialized format within a video stream.
+ */private data class InitializedFormat(
     /** Identifier of the format. */
     val id: FormatId,
     /** Segments that have been downloaded for this format. */
@@ -158,6 +245,21 @@ private data class InitializedFormat(
 ) {
     /** Returns a list of all downloaded segments for the format. */
     fun getSegment(sequenceNumber: Long): Segment? {
+        // (v1.14.3 Stage III, item 40) A segment-0 request is always
+        // the init segment, regardless of the sequence number the
+        // server stamped on it — the chunk index does not count the
+        // init segment as segment 0, so a stored sequence number of
+        // e.g. 1 must not make the init segment unfindable.
+        if (sequenceNumber == 0L) {
+            val init = initSegment
+            if (init != null) {
+                // mark retrieved segment as buffered
+                bufferedSegments[sequenceNumber] = init.copy(data = mutableListOf())
+                return init
+            }
+            // No init segment (yet): fall through — a media segment
+            // numbered 0 may still have been downloaded.
+        }
         val segment = downloadedSegments.remove(sequenceNumber)
             ?: initSegment?.takeIf { it.sequenceNumber == sequenceNumber }
             ?: return null
@@ -175,7 +277,11 @@ private data class InitializedFormat(
                 //we found a discontinuity, create a new partition
                 acc.add(mutableListOf())
             }
-            acc.lastOrNull()!!.add(Pair(id, segment))
+            acc.lastOrNull()?.let { partition ->
+                partition.add(Pair(id, segment))
+            } ?: throw SabrProtocolException(
+                "SabrClient: buffered-range partition missing for itag=${id.itag}"
+            )
             acc
         }.map { partition ->
             val duration = partition.sumOf { it.second.duration }
@@ -204,12 +310,18 @@ class SabrClient private constructor(
     /** The URL pointing to the SABR/UMP stream. */
     var url: String,
     /** UStreamer configuration data. */
-    private val ustreamerConfig: ByteString,
+    // var, not val (v1.14.3 Stage I, item 7): a RELOAD hot-swap
+    // replaces the config in place along with the URL and poToken.
+    private var ustreamerConfig: ByteString,
 ) {
 
     /** Po (Proof of Origin) Token. */
     private var poToken: ByteString? = null
 
+    // @Volatile (v1.14.3 Stage III, item 45): set on the dispatcher
+    // thread in processPart, read from the player's loading thread by
+    // DefaultSabrChunkSource.maybeThrowError via getFatalError().
+    @Volatile
     private var fatalError: SabrError? = null
     private val dispatcher = Dispatchers.IO.limitedParallelism(1)
 
@@ -225,14 +337,34 @@ class SabrClient private constructor(
     )
 
     init {
+        // (v1.14.3 Stage V, item 59) A new session owns a fresh
+        // debug snapshot: a stale itag / compression / sequence
+        // from the previous video must never leak into this
+        // session's overlay detail line or debug line.
+        lastSelectedVideoItag = null
+        lastSelectedAudioItag = null
+        lastSegmentCompression = null
+        lastSegmentSequence = null
         // LiteTube's PoTokenGenerator returns the cached token as a String
         // ("" when there is none or it expired); upstream's PoTokenResult
         // carried the same raw string as streamingDataPoToken.
-        PoTokenGenerator.getCachedWebClientPoToken()
-            .takeIf { it.isNotEmpty() }
-            ?.let {
-                poToken = ByteString.copyFrom(it.toByteArray(Charsets.UTF_8))
-            }
+        //
+        // (v1.14.3 Stage I, D1/item 1) That string is a base64url
+        // encoding of the raw token bytes, so it is DECODED here (pad
+        // first, fork padBase64 style) instead of sending the UTF-8
+        // bytes of the string as v1.14.0–v1.14.2 did. Only the byte
+        // count and the encoding choice are logged — never the value.
+        val cached = PoTokenGenerator.getCachedWebClientPoToken()
+        if (cached.isNotEmpty()) {
+            val (bytes, encoding) = decodePoTokenBytes(cached)
+            poToken = ByteString.copyFrom(bytes)
+            Log.i(TAG, "SabrClient init: videoId=$videoId cachedPoToken=present bytes=${bytes.size} encoding=$encoding")
+        } else {
+            // (item 3) No cached token: the first fetchStreamData
+            // proactively mints one (see fetchStreamData) instead of
+            // sending the first request token-less.
+            Log.i(TAG, "SabrClient init: videoId=$videoId cachedPoToken=empty (proactive mint on first fetch)")
+        }
     }
 
     /**
@@ -246,6 +378,47 @@ class SabrClient private constructor(
     private val initializedFormats = mutableMapOf<Int, InitializedFormat>()
 
     /**
+     * (v1.14.3 Stage III, items 36/42) Thread-safe snapshots of
+     * per-format facts the chunk source needs from the player's
+     * loading thread. `initializedFormats` itself lives on the
+     * single-thread dispatcher and must not be read from another
+     * thread (a plain HashMap read racing a put can corrupt); these
+     * ConcurrentHashMaps are written on the dispatcher in processPart
+     * and read from DefaultSabrChunkSource.onChunkLoadCompleted.
+     * Values only: no token, no URL, no media bytes.
+     */
+    /** itag -> FORMAT_INITIALIZATION_METADATA endTimeMs. */
+    private val metadataDurationsMs = ConcurrentHashMap<Int, Long>()
+    /** itag -> short init-segment description (bytes + first bytes hex). */
+    private val initSegmentDescriptions = ConcurrentHashMap<Int, String>()
+
+    /**
+     * (item 45) The session-level fatal error, if the server killed
+     * the session (SABR_ERROR part). Null while the session is alive.
+     * Read by DefaultSabrChunkSource.maybeThrowError so a dead session
+     * surfaces even when no segment fetch is in flight (getNextSegment
+     * already throws the same error when it is called).
+     */
+    fun getFatalError(): SabrError? = fatalError
+
+    /**
+     * (item 36) The FORMAT_INITIALIZATION_METADATA endTimeMs for
+     * [itag], or null when the format was never initialised. One of
+     * the three duration sources the chunk source reconciles the
+     * period duration against after the init chunk completes.
+     */
+    fun getMetadataDurationMs(itag: Int): Long? = metadataDurationsMs[itag]
+
+    /**
+     * (item 42) A short description of the init segment received for
+     * [itag] (`initBytes=<n> initSeq=<n> firstBytes=<hex>`), or null
+     * when no init segment arrived — the chunk source puts it in the
+     * init-watchdog fatal error so logcat shows what the extractor
+     * was given to parse an index from.
+     */
+    fun describeInitSegment(itag: Int): String? = initSegmentDescriptions[itag]
+
+    /**
      * Partial segments that are being processed.
      *
      * Segments are stored here temporarily until they are fully processed.
@@ -254,6 +427,11 @@ class SabrClient private constructor(
 
     /** HTTP Client for requesting UMP data. */
     private val client: OkHttpClient = OkHttpClient.Builder()
+        // (v1.14.3 Stage I, item 23) Explicit timeouts, matching the
+        // direct-URL client pattern: a stalled SABR POST must fail
+        // loudly instead of hanging the loader thread forever.
+        .connectTimeout(SABR_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        .readTimeout(SABR_TIMEOUT_MS, TimeUnit.MILLISECONDS)
         .addInterceptor { chain ->
             val request = chain.request().newBuilder()
                 .addHeader("Content-Type", CONTENT_TYPE)
@@ -312,8 +490,83 @@ class SabrClient private constructor(
      **/
     var lastActionMs: Long? = null
 
+    // ---- (v1.14.3 Stage I) hardening state ----
 
-    private val bandwidthEstimator = DefaultBandwidthMeter.getSingletonInstance(LiteTubeApp.instance)
+    /** Redirects followed this session (D3: cap 3, reset on a media-bearing response). */
+    private var redirectCount = 0
+
+    /** RELOAD hot-swaps performed this session (item 7: max 2). */
+    private var reloadCount = 0
+
+    /** Consecutive status-2 (attestation-pending) responses with no media (item 4: throw at 3). */
+    private var consecutiveAttestationPending = 0
+
+    /** An unknown StreamProtectionStatus was seen on the last response (item 5). */
+    private var unknownProtectionStatusSeen = false
+
+    /** The next request must force a token regen (item 5). */
+    private var forceTokenRegenNextRequest = false
+
+    /** The one-shot proactive mint (item 3) has been attempted. */
+    private var proactiveMintAttempted = false
+
+    /** The "SABR session dead" line (item 25) has been logged. */
+    private var fatalErrorLogged = false
+
+    /** The batch currently being read carried MEDIA bytes (item 8: redirect reset). */
+    private var batchHadMedia = false
+
+    /**
+     * EWMA bitrate (bits/s) from ACTUAL SABR fetch bytes/time (item 23),
+     * sent as ClientAbrState.bandwidth_estimate. 0 until the first fetch
+     * completes. The old DefaultBandwidthMeter singleton is NOT used
+     * here: it measures the in-memory reads SabrDataSource serves, which
+     * is not a network estimate at all.
+     */
+    private var bandwidthEstimateBps: Long = 0L
+    private var bandwidthEstimateLogged = false
+
+    /**
+     * Counts the bytes of one SABR response body and folds the
+     * bytes/time sample into [bandwidthEstimateBps] when the stream
+     * closes (item 23). Wraps the response body stream returned by
+     * [fetchStreamData]; media() closes it via `use`.
+     */
+    private inner class CountingInputStream(
+        source: InputStream,
+        private val startedAtMs: Long,
+    ) : FilterInputStream(source) {
+        private var bytesRead: Long = 0L
+
+        override fun read(): Int = super.read().also { if (it != -1) bytesRead++ }
+
+        override fun read(b: ByteArray, off: Int, len: Int): Int =
+            super.read(b, off, len).also { if (it > 0) bytesRead += it }
+
+        override fun close() {
+            try {
+                super.close()
+            } finally {
+                updateBandwidthEstimate(bytesRead, System.currentTimeMillis() - startedAtMs)
+            }
+        }
+    }
+
+    private fun updateBandwidthEstimate(bytes: Long, elapsedMs: Long) {
+        if (bytes <= 0 || elapsedMs <= 0) return
+        val sampleBps = bytes * 1000L / elapsedMs
+        bandwidthEstimateBps = if (bandwidthEstimateBps == 0L) {
+            sampleBps
+        } else {
+            // EWMA, alpha 1/8: steady enough to report, fast enough to
+            // track a real change in the connection.
+            (bandwidthEstimateBps * 7 + sampleBps) / 8
+        }
+        if (!bandwidthEstimateLogged) {
+            bandwidthEstimateLogged = true
+            Log.d(TAG, "bandwidth estimate: first sample ${bandwidthEstimateBps} bps ($bytes bytes in ${elapsedMs}ms)")
+        }
+    }
 
     /**
      * LiteTube equivalent of LibreTube's `DisplayHelper.supportsHdr`: true
@@ -342,7 +595,31 @@ class SabrClient private constructor(
             audioFormat = representation
         } else if (MimeTypes.isVideo(representation.format.containerMimeType)) {
             videoFormat = representation
+        } else {
+            // (v1.14.3 Stage III, item 35) A representation that is
+            // neither audio nor video (unknown/null container mime,
+            // unclassifiable codec) is ignored by selection — say so
+            // loudly instead of silently dropping it, or a video
+            // with no playable rendition looks like a network error.
+            Log.w(
+                TAG,
+                "selectFormat: representation matches neither audio nor video " +
+                    "(itag=${representation.sabrFormat.itag} " +
+                    "containerMimeType=${representation.format.containerMimeType} " +
+                    "sampleMimeType=${representation.format.sampleMimeType} " +
+                    "codecs=${representation.format.codecs}); ignoring"
+            )
         }
+
+        // (v1.14.3 Stage I, item 22) Which formats the session is
+        // actually requesting — the first thing logcat needs when a
+        // video plays the wrong rendition or none at all.
+        Log.i(TAG, "selectFormat: videoItag=${videoFormat?.sabrFormat?.itag} audioItag=${audioFormat?.sabrFormat?.itag}")
+        // (v1.14.3 Stage V, item 59) Keep the debug snapshot
+        // current: the overlay detail line and the hidden debug line
+        // read the selected itags from it.
+        lastSelectedVideoItag = videoFormat?.sabrFormat?.itag
+        lastSelectedAudioItag = audioFormat?.sabrFormat?.itag
     }
 
     /**
@@ -356,13 +633,23 @@ class SabrClient private constructor(
     /**
      * Returns the segment specified in [playbackRequest].
      * Segments are usually of a length between 2 and 10 seconds.
+     *
+     * (v1.14.3 Stage I, item 15) Never returns null: a batch that
+     * contained no segment for the requested sequence throws a named
+     * exception instead of handing null into the `!!` in SabrDataSource.
      */
-    fun getNextSegment(playbackRequest: PlaybackRequest): Segment? {
-        if (fatalError != null) {
-            throw Exception("SABR error: ${fatalError!!.type}")
+    fun getNextSegment(playbackRequest: PlaybackRequest): Segment {
+        val fatal = fatalError
+        if (fatal != null) {
+            throw Exception("SABR error: ${fatal.type}")
         }
         val itag = playbackRequest.format.itag
 
+        // (v1.14.3 Stage III, item 43) Diagnostic-only: JVM asserts
+        // are disabled in release builds, so this never guards
+        // anything on a phone — it only fires under a local JVM test
+        // run. The real guard is the segmentCount / endOfStream
+        // handling in DefaultSabrChunkSource.getNextChunk.
         // the player should never request data past the end of the stream
         assert(
             playbackRequest.playerPosition < (initializedFormats[itag]?.duration ?: Long.MAX_VALUE)
@@ -384,6 +671,12 @@ class SabrClient private constructor(
                     // remove segments that where downloaded, but never requested by the player
                     // (e.g. due to seeking), to avoid keeping them around forever and thus leaking memory
                     format?.downloadedSegments?.clear()
+                    // (v1.14.3 Stage I, item 19) Drop half-assembled
+                    // partials for THIS format too — the fresh fetch
+                    // below re-sends them. Per-format on purpose: the
+                    // other format's in-flight partial belongs to a
+                    // later batch and must survive.
+                    partialSegments.entries.removeAll { it.value.header.formatId.itag == itag }
 
                     // fetch new data
                     media(playbackRequest)
@@ -394,7 +687,17 @@ class SabrClient private constructor(
                     initializedFormats.keys.retainAll { audioFormat?.sabrFormat?.itag == it || videoFormat?.sabrFormat?.itag == it }
                 }
                 format = format ?: initializedFormats[itag]
-                return@withContext format?.getSegment(playbackRequest.segment)
+                // (item 15) Defence log kept even though the throw below
+                // makes it unreachable in the normal flow.
+                val segment = format?.getSegment(playbackRequest.segment)
+                if (segment == null) {
+                    Log.e(TAG, "getNextSegment: batch contained no segment ${playbackRequest.segment} for itag $itag")
+                    throw Exception("SABR batch contained no segment ${playbackRequest.segment} for itag $itag")
+                }
+                // (v1.14.3 Stage V, item 59) Last served segment, for
+                // the hidden debug line's `seg <seq>`.
+                lastSegmentSequence = segment.sequenceNumber
+                return@withContext segment
             }
         }
     }
@@ -404,113 +707,121 @@ class SabrClient private constructor(
      * Extracts the raw media data from the stream.
      *
      * The data is returned as a pair of lists: (audio segments, video segments).
+     *
+     * (v1.14.3 Stage I, items 7/14) The fetch+parse of one batch lives
+     * in [fetchAndParseBatch]; this loop only adds the RELOAD hot-swap:
+     * on a ReloadPlayerResponse the reloader (if set and budget
+     * remains) re-resolves the video's SABR info, the session
+     * hot-swaps url + ustreamerConfig + poToken, clears the SABR
+     * contexts, KEEPS requestNumber/playbackCookie, and retries the
+     * in-flight request in place. Any throw out of here clears
+     * [partialSegments] (try/finally) so a half-assembled segment can
+     * never be resumed against a different batch.
      */
     private suspend fun media(playbackRequest: PlaybackRequest) {
-        // STREAMING READ (LiteTube change, see the file header): upstream
-        // buffered the whole response with response.body.bytes() before
-        // parsing. A 4K SABR batch is 50-150 MB; here the response is read
-        // in 64 KiB chunks and each UMP part is processed as soon as it is
-        // complete, so the pending buffer holds at most one incomplete part
-        // plus one read chunk — never the whole batch.
-        fetchStreamData(playbackRequest, audioFormat, videoFormat).use { stream ->
-            var pending = ByteArray(0)
-            val chunk = ByteArray(STREAM_READ_CHUNK_SIZE)
-
+        var completed = false
+        try {
             while (true) {
-                pending = drainCompleteParts(pending)
-
-                val read = stream.read(chunk)
-                if (read == -1) break
-                if (read == 0) continue
-
-                val grown = pending.copyOf(pending.size + read)
-                chunk.copyInto(grown, pending.size, 0, read)
-                pending = grown
+                try {
+                    fetchAndParseBatch(playbackRequest)
+                    completed = true
+                    return
+                } catch (e: ReloadRequestedException) {
+                    val reloader = infoReloader
+                    if (reloader == null) {
+                        Log.w(TAG, "media: server requested player reload but no info reloader is set; failing")
+                        throw Exception("Server requested player reload")
+                    }
+                    if (reloadCount >= MAX_RELOADS_PER_SESSION) {
+                        Log.w(TAG, "media: server requested player reload but budget spent ($reloadCount/$MAX_RELOADS_PER_SESSION)")
+                        throw Exception("Server requested player reload")
+                    }
+                    reloadCount++
+                    Log.i(TAG, "media: server requested player reload ($reloadCount/$MAX_RELOADS_PER_SESSION), re-fetching SABR info for $videoId")
+                    val reloaded = try {
+                        reloader(videoId)
+                    } catch (re: Exception) {
+                        Log.e(TAG, "media: info reloader failed", re)
+                        throw Exception("Server requested player reload")
+                    } ?: run {
+                        Log.w(TAG, "media: info reloader returned null for $videoId")
+                        throw Exception("Server requested player reload")
+                    }
+                    // Hot-swap: new endpoint + config + token. The
+                    // requestNumber and playbackCookie are deliberately
+                    // KEPT (the server's session continues); the SABR
+                    // contexts belong to the old config and go, as do
+                    // half-assembled partials from the aborted batch —
+                    // the retry re-sends them.
+                    url = reloaded.url
+                    ustreamerConfig = ByteString.copyFrom(reloaded.ustreamerConfig)
+                    poToken = ByteString.copyFrom(reloaded.poToken)
+                    sabrContexts.clear()
+                    activeSabrContexts.clear()
+                    partialSegments.clear()
+                    Log.i(
+                        TAG,
+                        "media: hot-swapped SABR info (new url host=${hostOf(url)}, " +
+                            "ustreamerConfig=${reloaded.ustreamerConfig.size} bytes, " +
+                            "poToken=${reloaded.poToken.size} bytes); keeping requestNumber=$requestNumber"
+                    )
+                    // Loop retries the in-flight request in place.
+                }
             }
-
-            pending = drainCompleteParts(pending)
-
-            assert(pending.isEmpty()) { "Parser has left-over data" }
+        } finally {
+            if (!completed) partialSegments.clear()
         }
     }
 
     /**
-     * Parses and processes every complete UMP part in [pending], returning
-     * the leftover bytes of the first incomplete part (empty when the buffer
-     * ends exactly on a part boundary). A part is only parsed once its full
-     * length is buffered, as computed by [partLengthAt] — an incomplete part
-     * stays buffered verbatim.
-     */
-    private fun drainCompleteParts(pending: ByteArray): ByteArray {
-        var buffer = pending
-        while (true) {
-            val partLength = partLengthAt(buffer, 0) ?: return buffer
-            if (buffer.size < partLength) return buffer
-            val part = UmpParser(buffer.copyOfRange(0, partLength)).readPart()
-                ?: throw IllegalStateException("SabrClient: failed to parse a complete UMP part")
-            processPart(part)
-            buffer = buffer.copyOfRange(partLength, buffer.size)
-        }
-    }
-
-    /**
-     * Total length in bytes of the UMP part starting at [offset] in [bytes],
-     * or null when the part's header (type/size varints) is not fully
-     * buffered yet.
+     * One fetch + incremental UMP parse of a single SABR batch.
      *
-     * @throws IllegalStateException if the part claims a length that cannot
-     * be held (corrupt stream) instead of buffering forever.
+     * STREAMING READ (LiteTube change, see the file header): upstream
+     * buffered the whole response with response.body.bytes() before
+     * parsing. A 4K SABR batch is 50-150 MB; here the response is read
+     * in 64 KiB chunks and each UMP part is processed as soon as it is
+     * complete, so the pending buffer holds at most one incomplete part
+     * plus one read chunk — never the whole batch. Framing lives in
+     * [UmpStreamFramer] (amortised-growth buffer; the round-1 framing
+     * fix is exact there).
      */
-    private fun partLengthAt(bytes: ByteArray, offset: Int): Int? {
-        // UMP part wire format: varint(part type) varint(data length) data.
-        // The FIRST varint is the type, the SECOND varint's VALUE is the
-        // data length — do not mix them up: using the type value as the
-        // length desyncs the whole stream (the part is sliced at the wrong
-        // boundary, following parts parse from mid-payload, and the segment
-        // bytes fed to ExoPlayer are garbage -> code 3003
-        // UnrecognizedInputFormatException on the phone, 8 Dec 2026).
-        val (_, typeLen) = readVarintAt(bytes, offset) ?: return null
-        val (size, sizeLen) = readVarintAt(bytes, offset + typeLen) ?: return null
-        val total = typeLen.toLong() + sizeLen.toLong() + size.toLong()
-        if (total > Int.MAX_VALUE) {
-            throw IllegalStateException("SabrClient: UMP part too large: $total bytes")
+    private suspend fun fetchAndParseBatch(playbackRequest: PlaybackRequest) {
+        batchHadMedia = false
+        fetchStreamData(playbackRequest, audioFormat, videoFormat).use { stream ->
+            val framer = UmpStreamFramer()
+            val chunk = ByteArray(STREAM_READ_CHUNK_SIZE)
+            try {
+                while (true) {
+                    framer.drainParts(::processPart)
+
+                    val read = stream.read(chunk)
+                    if (read == -1) break
+                    if (read == 0) continue
+
+                    framer.feed(chunk, read)
+                }
+
+                framer.drainParts(::processPart)
+                // (item 14) A batch that ends mid-part is corrupt, not
+                // ignorable: finish() throws with the leftover count.
+                framer.finish()
+            } catch (e: IllegalStateException) {
+                // UMP framing failures (part too large, unparseable
+                // part, truncated batch / leftover bytes): log with the
+                // throwable, then let it propagate — never hand a
+                // half-parsed batch to the player.
+                Log.e(TAG, "media: UMP parse failure: ${e.message}", e)
+                throw e
+            }
         }
-        return total.toInt()
+        // (item 8 / D3) This response carried media: the current URL
+        // works, so the redirect counter resets.
+        if (batchHadMedia) redirectCount = 0
     }
 
-    /**
-     * Reads a UMP varint starting at [offset] in [bytes] without consuming
-     * anything: returns the value and the number of bytes it occupies, or
-     * null when the varint is not fully buffered yet. The decoding is
-     * identical to [UmpParser.readVarint] — keep the two in sync.
-     */
-    private fun readVarintAt(bytes: ByteArray, offset: Int): Pair<UInt, Int>? {
-        if (offset >= bytes.size) return null
-        val prefix = bytes[offset].toUByte()
-
-        // decode the size from the first 5 bits
-        // [0...4] bits corresponds to a size of 1...5 bytes
-        val varintSize = minOf(prefix.inv().countLeadingZeroBits(), 4) + 1
-        if (offset + varintSize > bytes.size) return null
-
-        var shift = 0
-        var result = 0u
-
-        if (varintSize != 5) {
-            shift = 8 - varintSize
-            // compute mask of prefix
-            val mask = (1u shl shift) - 1u
-            result = result or (prefix.toUInt() and mask)
-        }
-
-        for (i in 1 until varintSize) {
-            val byte = bytes[offset + i].toUInt()
-            result = result or (byte shl shift)
-            shift += 8
-        }
-
-        return result to varintSize
-    }
+    /** Host part of a URL for logs — never the full URL (item 8). */
+    private fun hostOf(rawUrl: String): String =
+        runCatching { android.net.Uri.parse(rawUrl).host }.getOrNull() ?: "unknown"
 
     /**
      * Fetches streaming data from the URL.
@@ -525,13 +836,54 @@ class SabrClient private constructor(
         videoFormat: Representation?,
     ): InputStream {
         backoffTime?.let { backoff ->
-            Log.i(TAG, "fetchStreamData: Waiting for ${backoff}ms before making a request")
+            // (v1.14.3 Stage I, item 9 / D2) The server's backoff is
+            // honoured, but never above the 30 s cap — above it the
+            // session fails loudly instead of stalling the player.
+            if (backoff > MAX_BACKOFF_MS) {
+                backoffTime = null
+                throw SabrProtocolException("SABR backoff ${backoff}ms exceeds cap ${MAX_BACKOFF_MS}ms")
+            }
+            Log.i(TAG, "fetchStreamData: honouring backoff ${backoff}ms before making a request")
             delay(backoff.toLong())
             backoffTime = null
         }
 
+        // (item 5) An unknown protection status on the last response
+        // forces a token-regen attempt on this request, via the same
+        // path as a status-2 regen. A failed regen keeps the old token.
+        if (forceTokenRegenNextRequest) {
+            forceTokenRegenNextRequest = false
+            try {
+                Log.i(TAG, "fetchStreamData: unknown protection status seen, forcing token regen")
+                generatePoToken(forceRefresh = true)?.let { poToken = it }
+            } catch (e: Exception) {
+                Log.w(TAG, "fetchStreamData: forced token regen failed (${e.message}), keeping previous token")
+            }
+        } else if (poToken == null && !proactiveMintAttempted) {
+            // (item 3) Proactive mint: the session started with no
+            // cached token, so mint one now — once per session — rather
+            // than sending the first request token-less and waiting for
+            // attestation-pending to tell us. Still empty after the
+            // mint: WARN with the videoId and proceed (soft-fail).
+            proactiveMintAttempted = true
+            poToken = generatePoToken()
+            if (poToken == null) {
+                Log.w(TAG, "fetchStreamData: no poToken available for videoId=$videoId, proceeding without one")
+            }
+        }
+
         val now = Instant.now().toEpochMilli()
-        val xtags = audioFormat?.formatId()?.xtags?.let { Xtags(it) }
+        // (item 21) A malformed xtags string must never break the
+        // request: fall back to no-xtags (DRC/voice-boost false) and
+        // log the itag.
+        val audioItag = audioFormat?.formatId()?.itag
+        val xtags = audioFormat?.formatId()?.xtags?.let { xtagsString ->
+            runCatching { Xtags(xtagsString) }.getOrNull().also {
+                if (it == null) {
+                    Log.w(TAG, "fetchStreamData: ignoring malformed xtags for itag=$audioItag")
+                }
+            }
+        }
 
         val playerTimeMs = playbackRequest.segmentStartTimeMs
         val clientState = ClientAbrState.newBuilder()
@@ -561,7 +913,10 @@ class SabrClient private constructor(
             .setDrcEnabled(audioFormat?.sabrFormat?.isDrc ?: false || xtags?.isDrcAudio() ?: false)
             .setEnableVoiceBoost(xtags?.isVoiceBoosted() ?: false)
             .setClientViewportIsFlexible(false)
-            .setBandwidthEstimate(bandwidthEstimator.bitrateEstimate)
+            // (item 23) EWMA from actual fetch bytes/time (0 until the
+            // first fetch completes) — not the DefaultBandwidthMeter
+            // singleton, which measures in-memory reads.
+            .setBandwidthEstimate(bandwidthEstimateBps)
             .setStickyResolution(max(videoFormat?.sabrFormat?.height ?: 0, 360))
             .setClientViewportHeight(max(videoFormat?.sabrFormat?.height ?: 0, 360))
             .setClientViewportWidth(max(videoFormat?.sabrFormat?.width ?: 0, 640))
@@ -597,6 +952,17 @@ class SabrClient private constructor(
             )
             .build()
 
+        // (item 22) Pre-POST line: request number, formats and token
+        // presence — the minimum needed to tell a token problem from a
+        // format problem in logcat. No token value, ever. Logged BEFORE
+        // the request is built, so `requestNumber` here is the rn the
+        // URL below will carry.
+        Log.i(
+            TAG,
+            "fetchStreamData: rn=$requestNumber videoItag=${videoFormat?.formatId()?.itag} " +
+                "audioItag=$audioItag poToken=${if (poToken != null) "present" else "empty"}"
+        )
+
         // ideally we would use HTTP3 here, like the official, however okhttp does not support it
         val request = Request.Builder()
             .url("$url&rn=${requestNumber++}")
@@ -607,20 +973,32 @@ class SabrClient private constructor(
             .build()
 
         lastRequestMs = Instant.now().toEpochMilli()
-        val response = client.newCall(request).execute()
+        val fetchStartedAtMs = System.currentTimeMillis()
+        val response = try {
+            client.newCall(request).execute()
+        } catch (e: IOException) {
+            Log.e(TAG, "fetchStreamData: SABR request failed", e)
+            throw e
+        }
         if (!response.isSuccessful) {
             Log.e(TAG, "fetchStreamData: Failed to fetch data (${response.code})")
             // The body is streamed, not consumed here: close the response
             // so the connection is released instead of leaking.
             response.close()
+            // (item 10) 403 is a typed exception so the error
+            // classification can tell it apart from other HTTP failures.
+            if (response.code == 403) throw SabrHttpException(403)
             throw Exception("HTTP request failed: ${response.code}")
         }
 
-        return response.body?.byteStream()
+        val bodyStream = response.body?.byteStream()
             ?: run {
                 response.close()
                 throw Exception("Empty SABR response body")
             }
+        // (item 23) Count the actual response bytes: closing this
+        // stream folds the bytes/time sample into the EWMA estimate.
+        return CountingInputStream(bodyStream, fetchStartedAtMs)
     }
 
     /**
@@ -650,11 +1028,25 @@ class SabrClient private constructor(
                     throw Exception("Header mismatch")
                 }
 
-                val format = initializedFormats[header.formatId.itag]!!
+                // (v1.14.3 Stage I, item 18) A MEDIA_HEADER for a format
+                // with no FORMAT_INITIALIZATION_METADATA is a named
+                // error, not an NPE — it means the server sent media
+                // before ever initialising the format.
+                val format = initializedFormats[header.formatId.itag]
+                    ?: throw SabrProtocolException(
+                        "SABR media for uninitialised itag=${header.formatId.itag} " +
+                            "seq=$sequenceNumber (MEDIA_HEADER before FORMAT_INITIALIZATION_METADATA)"
+                    )
 
                 if (format.downloadedSegments.containsKey(sequenceNumber)) {
                     Log.w(TAG, "processPart: Segment $sequenceNumber is already downloaded. Ignoring.")
                     return
+                }
+
+                // (item 20) A second header for the same in-flight
+                // partial overwrites it — loud, not silent.
+                if (partialSegments.containsKey(headerId)) {
+                    Log.w(TAG, "processPart: duplicate MEDIA_HEADER overwriting in-flight partial headerId=$headerId itag=${header.formatId.itag} seq=$sequenceNumber")
                 }
 
                 Log.v(TAG, "processPart: Enqueuing partial segment $headerId")
@@ -668,32 +1060,52 @@ class SabrClient private constructor(
 
             UMPPartId.MEDIA -> {
                 val parser = UmpParser(part.data)
-                val headerId = parser.readVarint()?.toInt()!!
+                // (item 18) A MEDIA part with no header id is malformed
+                // input, not a reason to NPE.
+                val headerId = parser.readVarint()?.toInt()
+                    ?: throw SabrProtocolException("SABR MEDIA part with empty payload (no header id)")
 
                 // repeated segment are skipped, when their header is found and their not added
                 // to the partial segment queue
                 val segment = partialSegments[headerId] ?: return
+                batchHadMedia = true
                 // (v1.14.2) No per-part decompression here: a gzip/brotli
                 // stream spans the whole segment, so it is decompressed
                 // once, at MEDIA_END, after the length check — see
                 // maybeDecompressSegment. (Upstream's TODO above this
                 // line is the same gap, unhandled there.)
                 segment.data.add(parser.data())
+                // (item 19) Throw as soon as the bytes so far exceed the
+                // header's contentLength — a duplicate MEDIA part for
+                // the same segment trips this immediately instead of
+                // waiting for MEDIA_END.
+                checkSegmentNotOverflowing(segment)
             }
 
             UMPPartId.MEDIA_END -> {
                 val parser = UmpParser(part.data)
-                val headerId = parser.readVarint()?.toInt()!!
-                val segment = partialSegments.remove(headerId) ?: return
+                // (item 18) As for MEDIA: an empty payload is a named
+                // error, not an NPE.
+                val headerId = parser.readVarint()?.toInt()
+                    ?: throw SabrProtocolException("SABR MEDIA_END part with empty payload (no header id)")
+                // (item 20) A MEDIA_END with no open segment is an
+                // orphan — log it with the header id and ignore it
+                // instead of silently returning.
+                val segment = partialSegments.remove(headerId) ?: run {
+                    Log.w(TAG, "processPart: MEDIA_END with no open segment headerId=$headerId (orphan, ignoring)")
+                    return
+                }
                 Log.v(TAG, "processPart: Dequeuing partial segment $headerId")
 
-                val segmentLength = segment.length()
-                if (segmentLength != segment.header.contentLength.toInt()) {
-                    Log.w(
-                        TAG,
-                        "processPart: Content length mismatch for segment $headerId: expected ${segment.header.contentLength}, got $segmentLength"
-                    )
-                    throw Exception("Content length mismatch")
+                // (item 11) The length check runs on the WIRE bytes —
+                // the header's contentLength is the compressed length —
+                // compared as Long, and only when the header carries
+                // the field at all.
+                try {
+                    checkSegmentLength(segment)
+                } catch (e: SabrProtocolException) {
+                    Log.w(TAG, "processPart: ${e.message}")
+                    throw e
                 }
 
                 // (v1.14.2) Decompress when the server sent this segment
@@ -717,18 +1129,78 @@ class SabrClient private constructor(
                     segment.data.add(decompressed)
                 }
 
-                val format = initializedFormats[segment.header.itag]!!
+                // (item 13 / D12) Never hand an empty segment to the
+                // player: a decompression that yields 0 bytes (or an
+                // empty segment at all) is a loud failure, not a
+                // 0-byte chunk for the extractor to choke on.
+                if (segment.length() == 0) {
+                    throw SabrProtocolException(
+                        "SABR segment decompressed to empty: itag=${segment.header.formatId.itag} " +
+                            "seq=${segment.sequenceNumber} init=${segment.header.isInitSeg}"
+                    )
+                }
+
+                // (item 18) As in MEDIA_HEADER: media for a format
+                // that was never initialised is a named error.
+                val format = initializedFormats[segment.header.itag]
+                    ?: throw SabrProtocolException(
+                        "SABR media for uninitialised itag=${segment.header.itag} " +
+                            "seq=${segment.sequenceNumber} (MEDIA_END before FORMAT_INITIALIZATION_METADATA)"
+                    )
                 format.downloadedSegments[segment.sequenceNumber] = segment
+
+                // (v1.14.3 Stage III, item 41 / D8) Cap the per-format
+                // downloaded-segment cache at 64 entries: a long video
+                // must not grow it without bound. Evict the oldest
+                // UNREQUESTED segment (anything still in the map was
+                // never asked for — getSegment removes on request).
+                while (format.downloadedSegments.size > MAX_DOWNLOADED_SEGMENTS) {
+                    val oldestSeq = format.downloadedSegments.keys.min()
+                    format.downloadedSegments.remove(oldestSeq)
+                    Log.i(
+                        TAG,
+                        "processPart: evicted oldest unrequested segment " +
+                            "seq=$oldestSeq itag=${segment.header.formatId.itag} " +
+                            "(downloadedSegments cap $MAX_DOWNLOADED_SEGMENTS)"
+                    )
+                }
 
                 if (segment.header.isInitSeg) {
                     format.initSegment = segment
+                    // (item 40) Log the init sequence number on
+                    // receipt: the chunk source's init watchdog and
+                    // the segment-0 lookup both depend on which
+                    // sequence number the server stamped the init
+                    // segment with, and it is not always 0.
+                    val initFirstBytes = segment.data.firstOrNull()?.take(16)
+                        ?.joinToString("") { "%02x".format(it.toInt() and 0xFF) }.orEmpty()
+                    Log.i(
+                        TAG,
+                        "processPart: init segment received itag=${segment.header.formatId.itag} " +
+                            "seq=${segment.sequenceNumber} bytes=${segment.length()} firstBytes=$initFirstBytes"
+                    )
+                    // (item 42) Snapshot for the chunk source's init
+                    // watchdog (read from the loading thread).
+                    initSegmentDescriptions[segment.header.formatId.itag] =
+                        "initBytes=${segment.length()} initSeq=${segment.sequenceNumber} " +
+                            "firstBytes=$initFirstBytes"
                 }
+
+                // Media arrived: the attestation-pending streak (item 4)
+                // and the unknown-status flag (item 5) are broken.
+                consecutiveAttestationPending = 0
+                unknownProtectionStatusSeen = false
             }
 
             UMPPartId.NEXT_REQUEST_POLICY -> {
                 val policy = NextRequestPolicy.parseFrom(part.data)
                 backoffTime = policy.backoffTimeMs
-                playbackCookie = policy.playbackCookie
+                // (item 9) Only overwrite the playback cookie when the
+                // policy actually carries one — an absent field must
+                // not clobber the cookie the session already has.
+                if (policy.hasPlaybackCookie()) {
+                    playbackCookie = policy.playbackCookie
+                }
             }
 
             UMPPartId.FORMAT_INITIALIZATION_METADATA -> {
@@ -750,10 +1222,29 @@ class SabrClient private constructor(
                     duration = duration
                 )
                 initializedFormats[itag] = format
+                // (v1.14.3 Stage III, item 36) Snapshot the metadata
+                // duration for the chunk source's period-duration
+                // reconciliation (read from the loading thread).
+                metadataDurationsMs[itag] = duration
             }
 
             UMPPartId.SABR_REDIRECT -> {
                 val redirect = SabrRedirect.parseFrom(part.data)
+                // (item 8 / D3) Redirects are capped at 3 per session
+                // and must stay on HTTPS *.googlevideo.com. Only the
+                // host is ever logged — never the full URL.
+                val host = hostOf(redirect.url)
+                val scheme = runCatching { android.net.Uri.parse(redirect.url).scheme }.getOrNull()
+                val hostOk = host == "googlevideo.com" || host.endsWith(".googlevideo.com")
+                if (scheme != "https" || !hostOk) {
+                    Log.e(TAG, "processPart: SABR redirect rejected (not HTTPS *.googlevideo.com): scheme=$scheme host=$host")
+                    throw SabrProtocolException("SABR redirect to disallowed host: $host")
+                }
+                redirectCount++
+                if (redirectCount > MAX_REDIRECTS_PER_SESSION) {
+                    throw SabrProtocolException("SABR redirect limit exceeded")
+                }
+                Log.i(TAG, "processPart: SABR redirect $redirectCount/$MAX_REDIRECTS_PER_SESSION host=$host")
                 url = redirect.url
             }
 
@@ -800,26 +1291,71 @@ class SabrClient private constructor(
             }
 
             UMPPartId.RELOAD_PLAYER_RESPONSE -> {
-                // this is called if the streams are expired or a new configuration feature needs to be set
-                // in either case, we purposefully crash the player here, as the first one is a rare edge-case
-                // and the second one cannot be handled
-                throw Exception("Server requested player reload")
+                // (item 7) The streams are expired or a new
+                // configuration feature needs to be set. v1.14.0–v1.14.2
+                // (and upstream LibreTube) deliberately crashed the
+                // player here. Now media() catches this marker and
+                // hot-swaps fresh SABR info in place when a reloader
+                // is set and budget remains; without a reloader (or
+                // with the budget spent) the throw below still ends
+                // the session exactly as before, and MainActivity's
+                // full re-resolve remains the fallback.
+                Log.i(TAG, "processPart: server requested player reload (attempt ${reloadCount + 1}/$MAX_RELOADS_PER_SESSION)")
+                throw ReloadRequestedException()
             }
 
             UMPPartId.STREAM_PROTECTION_STATUS -> {
                 val status = StreamProtectionStatus.parseFrom(part.data)
                 // https://github.com/coletdjnz/yt-dlp-dev/blob/5c0c2963396009a92101bc6e038b61844368409d/yt_dlp/extractor/youtube/_streaming/sabr/part.py
                 when (status.status) {
-                    1 -> Log.i(TAG, "processPart: [StreamProtectionStatus] OK")
+                    1 -> {
+                        Log.i(TAG, "processPart: [StreamProtectionStatus] OK")
+                        consecutiveAttestationPending = 0
+                        unknownProtectionStatusSeen = false
+                    }
                     2 -> {
-                        Log.i(TAG, "processPart: [StreamProtectionStatus] Attestation pending.")
-                        // try to regenerate the poToken for the next request
-                        poToken = generatePoToken()
+                        // (item 22) Attestation-pending is a warning,
+                        // not an info line.
+                        Log.w(TAG, "processPart: [StreamProtectionStatus] Attestation pending.")
+                        // (item 4) Regen is best-effort: the old token
+                        // is KEPT on any failure (never assign null),
+                        // and after 3 consecutive status-2 responses
+                        // with no media the session gives up.
+                        val previousToken = poToken
+                        try {
+                            generatePoToken(forceRefresh = true)?.let { poToken = it }
+                                ?: Log.w(TAG, "attestation regen failed (empty token), keeping previous token")
+                        } catch (e: Exception) {
+                            Log.w(TAG, "attestation regen failed (${e.message}), keeping previous token")
+                            poToken = previousToken
+                        }
+                        consecutiveAttestationPending++
+                        unknownProtectionStatusSeen = false
+                        if (consecutiveAttestationPending >= MAX_CONSECUTIVE_ATTESTATION_PENDING) {
+                            Log.e(TAG, "processPart: attestation pending $consecutiveAttestationPending times with no media, giving up")
+                            throw Exception("Attestation required")
+                        }
                     }
                     // we assume that we got an attestation pending warning before and already tried to regenerate the token,
                     // but it's not accepted, so we bail
-                    3 -> throw Exception("Attestation required")
-                    else -> Log.e(TAG, "processPart: Unknown StreamProtectionStatus (${status.status})")
+                    3 -> {
+                        // (item 6) Log at error level before throwing.
+                        Log.e(TAG, "processPart: [StreamProtectionStatus] Attestation required (status 3) for $videoId")
+                        throw Exception("Attestation required")
+                    }
+                    else -> {
+                        // (item 5) Unknown status: WARN with videoId +
+                        // status, force a token-regen attempt on the
+                        // next request; if it repeats on the next
+                        // response, the token path is dead — bail.
+                        Log.w(TAG, "processPart: Unknown StreamProtectionStatus (${status.status}) for $videoId")
+                        if (unknownProtectionStatusSeen) {
+                            Log.e(TAG, "processPart: Unknown StreamProtectionStatus repeated for $videoId")
+                            throw Exception("Attestation required")
+                        }
+                        unknownProtectionStatusSeen = true
+                        forceTokenRegenNextRequest = true
+                    }
                 }
             }
 
@@ -827,6 +1363,13 @@ class SabrClient private constructor(
                 val error = SabrError.parseFrom(part.data)
                 Log.e(TAG, "processPart: Received SABR error: ${error.type} (${error.code})")
                 fatalError = error
+                // (item 25) Log once, when the session dies: recovery
+                // is a fresh SabrClient (one is created per media
+                // source; MainActivity rebuild paths already do this).
+                if (!fatalErrorLogged) {
+                    fatalErrorLogged = true
+                    Log.e(TAG, "SABR session dead (fatalError=${error.type} code=${error.code})")
+                }
                 throw Exception("SABR error: ${error.type}")
             }
 
@@ -845,71 +1388,113 @@ class SabrClient private constructor(
      * throws instead of handing unknown bytes to the player. The
      * input is the CONCATENATED segment bytes — a gzip/brotli stream
      * spans the whole segment, so per-part decompression would fail.
+     *
+     * (v1.14.3 Stage I, item 12) The pure decision lives in
+     * [maybeDecompressData] (SabrSegmentCodec.kt): before the UNKNOWN
+     * passthrough it sniffs the gzip magic `1F 8B`, and a decompression
+     * failure falls back to the raw bytes only when they already look
+     * like a container. This wrapper only adds the logging (sizes,
+     * and the failure WITH its throwable).
      */
     private fun maybeDecompressSegment(segment: Segment): ByteArray? {
         val algorithm = segment.header.compressionAlgorithm
-        if (algorithm == CompressionType.UNKNOWN) return null
         val compressed = segment.data.fold(ByteArrayOutputStream()) { out, bytes ->
             out.write(bytes)
             out
         }.toByteArray()
-        val decompressed = when (algorithm) {
-            CompressionType.GZIP -> gunzip(compressed)
-            CompressionType.BROTLI -> brotli(compressed)
-            else -> throw Exception("Unsupported SABR media compression: $algorithm")
+        val decompressed = try {
+            maybeDecompressData(algorithm, compressed)
+        } catch (e: Exception) {
+            Log.e(TAG, "maybeDecompress: failed for itag=${segment.header.itag} seq=${segment.sequenceNumber} algorithm=$algorithm compressed=${compressed.size}", e)
+            throw e
         }
-        Log.i(TAG, "maybeDecompress: itag=${segment.header.itag} seq=${segment.sequenceNumber} init=${segment.header.isInitSeg} algorithm=$algorithm compressed=${compressed.size} -> decompressed=${decompressed.size}")
+        // (v1.14.3 Stage V, item 59) Record the effective segment
+        // compression for the debug snapshot: the header algorithm,
+        // except a flag-unset segment that actually gunzipped (the
+        // gzip-magic sniff) and a flag-unset passthrough (genuinely
+        // uncompressed). A flagged algorithm that failed to
+        // decompress but passed through on container magic still
+        // reports the flag — that is what the server said it was.
+        lastSegmentCompression = when {
+            decompressed != null && algorithm == CompressionType.UNKNOWN -> "gzip-sniffed"
+            algorithm == CompressionType.UNKNOWN -> "none"
+            else -> algorithm.name.lowercase()
+        }
+        if (decompressed == null) {
+            // Passthrough: either genuinely uncompressed, or
+            // decompression failed but the raw bytes already look like
+            // a container (see maybeDecompressData).
+            if (algorithm != CompressionType.UNKNOWN) {
+                Log.w(TAG, "maybeDecompress: itag=${segment.header.itag} seq=${segment.sequenceNumber} algorithm=$algorithm decompression failed, passing through raw bytes (container magic present)")
+            }
+            return null
+        }
+        if (algorithm == CompressionType.UNKNOWN) {
+            Log.i(TAG, "maybeDecompress: itag=${segment.header.itag} seq=${segment.sequenceNumber} init=${segment.header.isInitSeg} compression flag unset but gzip magic present, gunzipped compressed=${compressed.size} -> decompressed=${decompressed.size}")
+        } else {
+            Log.i(TAG, "maybeDecompress: itag=${segment.header.itag} seq=${segment.sequenceNumber} init=${segment.header.isInitSeg} algorithm=$algorithm compressed=${compressed.size} -> decompressed=${decompressed.size}")
+        }
         return decompressed
-    }
-
-    private fun gunzip(bytes: ByteArray): ByteArray {
-        try {
-            val output = ByteArrayOutputStream()
-            GZIPInputStream(ByteArrayInputStream(bytes)).use { input ->
-                val buffer = ByteArray(8192)
-                var read: Int
-                while (input.read(buffer).also { read = it } != -1) {
-                    output.write(buffer, 0, read)
-                }
-            }
-            return output.toByteArray()
-        } catch (e: IOException) {
-            throw Exception("Could not decompress gzip SABR media segment", e)
-        }
-    }
-
-    private fun brotli(bytes: ByteArray): ByteArray {
-        try {
-            val output = ByteArrayOutputStream()
-            BrotliInputStream(ByteArrayInputStream(bytes)).use { input ->
-                val buffer = ByteArray(8192)
-                var read: Int
-                while (input.read(buffer).also { read = it } != -1) {
-                    output.write(buffer, 0, read)
-                }
-            }
-            return output.toByteArray()
-        } catch (e: IOException) {
-            throw Exception("Could not decompress brotli SABR media segment", e)
-        }
     }
 
     /**
      * Generates new poToken using the set generator.
      *
      * NOTE: This should use the same client used for the requests made for the server
+     *
+     * (v1.14.3 Stage I, items 1/2) The minted string is a base64url
+     * encoding of the raw token bytes (D1), so it is decoded here —
+     * both this call site and the init cached-token path go through
+     * [decodePoTokenBytes]. [forceRefresh] is the attestation path:
+     * the cached token is invalidated BEFORE minting, and the log
+     * line names the regen. Only the byte count and the encoding
+     * choice are logged — never the token value.
      */
-    fun generatePoToken() : ByteString? {
+    fun generatePoToken(forceRefresh: Boolean = false): ByteString? {
+        if (forceRefresh) {
+            Log.i(TAG, "attestation regen: invalidated cached token, minting fresh")
+            PoTokenGenerator.invalidateCachedToken()
+        }
         // LiteTube's PoTokenGenerator returns the raw token String ("" when
         // minting failed); upstream's PoTokenResult.streamingDataPoToken was
         // the same raw string, wrapped with toByteArray() there too.
         val token = PoTokenGenerator.getWebClientPoToken(videoId)
-        if (token.isEmpty()) return null
-        return ByteString.copyFrom(token.toByteArray(Charsets.UTF_8))
+        if (token.isEmpty()) {
+            Log.w(TAG, "generatePoToken: empty (minting failed or no WebView) for $videoId forceRefresh=$forceRefresh")
+            return null
+        }
+        val (bytes, encoding) = decodePoTokenBytes(token)
+        Log.i(TAG, "generatePoToken: success bytes=${bytes.size} encoding=$encoding for $videoId forceRefresh=$forceRefresh")
+        return ByteString.copyFrom(bytes)
+    }
+
+    /**
+     * (D1) Base64url-decodes a poToken string into the raw bytes the
+     * protobuf field carries. The token as minted is unpadded
+     * base64url, so `=` padding is added first (fork `padBase64`
+     * style). On decode failure the UTF-8 bytes of the string are
+     * returned once, with a log — the session still goes out with a
+     * token instead of failing outright.
+     *
+     * Returns the bytes plus the encoding choice (`decoded` or
+     * `utf8-fallback`) for the per-session log.
+     */
+    private fun decodePoTokenBytes(token: String): Pair<ByteArray, String> {
+        val cleaned = token.trim()
+        return try {
+            val remainder = cleaned.length % 4
+            val padded = if (remainder == 0) cleaned else cleaned + "=".repeat(4 - remainder)
+            Base64.decode(padded, Base64.URL_SAFE) to "decoded"
+        } catch (e: IllegalArgumentException) {
+            Log.w(TAG, "decodePoTokenBytes: base64url decode failed (${e.message}), falling back to UTF-8 bytes")
+            cleaned.toByteArray(Charsets.UTF_8) to "utf8-fallback"
+        }
     }
 
     companion object {
-        private const val TAG = "SabrStream"
+        // (v1.14.3 Stage I, item 22) One TAG for the whole SABR layer:
+        // was "SabrStream" here; SabrDataSource uses this same constant.
+        const val TAG = "SabrClient"
         private const val CONTENT_TYPE = "application/x-protobuf"
         private const val ENCODING = "identity"
         private const val ACCEPT = "application/vnd.yt-ump"
@@ -922,5 +1507,78 @@ class SabrClient private constructor(
         // Read chunk for the streaming UMP parse in media(): large enough
         // to hold several small parts per read, small enough to stay cheap.
         private const val STREAM_READ_CHUNK_SIZE = 64 * 1024
+
+        /** (item 9 / D2) Server backoff above this is a failure, not a delay. */
+        private const val MAX_BACKOFF_MS = 30_000
+
+        /** (item 8 / D3) SABR redirects allowed per session. */
+        private const val MAX_REDIRECTS_PER_SESSION = 3
+
+        /** (item 7) RELOAD hot-swaps allowed per session. */
+        private const val MAX_RELOADS_PER_SESSION = 2
+
+        /** (item 41 / D8) Downloaded segments kept per format. */
+        private const val MAX_DOWNLOADED_SEGMENTS = 64
+
+        /** (item 4) Consecutive status-2 responses with no media before giving up. */
+        private const val MAX_CONSECUTIVE_ATTESTATION_PENDING = 3
+
+        /** (item 23) Connect/read timeout for the SABR OkHttp client. */
+        private const val SABR_TIMEOUT_MS = 30_000L
+
+        /**
+         * (item 7) The info reloader, set once by YoutubeRepository
+         * init (Stage II). Null until then — a reload without it is
+         * fatal, exactly as in v1.14.0–v1.14.2.
+         */
+        @Volatile
+        private var infoReloader: SabrInfoReloader? = null
+
+        fun setInfoReloader(reloader: SabrInfoReloader) {
+            if (infoReloader != null) {
+                Log.w(TAG, "setInfoReloader: reloader already set, ignoring second set")
+                return
+            }
+            infoReloader = reloader
+        }
+
+        /** Test-only reset for the set-once reloader. */
+        internal fun resetInfoReloaderForTest() {
+            infoReloader = null
+        }
+
+        /**
+         * (v1.14.3 Stage V, item 59) Last-known facts of the current
+         * SABR session for MainActivity's error detail line and the
+         * hidden long-press debug line. Itags, algorithm name and
+         * sequence only — no token, no URL, no media bytes. Written
+         * on the dispatcher / loading threads (selectFormat,
+         * getNextSegment, maybeDecompressSegment), read on the main
+         * thread; @Volatile single values are enough for a
+         * diagnostic snapshot. Reset in init so one session never
+         * leaks into the next; the last session wins if two clients
+         * are ever alive at once (Activity + background service),
+         * which is acceptable for a debug line.
+         */
+        @Volatile
+        var lastSelectedVideoItag: Int? = null
+        @Volatile
+        var lastSelectedAudioItag: Int? = null
+        @Volatile
+        var lastSegmentCompression: String? = null
+        @Volatile
+        var lastSegmentSequence: Long? = null
+
+        /**
+         * The current debug snapshot, or null when nothing has been
+         * selected yet (no itag to report — the overlay/debug line
+         * omit the SABR tail entirely instead of inventing one).
+         */
+        fun lastDebugInfo(): SabrDebugInfo? {
+            val video = lastSelectedVideoItag
+            val audio = lastSelectedAudioItag
+            if (video == null && audio == null) return null
+            return SabrDebugInfo(video, audio, lastSegmentCompression, lastSegmentSequence)
+        }
     }
 }

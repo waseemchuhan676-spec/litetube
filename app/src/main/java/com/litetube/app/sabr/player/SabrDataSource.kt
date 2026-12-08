@@ -40,21 +40,47 @@ class SabrDataSource(
     }
 
     override fun open(dataSpec: DataSpec): Long {
-        val playbackRequest = dataSpec.customData as PlaybackRequest?
+        // (v1.14.3 Stage I, item 15) getNextSegment never returns null
+        // now, so the `!!` on it is gone; a missing PlaybackRequest is
+        // a named failure, not an NPE.
+        val playbackRequest = dataSpec.customData as? PlaybackRequest
+            ?: throw IOException("Sabr segment load failed: missing PlaybackRequest")
 
         transferInitializing(dataSpec)
         transferStarted(dataSpec)
         val segment = try {
-            sabrClient.getNextSegment(playbackRequest!!)!!
+            sabrClient.getNextSegment(playbackRequest)
         } catch (e: Exception) {
+            // (v1.14.3 Stage III, item 44) Pass the throwable on the
+            // Log.e — the message alone was losing the cause chain.
             Log.e(
-                SabrClient::class.java.name,
-                "open: failed to get segment ${playbackRequest!!.segment} for ${playbackRequest.format.itag}: $e"
+                SabrClient.TAG,
+                "open: failed to get segment ${playbackRequest.segment} for ${playbackRequest.format.itag}: $e",
+                e
             )
             // Preserve the SABR exception as the cause (upstream threw a
             // bare IOException()): the player error UI needs the real cause
             // to tell a SABR error / attestation failure / reload apart.
             throw IOException("Sabr segment load failed: ${e.message}", e)
+        }
+
+        // (v1.14.3 Stage III, item 44 / D12) Never return a 0-byte
+        // chunk to the player: an empty segment is a loud failure,
+        // not an empty read for the extractor to choke on. (The
+        // client already throws on an empty segment after
+        // decompression; this is the defence at the data-source
+        // boundary for any other path that yields one.)
+        if (segment.length() == 0) {
+            Log.w(
+                SabrClient.TAG,
+                "open: empty segment itag=${segment.header.itag} " +
+                    "seq=${segment.header.sequenceNumber} init=${segment.header.isInitSeg}; " +
+                    "refusing to return a 0-byte chunk"
+            )
+            throw IOException(
+                "SABR segment is empty: itag=${segment.header.itag} " +
+                    "seq=${segment.header.sequenceNumber}"
+            )
         }
 
         // (v1.14.2) Diagnostic: the first bytes actually handed to
@@ -66,12 +92,13 @@ class SabrDataSource(
         val firstBytes = segment.data.firstOrNull()?.take(16)
             ?.joinToString("") { "%02x".format(it.toInt() and 0xFF) }.orEmpty()
         Log.i(
-            SabrClient::class.java.name,
+            SabrClient.TAG,
             "open: segment itag=${segment.header.itag} seq=${segment.header.sequenceNumber} init=${segment.header.isInitSeg} bytes=${segment.length()} firstBytes=$firstBytes"
         )
 
-        data = CompositeBuffer(segment.data)
-        return data!!.remaining().toLong()
+        val buffer = CompositeBuffer(segment.data)
+        data = buffer
+        return buffer.remaining().toLong()
     }
 
     override fun getUri(): Uri? {
@@ -92,17 +119,27 @@ class SabrDataSource(
         offset: Int,
         length: Int,
     ): Int {
-        assert(data != null)
+        // (v1.14.3 Stage V, item 61a) The three `!!` on `data` are
+        // gone: Media3's contract is open-before-read (open() sets
+        // `data`, close() clears it), so a null here can only mean
+        // a read before open or after close — a player-side bug,
+        // not malformed server data — and it now fails as a named
+        // IOException naming that contract instead of an NPE.
+        // (The old `assert(data != null)` is dropped with them:
+        // JVM asserts are off in release builds, so it guarded
+        // nothing on a phone.)
+        val currentData = data
+            ?: throw IOException("SabrDataSource read with no segment data (read before open, or after close)")
         if (length == 0) {
             return 0;
         }
 
-        if (!data!!.hasRemaining()) {
+        if (!currentData.hasRemaining()) {
             return C.RESULT_END_OF_INPUT
         }
 
-        val bytesToRead = minOf(length, data!!.remaining())
-        data!!.read(buffer, offset, bytesToRead)
+        val bytesToRead = minOf(length, currentData.remaining())
+        currentData.read(buffer, offset, bytesToRead)
 
         // this is not the actual amount of bytes transferred, since the SABR stream has some overhead,
         // e.g. for format metadata

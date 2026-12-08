@@ -345,6 +345,12 @@ class SabrMediaPeriod(
     )
 
     companion object {
+        // (v1.14.3 Stage V, item 58d) TAG for consistency with the
+        // rest of the SABR layer. No log is added: the spec names no
+        // log for this file, and no speculative logging is added in
+        // this pass.
+        private const val TAG = "SabrMediaPeriod"
+
         private fun buildTrackGroups(
             drmSessionManager: DrmSessionManager,
             chunkSourceFactory: SabrChunkSource.Factory,

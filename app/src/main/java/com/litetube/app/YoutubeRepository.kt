@@ -1,6 +1,9 @@
 package com.litetube.app
 
+import android.util.Base64
 import android.util.Log
+import com.litetube.app.sabr.parser.ReloadedSabrInfo
+import com.litetube.app.sabr.parser.SabrClient
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -23,6 +26,7 @@ import org.schabi.newpipe.extractor.stream.AudioStream
 import org.schabi.newpipe.extractor.stream.DeliveryMethod
 import org.schabi.newpipe.extractor.stream.StreamInfo
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
+import org.schabi.newpipe.extractor.stream.StreamType
 import org.schabi.newpipe.extractor.stream.SubtitlesStream
 import org.schabi.newpipe.extractor.stream.VideoStream
 
@@ -70,7 +74,20 @@ data class StreamSet(
      *  the player can build a SabrManifest from it (the manifest ctor
      *  takes a StreamInfo, not a StreamSet). Null for sets built
      *  without an extractor resolve (local files). */
-    val streamInfo: StreamInfo? = null
+    val streamInfo: StreamInfo? = null,
+    /** (v1.14.3 Stage II, item 27) True when the set is SABR-only and
+     *  the shared YoutubeSabrInfo carried no poToken at resolve time
+     *  (minting failed or the WebView was unavailable). A SABR-only
+     *  set has no direct-URL fallback, so the player shows an honest
+     *  "token unavailable" error instead of a generic playback
+     *  failure. False for mixed sets — the direct path can still play.
+     *  The set stays Ready (no VideoState.Error at resolve time). */
+    val sabrTokenMissing: Boolean = false,
+    /** (v1.14.3 Stage II, item 29) The extractor's stream type for
+     *  this set (VIDEO_STREAM, LIVE_STREAM, POST_LIVE_STREAM, ...).
+     *  Field only — the SABR live exclusion in sabrSourceFor is
+     *  Stage IV. Null for sets built without an extractor resolve. */
+    val streamType: StreamType? = null
 )
 
 sealed interface VideoState {
@@ -112,6 +129,53 @@ class YoutubeRepository {
                 NewPipe.setYoutubePoTokenResolver { videoId ->
                     PoTokenGenerator.resolve(videoId)
                 }
+                // (v1.14.3 Stage II, reloader wiring) The playback
+                // SabrClient's RELOAD hot-swap provider (Stage I
+                // defined the contract: SabrClient.setInfoReloader /
+                // ReloadedSabrInfo). Set once, here, so every SabrClient
+                // created afterwards can hot-swap a fresh endpoint +
+                // ustreamer config + poToken in place on a
+                // RELOAD_PLAYER_RESPONSE instead of failing. Runs on the
+                // SabrClient's IO dispatcher — never the main thread —
+                // because fetchSabrInfoForReload mints a poToken
+                // synchronously. Null/throw returns null, and the
+                // client then throws the old reload error (Stage I).
+                // The fork's reload call takes (videoId, reloadToken);
+                // Stage I does not parse the RELOAD part's own token, so
+                // "" is passed — the fork documents "" as "the server
+                // provided none". The probe session's own reloader below
+                // is unchanged.
+                SabrClient.setInfoReloader { videoId ->
+                    try {
+                        val reloaded = YoutubeStreamExtractor.fetchSabrInfoForReload(videoId, "")
+                        val url = reloaded.serverAbrStreamingUrl?.takeIf { it.isNotBlank() }
+                        val config = reloaded.videoPlaybackUstreamerConfig?.takeIf { it.isNotBlank() }
+                        if (url == null || config == null) {
+                            Log.w(TAG, "playback reloader: reloaded info incomplete for $videoId (url=${url != null} config=${config != null})")
+                            null
+                        } else {
+                            val configBytes = decodeBase64UrlBytes(config)
+                            if (configBytes == null) {
+                                Log.w(TAG, "playback reloader: ustreamerConfig base64url decode failed for $videoId")
+                                null
+                            } else {
+                                // The fork's YoutubeSabrInfo.poToken is
+                                // already raw bytes (decoded by the
+                                // extractor); null means the reload
+                                // minted none — empty bytes, not a null.
+                                ReloadedSabrInfo(
+                                    url = url,
+                                    ustreamerConfig = configBytes,
+                                    poToken = reloaded.poToken ?: ByteArray(0)
+                                )
+                            }
+                        }
+                    } catch (e: Exception) {
+                        Log.w(TAG, "playback reloader failed for $videoId: ${e.javaClass.simpleName}: ${e.message}")
+                        null
+                    }
+                }
+                Log.i(TAG, "SabrClient playback reloader wired (fetchSabrInfoForReload)")
                 NewPipeInitLock.initialized = true
             }
         }
@@ -175,10 +239,20 @@ class YoutubeRepository {
                 page = try {
                     extractor.getPage(nextPage)
                 } catch (e: Exception) {
-                    // A failed next-page fetch must not throw away the
-                    // results already gathered: stop here and return them.
+                    // (v1.14.3 Stage II, item 30) Log the swallowed
+                    // next-page failure instead of silently returning
+                    // a short list: the results gathered so far are
+                    // still returned.
+                    Log.w(TAG, "fetchSearchItems: next page failed for \"$query\": ${e.javaClass.simpleName}: ${e.message} (returning ${found.size} results so far)")
                     break
                 }
+            }
+            // (v1.14.3 Stage II, item 30) Log the empty case with the
+            // pages-fetched count, so an empty search and a failed
+            // search are distinguishable in a report (search() already
+            // logs the exception when the fetch itself throws).
+            if (found.isEmpty()) {
+                Log.i(TAG, "fetchSearchItems: no results for \"$query\" after $pagesFetched page(s)")
             }
             found.take(maxResults)
         }
@@ -282,6 +356,14 @@ class YoutubeRepository {
             // (Phase 1) Also log the SABR breakdown so the phone test
             // proves the MWEB client returned SABR streams.
             Log.i(TAG, "resolveStream client=${NewPipe.getYoutubePlayerClient()} video=${info.videoStreams.size} audio=${info.audioStreams.size} blankVideoUrls=${info.videoStreams.count { it.url.isNullOrBlank() }} blankAudioUrls=${info.audioStreams.count { it.url.isNullOrBlank() }} dash=${if (info.dashMpdUrl.isBlank()) "none" else "present"} sabr=${sabrSummary(info.videoStreams, info.audioStreams)}")
+            // (v1.14.3 Stage II, item 27) SABR-only set with no
+            // resolve-time poToken: flag it (WARN with the videoId)
+            // so the player can show an honest "token unavailable"
+            // error; the set itself still resolves normally.
+            val tokenMissingVideoId = sabrTokenMissingVideoId(info, pageUrl)
+            if (tokenMissingVideoId != null) {
+                Log.w(TAG, "resolveStream: SABR-only set with missing poToken for videoId=$tokenMissingVideoId (pageUrl=$pageUrl)")
+            }
             StreamSet(
                 title = info.name,
                 uploader = info.uploaderName,
@@ -298,7 +380,9 @@ class YoutubeRepository {
                 sabrVideoCount = info.videoStreams.count { it.deliveryMethod == DeliveryMethod.SABR },
                 sabrAudioCount = info.audioStreams.count { it.deliveryMethod == DeliveryMethod.SABR },
                 subtitles = info.subtitles.orEmpty(),
-                streamInfo = info
+                streamInfo = info,
+                sabrTokenMissing = tokenMissingVideoId != null,
+                streamType = info.streamType
             )
         } catch (e: Exception) {
             // v1.13.9: log the real cause — the caller only ever saw
@@ -430,21 +514,32 @@ class YoutubeRepository {
                 StreamInfo.getInfo(ServiceList.YouTube, pageUrl)
             }
         } catch (e: IOException) {
-            Log.w(TAG, "fetchStreamInfo: transient failure for $pageUrl, retrying once: ${e.javaClass.simpleName}: ${e.message}")
+            // (v1.14.3 Stage II, item 28) Invalidate the cached token
+            // FIRST so the retry mints fresh instead of reusing the
+            // token the failed request used.
+            PoTokenGenerator.invalidateCachedToken()
+            Log.w(TAG, "fetchStreamInfo: transient failure for $pageUrl, cached poToken invalidated, retrying once: ${e.javaClass.simpleName}: ${e.message}")
             delay(1000)
-            withContext(Dispatchers.IO) {
+            val retried = withContext(Dispatchers.IO) {
                 StreamInfo.getInfo(ServiceList.YouTube, pageUrl)
             }
+            Log.i(TAG, "fetchStreamInfo: retry used fresh poToken=${PoTokenGenerator.getCachedWebClientPoToken().isNotEmpty()} for $pageUrl")
+            retried
         } catch (e: ExtractionException) {
             // (v1.13.12) Extraction/parsing failures can also be
             // transient server-side — retry once the same way.
             // ParsingException is a subclass of ExtractionException,
             // so it is covered here.
-            Log.w(TAG, "fetchStreamInfo: extractor failure for $pageUrl, retrying once: ${e.javaClass.simpleName}: ${e.message}")
+            // (v1.14.3 Stage II, item 28) Invalidate the cached token
+            // FIRST, same as the transient-failure retry above.
+            PoTokenGenerator.invalidateCachedToken()
+            Log.w(TAG, "fetchStreamInfo: extractor failure for $pageUrl, cached poToken invalidated, retrying once: ${e.javaClass.simpleName}: ${e.message}")
             delay(1000)
-            withContext(Dispatchers.IO) {
+            val retried = withContext(Dispatchers.IO) {
                 StreamInfo.getInfo(ServiceList.YouTube, pageUrl)
             }
+            Log.i(TAG, "fetchStreamInfo: retry used fresh poToken=${PoTokenGenerator.getCachedWebClientPoToken().isNotEmpty()} for $pageUrl")
+            retried
         }
     }
 
@@ -457,6 +552,15 @@ class YoutubeRepository {
             // (Phase 1) Also log the SABR breakdown so the phone test
             // proves the MWEB client returned SABR streams.
             Log.i(TAG, "loadStream client=${NewPipe.getYoutubePlayerClient()} video=${info.videoStreams.size} audio=${info.audioStreams.size} blankVideoUrls=${info.videoStreams.count { it.url.isNullOrBlank() }} blankAudioUrls=${info.audioStreams.count { it.url.isNullOrBlank() }} dash=${if (info.dashMpdUrl.isBlank()) "none" else "present"} sabr=${sabrSummary(info.videoStreams, info.audioStreams)}")
+            // (v1.14.3 Stage II, item 27) SABR-only set with no
+            // resolve-time poToken: flag it (WARN with the videoId).
+            // The state stays Ready — no VideoState.Error here; the
+            // player shows the honest "token unavailable" error when
+            // it would otherwise attempt the SABR source.
+            val tokenMissingVideoId = sabrTokenMissingVideoId(info, pageUrl)
+            if (tokenMissingVideoId != null) {
+                Log.w(TAG, "loadStream: SABR-only set with missing poToken for videoId=$tokenMissingVideoId (pageUrl=$pageUrl)")
+            }
             val streamSet = StreamSet(
                     title = info.name,
                     uploader = info.uploaderName,
@@ -485,7 +589,9 @@ class YoutubeRepository {
                                 thumbnailUrl = cardThumbnail(item)
                             )
                         },
-                    streamInfo = info
+                    streamInfo = info,
+                    sabrTokenMissing = tokenMissingVideoId != null,
+                    streamType = info.streamType
                 )
             // (Phase 1) SABR session probe — fire-and-forget, so the
             // Ready state is not delayed. Runs once per video.
@@ -497,6 +603,47 @@ class YoutubeRepository {
             // ever diagnosable.
             Log.e(TAG, "loadStream failed for $pageUrl: ${e.javaClass.simpleName}: ${e.message}", e)
             VideoState.Error("${e.javaClass.simpleName}: ${e.message ?: "Could not load this video"}")
+        }
+    }
+
+    /**
+     * (v1.14.3 Stage II, item 27) The videoId when [info] is a
+     * SABR-only set whose shared YoutubeSabrInfo carries no poToken
+     * (the sabrSummary "info=missing" case, empty poToken), else null.
+     * SABR-only means every stream uses the SABR delivery method — a
+     * mixed set is not flagged, because the direct-URL path can still
+     * play. The returned id is the shared info's videoId, or [pageUrl]
+     * when no SABR stream carries an info at all. Never throws.
+     */
+    private fun sabrTokenMissingVideoId(info: StreamInfo, pageUrl: String): String? {
+        return try {
+            val all = info.videoStreams + info.audioStreams
+            if (all.isEmpty()) return null
+            if (!all.all { it.deliveryMethod == DeliveryMethod.SABR }) return null
+            val sabrInfo = all.mapNotNull { it.deliveryMethodInfo as? YoutubeSabrInfo }.firstOrNull()
+            if (sabrInfo?.poToken.isNullOrEmpty()) sabrInfo?.videoId ?: pageUrl else null
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    /**
+     * (v1.14.3 Stage II, reloader wiring) Base64url-decodes [value]
+     * into raw bytes, pad-first (fork padBase64 style — the same
+     * decoding Stage I's SabrClient.decodePoTokenBytes uses for
+     * poTokens). Returns null on decode failure instead of falling
+     * back to UTF-8 bytes: a ustreamer config is protobuf, so garbage
+     * bytes would fail later with a confusing error — the reloader
+     * returns null and the reload fails honestly instead.
+     */
+    private fun decodeBase64UrlBytes(value: String): ByteArray? {
+        val cleaned = value.trim()
+        return try {
+            val remainder = cleaned.length % 4
+            val padded = if (remainder == 0) cleaned else cleaned + "=".repeat(4 - remainder)
+            Base64.decode(padded, Base64.URL_SAFE)
+        } catch (e: IllegalArgumentException) {
+            null
         }
     }
 
@@ -529,6 +676,10 @@ class YoutubeRepository {
      * segment bytes (hex, first 16 bytes only) and a per-segment
      * summary. No data is retained and nothing is wired into the
      * player; playback branches are untouched.
+     *
+     * (v1.14.3 Stage II, item 31) This probes the fork's
+     * YoutubeSabrSession, NOT the SabrClient that plays — a green
+     * probe does not prove the playback path.
      */
     private var probedSabrPageUrl: String? = null
 
@@ -592,7 +743,11 @@ class YoutubeRepository {
                     }
                     seen.add("itag=${header.itag} init=${header.isInitSegment} seq=${header.sequenceNumber} len=${segment.length}")
                 }
-                Log.i(TAG, "probeSabr videoId=${info.videoId} segments=${result.segmentCount} backoffMs=${result.backoffMs} deferred=${result.isDeferred} protection=${result.protectionStatus} firstBytes=$firstBytes parts=[${seen.joinToString("; ")}]")
+                // (v1.14.3 Stage II, item 31) Session probe only: the
+                // log name says so — this is the fork's
+                // YoutubeSabrSession, NOT the SabrClient that plays,
+                // so a green probe does not prove the playback path.
+                Log.i(TAG, "probeSabr(session): videoId=${info.videoId} segments=${result.segmentCount} backoffMs=${result.backoffMs} deferred=${result.isDeferred} protection=${result.protectionStatus} firstBytes=$firstBytes parts=[${seen.joinToString("; ")}]")
             } catch (e: Exception) {
                 Log.e(TAG, "probeSabr failed: ${e.javaClass.simpleName}: ${e.message}", e)
             }

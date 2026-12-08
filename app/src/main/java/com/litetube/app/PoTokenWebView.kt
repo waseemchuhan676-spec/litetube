@@ -226,7 +226,9 @@ class PoTokenWebView private constructor(
     @JavascriptInterface
     fun onObtainPoTokenResult(identifier: String, poTokenU8: String) {
         if (BuildConfig.DEBUG) {
-            Log.d(TAG, "Generated poToken (before decoding): identifier=$identifier poTokenU8=$poTokenU8")
+            // (v1.14.3 Stage IV, item 57) Length only — the old line
+            // logged the full live poToken value.
+            Log.d(TAG, "Generated poToken (before decoding): identifier=$identifier poTokenU8Length=${poTokenU8.length}")
         }
         val poToken = try {
             u8ToBase64(poTokenU8)
@@ -236,7 +238,9 @@ class PoTokenWebView private constructor(
         }
 
         if (BuildConfig.DEBUG) {
-            Log.d(TAG, "Generated poToken: identifier=$identifier poToken=$poToken")
+            // (v1.14.3 Stage IV, item 57) Length only — the old line
+            // logged the full live poToken value.
+            Log.d(TAG, "Generated poToken: identifier=$identifier poTokenLength=${poToken.length}")
         }
         poTokenContinuations.remove(identifier)?.resume(poToken)
     }
@@ -244,6 +248,16 @@ class PoTokenWebView private constructor(
     fun isExpired(): Boolean {
         return Instant.now().isAfter(expirationInstant)
     }
+
+    /**
+     * (v1.14.3 Stage II, item 26/D10) Epoch-millis of this WebView's
+     * token expiry (set at init from the BotGuard response, minus the
+     * 10-minute margin); 0 when the WebView has not finished
+     * initialising. [PoTokenGenerator] caps the cached token at this
+     * instant. Exposes the instant only — never a token value.
+     */
+    fun expirationInstantMillis(): Long =
+        if (::expirationInstant.isInitialized) expirationInstant.toEpochMilli() else 0L
     //endregion
 
     //region Utils

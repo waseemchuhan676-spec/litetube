@@ -13,6 +13,7 @@ import androidx.core.app.NotificationCompat
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
@@ -61,6 +62,20 @@ class PlaybackService : MediaSessionService() {
      *  late resolve cannot play into a dead service. */
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
+    /** (v1.14.3 Stage IV, items 53–54) The SABR audio session
+     *  currently playing (or being resolved): the page URL the
+     *  service resolved itself, its title and start position, so
+     *  onPlayerError can attempt one re-resolve/rebuild of the SAME
+     *  track. Reset when a different track starts. */
+    private var currentSabrPageUrl: String? = null
+    private var currentSabrTitle: String = ""
+    private var currentSabrStartPositionMs: Long = 0L
+
+    /** (v1.14.3 Stage IV, item 53) One service-side SABR
+     *  re-resolve per track, same budget as the Activity's
+     *  playerTriedSabrRefresh. Reset when a different track starts. */
+    private var serviceTriedSabrRefresh = false
+
     private val playbackListener = object : Player.Listener {
         override fun onPlaybackStateChanged(playbackState: Int) {
             if (playbackState == Player.STATE_ENDED) {
@@ -72,6 +87,48 @@ class PlaybackService : MediaSessionService() {
         override fun onIsPlayingChanged(playing: Boolean) {
             isPlaying = playing
         }
+
+        /** (v1.14.3 Stage IV, item 53) A SABR audio session that
+         *  errors gets ONE re-resolve/rebuild (same budget as the
+         *  Activity: fresh poToken, same track, current position);
+         *  after that — or for a non-SABR source, which has no
+         *  service-side resolve to retry — the service stops itself
+         *  and posts a failure notification. It must never idle
+         *  foreground with no audio. */
+        override fun onPlayerError(error: PlaybackException) {
+            Log.e(
+                TAG,
+                "PlaybackService onPlayerError: code=${error.errorCode} (${PlaybackException.getErrorCodeName(error.errorCode)}) causeChain=${causeChain(error)}",
+                error
+            )
+            val pageUrl = currentSabrPageUrl
+            if (pageUrl != null && !serviceTriedSabrRefresh) {
+                serviceTriedSabrRefresh = true
+                Log.i(TAG, "PlaybackService onPlayerError: SABR refresh — re-resolving with fresh poToken")
+                PoTokenGenerator.invalidateCachedToken()
+                playSabrAudio(
+                    pageUrl, currentSabrTitle,
+                    player?.currentPosition ?: currentSabrStartPositionMs
+                )
+                return
+            }
+            Log.i(TAG, "PlaybackService onPlayerError: showing error notification (budget spent)")
+            if (pageUrl != null) sabrAudioFailedPageUrl = pageUrl
+            postSabrAudioFailureNotification(currentSabrTitle)
+            stopSelf()
+        }
+    }
+
+    /** (v1.14.3 Stage IV, item 52) The full cause chain, outermost
+     *  first, for logs. Same shape as MainActivity.causeChain. */
+    private fun causeChain(error: Throwable): String {
+        val parts = mutableListOf<String>()
+        var cause: Throwable? = error
+        while (cause != null && parts.size < 8) {
+            parts += "${cause.javaClass.simpleName}: ${cause.message ?: ""}"
+            cause = cause.cause
+        }
+        return parts.joinToString(" <- ")
     }
 
     override fun onCreate() {
@@ -160,6 +217,17 @@ class PlaybackService : MediaSessionService() {
      *  in the intent (YoutubeSabrInfo is not Parcelable). */
     @OptIn(UnstableApi::class)
     private fun playSabrAudio(pageUrl: String, title: String, startPositionMs: Long) {
+        // (v1.14.3 Stage IV, item 53) A different track resets the
+        // one-re-resolve budget; a retry of the same track (from
+        // onPlayerError) keeps it spent. A fresh attempt also clears
+        // any recorded failure for this track.
+        if (pageUrl != currentSabrPageUrl) {
+            serviceTriedSabrRefresh = false
+            currentSabrPageUrl = pageUrl
+            currentSabrTitle = title
+            currentSabrStartPositionMs = startPositionMs
+            if (sabrAudioFailedPageUrl == pageUrl) sabrAudioFailedPageUrl = null
+        }
         serviceScope.launch {
             val streams = try {
                 withContext(Dispatchers.IO) { YoutubeRepository().resolveStream(pageUrl) }
@@ -168,6 +236,15 @@ class PlaybackService : MediaSessionService() {
                 null
             }
             val manifest = try {
+                // (v1.14.3 Stage II, item 27) SABR-only set whose
+                // resolve-time token was missing: do not start a
+                // SABR audio session that cannot authenticate — stop
+                // like the no-SABR-streams path below instead of
+                // idling foreground with no audio.
+                if (streams?.sabrTokenMissing == true) {
+                    failSabrAudio(pageUrl, title, "SABR-only set with missing poToken")
+                    return@launch
+                }
                 val streamInfo = streams?.streamInfo
                 val sabrInfo = streams?.let { sabrInfoOf(it) }
                 if (streamInfo == null || sabrInfo == null) null
@@ -177,8 +254,17 @@ class PlaybackService : MediaSessionService() {
                 null
             }
             if (manifest == null) {
-                Log.w(TAG, "playSabrAudio: no SABR streams for $pageUrl, stopping")
-                stopSelf()
+                failSabrAudio(pageUrl, title, "no SABR streams")
+                return@launch
+            }
+            // (v1.14.3 Stage III, item 33) A manifest that built but
+            // holds no audio representations — every audio stream
+            // skipped in pairing, or every rendition dropped by
+            // decoder filtering — is not an audio session: stop like
+            // the no-SABR-streams path instead of starting a player
+            // on an empty adaptation set.
+            if (!manifest.hasAudioRepresentations) {
+                failSabrAudio(pageUrl, title, "manifest has no SABR audio representations")
                 return@launch
             }
             val mediaItem = MediaItem.Builder()
@@ -193,6 +279,38 @@ class PlaybackService : MediaSessionService() {
             player?.prepare()
             player?.play()
         }
+    }
+
+    /** (v1.14.3 Stage IV, item 54) A service-side SABR audio
+     *  failure is USER-VISIBLE, not silent: log it, record the page
+     *  URL so MainActivity.onResume's handover-return does not
+     *  resume the dead track as if playing, post a failure
+     *  notification on the existing playback channel, and stop the
+     *  service instead of idling foreground with no audio. The
+     *  Activity does NOT re-resolve from its side — the service
+     *  owns its resolve (a rebuild here would need a live session
+     *  transfer, which is out of scope for this pass). */
+    private fun failSabrAudio(pageUrl: String, title: String, reason: String) {
+        Log.w(TAG, "playSabrAudio: $reason for $pageUrl, stopping")
+        sabrAudioFailedPageUrl = pageUrl
+        postSabrAudioFailureNotification(title)
+        stopSelf()
+    }
+
+    /** (v1.14.3 Stage IV, items 53–54) The failure notification for
+     *  a dead background-audio session: same channel and icon as the
+     *  playback notification, plain English. Posted on the shared
+     *  notification id — the service is stopping, so media3's media
+     *  notification is not coming back to replace it. */
+    private fun postSabrAudioFailureNotification(title: String) {
+        val notification = NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_music_note)
+            .setContentTitle(title.takeIf { it.isNotBlank() } ?: getString(R.string.app_name))
+            .setContentText("Background audio stopped — this video couldn't be played.")
+            .setCategory(Notification.CATEGORY_SERVICE)
+            .build()
+        (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager)
+            .notify(NOTIFICATION_ID, notification)
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
@@ -283,6 +401,16 @@ class PlaybackService : MediaSessionService() {
         @Volatile
         var currentPositionMs = 0L
             private set
+
+        /** (v1.14.3 Stage IV, item 54) Page URL whose service-side
+         *  SABR audio session failed (resolve / manifest / playback
+         *  error). MainActivity.onResume reads this before its
+         *  handover-return and skips resuming the dead track;
+         *  whoever consumes it clears it. Plain var (not private
+         *  set) so the Activity can clear it. Null when no service
+         *  SABR failure is outstanding. */
+        @Volatile
+        var sabrAudioFailedPageUrl: String? = null
     }
 
     /** Reports the service player's position to [currentPositionMs]

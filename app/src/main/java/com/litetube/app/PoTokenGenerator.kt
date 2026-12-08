@@ -11,6 +11,7 @@ import org.schabi.newpipe.extractor.NewPipe
 import org.schabi.newpipe.extractor.services.youtube.YoutubeParsingHelper
 import org.schabi.newpipe.extractor.services.youtube.YoutubePoTokenResult
 import java.util.concurrent.locks.ReentrantLock
+import kotlin.math.minOf
 
 /**
  * PoToken minting for the fork extractor's MWEB player requests,
@@ -44,6 +45,10 @@ object PoTokenGenerator {
     private var visitorData: String? = null
     private var poToken: String? = null
     private var poTokenExpirationTime: Long = 0L
+    /** (v1.14.3 Stage II, item 26/D10) The WebView's own token expiry
+     *  (epoch ms) for the cached token; 0 when unknown. The cached
+     *  token expires at min(now+5min, this instant). */
+    private var poTokenWebViewExpirationTime: Long = 0L
 
     private val webPoTokenGenLock = WebPoTokenGenLock()
 
@@ -76,13 +81,35 @@ object PoTokenGenerator {
      * Returns the cached WebView poToken if it is still valid,
      * otherwise mints a new one. Returns "" when minting is not
      * possible (no WebView) or fails.
+     *
+     * (v1.14.3 Stage II, item 26/D10) The cached token expires at
+     * min(now+5min, the WebView's expirationInstant), computed when
+     * the token was minted in [getWebClientPoToken]; the check
+     * itself is unchanged.
      */
     fun getCachedWebClientPoToken(): String {
-        return if (poToken != null && poTokenExpirationTime > System.currentTimeMillis()) {
-            poToken!!
+        val token = poToken
+        return if (token != null && poTokenExpirationTime > System.currentTimeMillis()) {
+            token
         } else {
             ""
         }
+    }
+
+    /**
+     * (v1.14.3 Stage I, spec item 2) Drops the cached token and its
+     * expiry so the next mint is fresh. Called by
+     * [SabrClient.generatePoToken] on the attestation path (and by
+     * the repository retry in Stage II) BEFORE minting; the
+     * SabrClient keeps its previous token bytes locally until the
+     * fresh mint succeeds, so a failed regen never leaves the
+     * session token-less.
+     */
+    fun invalidateCachedToken() {
+        poToken = null
+        poTokenExpirationTime = 0L
+        poTokenWebViewExpirationTime = 0L
+        Log.i(TAG, "invalidateCachedToken: cached poToken cleared")
     }
 
     // (v1.14.0) Public, not private: SabrClient.generatePoToken()
@@ -90,7 +117,12 @@ object PoTokenGenerator {
     // broke the SABR client build). Same behaviour as before.
     fun getWebClientPoToken(videoId: String): String {
         val cached = getCachedWebClientPoToken()
-        if (cached.isNotEmpty()) return cached
+        // (v1.14.3 Stage V, item 58b) Cached-vs-fresh, length only —
+        // never the token value.
+        if (cached.isNotEmpty()) {
+            Log.i(TAG, "getWebClientPoToken: cached poToken reused for $videoId (len=${cached.length})")
+            return cached
+        }
 
         val token = runBlocking {
             if (webPoTokenGenerator?.isExpired() == true) {
@@ -121,7 +153,26 @@ object PoTokenGenerator {
             }
         }
         poToken = token
-        poTokenExpirationTime = System.currentTimeMillis() + WEB_PO_TOKEN_EXPIRATION_MS
+        // (v1.14.3 Stage II, item 26/D10) Unified token clock: the
+        // cached token expires at min(now+5min, the WebView's
+        // expirationInstant), so a token the WebView considers dead is
+        // never served from cache. Unknown WebView expiry (0) keeps
+        // the old 5-minute behaviour.
+        val webViewExpiry = webPoTokenGenerator?.expirationInstantMillis() ?: 0L
+        poTokenWebViewExpirationTime = webViewExpiry
+        val now = System.currentTimeMillis()
+        poTokenExpirationTime = if (webViewExpiry > 0L) {
+            minOf(now + WEB_PO_TOKEN_EXPIRATION_MS, webViewExpiry)
+        } else {
+            now + WEB_PO_TOKEN_EXPIRATION_MS
+        }
+        if (webViewExpiry > 0L && webViewExpiry < now + WEB_PO_TOKEN_EXPIRATION_MS) {
+            Log.i(TAG, "poToken cached until WebView expiry (webViewExpiryMs=$webViewExpiry)")
+        }
+        // (v1.14.3 Stage V, item 58b) Fresh mint, length only — never
+        // the token value. (len 0 here means the mint returned an
+        // empty token without throwing; callers treat that as missing.)
+        Log.i(TAG, "getWebClientPoToken: minted fresh poToken for $videoId (len=${token.length})")
         return token
     }
 

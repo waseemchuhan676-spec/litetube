@@ -13,6 +13,7 @@ import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.content.res.Configuration
+import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -68,6 +69,8 @@ import androidx.recyclerview.widget.RecyclerView
 import androidx.work.WorkManager
 import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.litetube.app.sabr.manifest.SabrManifest
+import com.litetube.app.sabr.parser.SabrClient
+import com.litetube.app.sabr.parser.SabrHttpException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -82,6 +85,7 @@ import java.util.UUID
 import java.util.concurrent.TimeUnit
 import org.schabi.newpipe.extractor.stream.AudioStream
 import org.schabi.newpipe.extractor.stream.DeliveryMethod
+import org.schabi.newpipe.extractor.stream.StreamType
 import org.schabi.newpipe.extractor.stream.SubtitlesStream
 import org.schabi.newpipe.extractor.stream.VideoStream
 
@@ -316,6 +320,13 @@ class MainActivity : AppCompatActivity() {
     /** Playback error overlay + Retry (v1.13.3). */
     private lateinit var playerErrorOverlay: View
     private lateinit var playerErrorText: TextView
+    /** (v1.14.3 Stage V, item 59) Hidden SABR debug line: a
+     *  TextView built in code on top of the player (this working
+     *  copy has no res/, so there is no layout to add it to),
+     *  GONE until a long-press on the player toggles it. It shows
+     *  the live SABR session facts — never a token value. */
+    private var sabrDebugText: TextView? = null
+    private var sabrDebugVisible = false
     /** End screen (v1.13.3): next related video + 5 s countdown. */
     private lateinit var endScreenOverlay: View
     private lateinit var upNextTitle: TextView
@@ -362,6 +373,16 @@ class MainActivity : AppCompatActivity() {
      *  SABR load failures — a new SABR source at 480p (track pin) at
      *  the same position. Same per-video budget as above. */
     private var playerTriedSabrLowQuality = false
+    /** (v1.14.3 Stage IV, item 47) True once the current playback
+     *  attempt has rendered its first frame. A SABR LOAD failure
+     *  before this is a start-up failure (re-resolve once with a
+     *  fresh poToken); after it, a mid-playback failure (low-quality
+     *  rebuild). Reset on every fresh attempt (new video in
+     *  playBestStream, re-resolve in retryCurrentVideo) — NOT on a
+     *  quality switch, which rebuilds mid-playback. There is no
+     *  chunkIndex visible from the Activity; the first frame is the
+     *  spec's proxy for "chunkIndex exists". */
+    private var playerRenderedFirstFrame = false
     /** The page URL the retry flags belong to (v1.13.11). */
     private var lastPlayedPageUrl: String? = null
     /** The URL currently handed to ExoPlayer (v1.13.11): the 360p
@@ -401,6 +422,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         override fun onRenderedFirstFrame() {
+            playerRenderedFirstFrame = true
             hidePlayerPoster()
         }
 
@@ -409,33 +431,68 @@ class MainActivity : AppCompatActivity() {
             // showed the generic "Check your connection" string, so no
             // report was ever diagnosable. getErrorCodeName is Media3's
             // static human-readable form of the code.
-            Log.e("MainActivity", "onPlayerError: code=${error.errorCode} (${PlaybackException.getErrorCodeName(error.errorCode)}) cause=${error.cause}")
+            // (v1.14.3 Stage IV, item 52) Log the full cause chain
+            // (and pass the throwable) — a bare cause hid which SABR
+            // step actually failed.
+            Log.e("MainActivity", "onPlayerError: code=${error.errorCode} (${PlaybackException.getErrorCodeName(error.errorCode)}) causeChain=${causeChain(error)}", error)
             // (v1.14.0) SABR session errors FIRST, before the URL
             // fallbacks: a SABR source has no URL, so every lookup
             // below returns null and the once-per-video URL flags
             // would be spent for nothing. Recovery ladder, one step
-            // per video:
+            // per video (v1.14.3 Stage IV, item 47):
             //  1. attestation / reload-request / 403 -> re-resolve
             //     once with a fresh poToken (retryCurrentVideo: a
             //     fresh resolve mints a fresh token through the
             //     resolver the real info reloader in
             //     YoutubeRepository uses, and builds a new SABR
             //     session + manifest from it);
-            //  2. any other SABR load failure -> one re-request at a
-            //     lower quality (480p track pin) via a new SABR
-            //     source at the same position;
-            //  3. budget spent -> the error overlay, never the URL
+            //  2. a SABR LOAD failure BEFORE the first frame rendered
+            //     -> the same one re-resolve with a fresh poToken
+            //     (same playerTriedSabrRefresh budget as step 1);
+            //  3. any other SABR load failure (mid-playback) -> one
+            //     re-request at a lower quality (480p track pin) via
+            //     a new SABR source at the same position;
+            //  4. both budgets spent -> a direct-only source on the
+            //     last resolved set (normally a no-op: direct was
+            //     already tried when the SABR source was picked);
+            //  5. budget spent -> the error overlay with the
+            //     specific headline (item 50), never the URL
             //     fallbacks (they cannot help a SABR source).
             if (currentPlaybackSource is PlaybackSource.Sabr && playerReady) {
                 val kind = sabrFailureKind(error)
-                Log.w("MainActivity", "onPlayerError: SABR failure $kind (code=${error.errorCode})")
+                Log.w("MainActivity", "onPlayerError: SABR failure $kind (code=${error.errorCode}) causeChain=${causeChain(error)}")
                 if (!playerTriedSabrRefresh &&
                     (kind == SabrFailureKind.ATTESTATION ||
                         kind == SabrFailureKind.RELOAD ||
                         kind == SabrFailureKind.FORBIDDEN)
                 ) {
                     playerTriedSabrRefresh = true
-                    hidePlayerError()
+                    Log.i("MainActivity", "onPlayerError: SABR refresh — re-resolving with fresh poToken")
+                    PoTokenGenerator.invalidateCachedToken()
+                    // (Stage IV, item 50) The 403 / reload headline
+                    // says "Retrying…" — shown DURING the refresh,
+                    // not only after it fails. retryCurrentVideo()
+                    // hides the overlay when the re-resolve starts.
+                    showPlayerError(
+                        sabrErrorHeadline(kind, error),
+                        playerErrorDetail(error)
+                    )
+                    lifecycleScope.launch {
+                        delay(1500)
+                        if (currentStreams != null && playerReady) retryCurrentVideo()
+                    }
+                    return
+                }
+                if (!playerTriedSabrRefresh && kind == SabrFailureKind.LOAD &&
+                    !playerRenderedFirstFrame
+                ) {
+                    playerTriedSabrRefresh = true
+                    Log.i("MainActivity", "onPlayerError: SABR refresh — re-resolving with fresh poToken")
+                    PoTokenGenerator.invalidateCachedToken()
+                    showPlayerError(
+                        sabrErrorHeadline(kind, error),
+                        playerErrorDetail(error)
+                    )
                     lifecycleScope.launch {
                         delay(1500)
                         if (currentStreams != null && playerReady) retryCurrentVideo()
@@ -444,6 +501,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 if (!playerTriedSabrLowQuality && kind == SabrFailureKind.LOAD) {
                     playerTriedSabrLowQuality = true
+                    Log.i("MainActivity", "onPlayerError: SABR low-quality pin 480p")
                     hidePlayerError()
                     currentQuality = PlaybackQuality.Dash(480)
                     // Pin the track selector so the new SABR source
@@ -451,17 +509,32 @@ class MainActivity : AppCompatActivity() {
                     // selection drives SabrClient.selectFormat, so the
                     // re-request carries the lower preferred format.
                     // applyQualityTrackConstraints() is a no-op for
-                    // SABR sources, so this pin survives reapply();
-                    // playBestStream / reapply() clear it when the
+                    // SABR Auto sources, so this pin survives reapply()
+                    // (for a Dash quality it is re-applied there, item
+                    // 48); playBestStream / reapply() clear it when the
                     // quality goes back to Auto.
-                    val params = playerManager.player.trackSelectionParameters.buildUpon()
-                    params.setMinVideoSize(0, 0).setMaxVideoSize(854, 480)
-                    playerManager.player.trackSelectionParameters = params.build()
+                    pinTrackSize(480)
                     reapplyPlaybackAtCurrentPosition()
                     return
                 }
+                val directOnly = currentStreams?.let {
+                    playbackSourceForDirectOnly(currentQuality, it)
+                }
+                if (directOnly != null) {
+                    Log.i("MainActivity", "onPlayerError: SABR direct-only fallback")
+                    hidePlayerError()
+                    val position = playerManager.player.currentPosition
+                    val wasPlaying = playerManager.player.isPlaying
+                    playSource(
+                        directOnly, listOfNotNull(currentSubtitle),
+                        position, wasPlaying
+                    )
+                    applyQualityTrackConstraints(currentQuality)
+                    return
+                }
+                Log.i("MainActivity", "onPlayerError: SABR showing error overlay (budget spent)")
                 showPlayerError(
-                    getString(R.string.player_error_playback),
+                    sabrErrorHeadline(kind, error),
                     playerErrorDetail(error)
                 )
                 return
@@ -485,6 +558,7 @@ class MainActivity : AppCompatActivity() {
                 )?.stream?.url
                 if (fallback != null && fallback != currentPlaybackUrl) {
                     playerTried360pFallback = true
+                    Log.i("MainActivity", "onPlayerError: 360p fallback")
                     hidePlayerError()
                     val position = playerManager.player.currentPosition
                     val wasPlaying = playerManager.player.isPlaying
@@ -509,6 +583,7 @@ class MainActivity : AppCompatActivity() {
                     )?.takeIf { it.video.url != currentPlaybackUrl }
                 if (downgrade != null) {
                     playerTried360pFallback = true
+                    Log.i("MainActivity", "onPlayerError: 360p fallback")
                     hidePlayerError()
                     val position = playerManager.player.currentPosition
                     val wasPlaying = playerManager.player.isPlaying
@@ -536,6 +611,7 @@ class MainActivity : AppCompatActivity() {
                 )?.takeIf { it.video.url != currentPlaybackUrl }
                 if (avcPair != null) {
                     playerTriedAvcFallback = true
+                    Log.i("MainActivity", "onPlayerError: AVC fallback")
                     hidePlayerError()
                     val position = playerManager.player.currentPosition
                     val wasPlaying = playerManager.player.isPlaying
@@ -723,6 +799,31 @@ class MainActivity : AppCompatActivity() {
         // layout never configured show_buffering, so a stall looked
         // like a frozen player.
         playerView.setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
+        // (v1.14.3 Stage V, item 59) The hidden SABR debug line,
+        // built in code (no res/ in this working copy): a small
+        // overlay TextView on top of the player, GONE until a
+        // long-press on the player toggles it (see
+        // toggleSabrDebugLine, hooked into the GestureDetector
+        // below — a setOnLongClickListener on playerView would never
+        // fire, the OnTouchListener consumes the events).
+        // (Local val first, then the field: addView needs a
+        // non-null View, and the nullable var field does not
+        // smart-cast — and this pass adds no new `!!`.)
+        val sabrDebugView = TextView(this).apply {
+            textSize = 11f
+            setTextColor(Color.WHITE)
+            setBackgroundColor(0x99000000.toInt())
+            setPadding(12, 6, 12, 6)
+            visibility = View.GONE
+        }
+        sabrDebugText = sabrDebugView
+        playerView.addView(
+            sabrDebugView,
+            ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        )
         audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         downloader = GalleryDownloader(this, okHttpClient)
         searchHistory = SearchHistory(this)
@@ -778,6 +879,18 @@ class MainActivity : AppCompatActivity() {
         playerErrorOverlay = findViewById(R.id.playerErrorOverlay)
         playerErrorText = findViewById(R.id.playerErrorText)
         findViewById<Button>(R.id.playerRetryButton).setOnClickListener {
+            // (v1.14.3 Stage IV, item 51) A MANUAL retry is a fresh
+            // attempt: restore the whole per-video recovery budget
+            // (SABR refresh + low-quality, and the URL-path flags on
+            // the same reasoning) before retrying. The automatic path
+            // keeps its per-video budget — only this button resets it.
+            playerTriedSabrRefresh = false
+            playerTriedSabrLowQuality = false
+            playerAutoRetried = false
+            playerTried360pFallback = false
+            playerTriedAvcFallback = false
+            playerTriedResolveOn403 = false
+            Log.i("MainActivity", "player Retry: recovery budgets reset")
             retryCurrentVideo()
         }
         endScreenOverlay = findViewById(R.id.endScreenOverlay)
@@ -1446,6 +1559,20 @@ class MainActivity : AppCompatActivity() {
                     }
                     playerView.showController()
                     return true
+                }
+
+                override fun onLongPress(e: MotionEvent) {
+                    // (v1.14.3 Stage V, item 59) Long-press on the
+                    // player toggles the hidden SABR debug line.
+                    // Hooked here, in the detector that already owns
+                    // the player surface's touches: a
+                    // setOnLongClickListener on playerView would never
+                    // fire — the OnTouchListener below returns true
+                    // for the gesture, so the view's own long-click
+                    // handling never runs. The detector cancels the
+                    // long-press once a swipe passes the touch slop,
+                    // so a volume/brightness swipe never toggles it.
+                    toggleSabrDebugLine()
                 }
             })
         playerView.setOnTouchListener { _, event ->
@@ -2698,7 +2825,13 @@ class MainActivity : AppCompatActivity() {
                             // (e.g. "ExtractionException: ...") rides
                             // as the detail line, the way the player
                             // error detail shows the ExoPlayer code.
-                            showPlayerError(getString(R.string.status_error), state.message)
+                            // (v1.14.3 Stage IV, item 50) A non-network
+                            // resolve failure is an extractor failure,
+                            // not a connection failure — say so.
+                            showPlayerError(
+                                resolveErrorHeadline(state.message),
+                                state.message
+                            )
                         } else {
                             statusText.text = getString(R.string.status_error)
                         }
@@ -3485,6 +3618,9 @@ class MainActivity : AppCompatActivity() {
             playerTriedResolveOn403 = false
             playerTriedSabrRefresh = false
             playerTriedSabrLowQuality = false
+            // (v1.14.3 Stage IV, item 47) A new video is a fresh
+            // playback attempt: no frame has rendered for it yet.
+            playerRenderedFirstFrame = false
             // (v1.14.0) A SABR low-quality pin (or a DASH pin) from
             // the previous video must not cap the next one.
             clearTrackSizeConstraints()
@@ -3509,6 +3645,20 @@ class MainActivity : AppCompatActivity() {
         // (the quality was just reset to Auto above, so a pin would
         // cap a fresh resolve at 480p while the menu says Auto).
         if (source is PlaybackSource.Sabr) clearTrackSizeConstraints()
+        // (v1.14.3 Stage II, item 27) SABR-only set whose resolve-time
+        // token was missing: say so honestly instead of attempting a
+        // SABR session that cannot authenticate and failing with a
+        // generic playback error. No new string resource exists in
+        // this working copy (no res/ here) — Stage IV item 50 owns
+        // the error headlines and should move this detail into res/.
+        if (source is PlaybackSource.Sabr && streams.sabrTokenMissing) {
+            Log.w("MainActivity", "playBestStream: SABR-only set with missing poToken for ${streams.pageUrl} — showing token-unavailable error")
+            showPlayerError(
+                getString(R.string.player_error_playback),
+                "Token unavailable — YouTube did not provide a playback token for this video. Try again in a moment."
+            )
+            return
+        }
         playSource(source, listOfNotNull(currentSubtitle))
         applyQualityTrackConstraints(PlaybackQuality.Auto)
     }
@@ -3538,6 +3688,13 @@ class MainActivity : AppCompatActivity() {
             )
             return
         }
+        // (v1.14.3 Stage V, item 59) The hidden SABR debug line
+        // belongs to a SABR source: a direct source must not show
+        // the previous video's stale SABR facts.
+        if (source !is PlaybackSource.Sabr && sabrDebugVisible) {
+            sabrDebugVisible = false
+            sabrDebugText?.visibility = View.GONE
+        }
         when (source) {
             is PlaybackSource.Single -> {
                 playerManager.playUrl(source.url, subtitles, positionMs, playWhenReady)
@@ -3555,11 +3712,17 @@ class MainActivity : AppCompatActivity() {
             }
             is PlaybackSource.Sabr -> {
                 playerManager.playSabr(
-                    source.manifest, subtitles, positionMs, playWhenReady
+                    source.manifest, subtitles, positionMs, playWhenReady,
+                    audioOnly = source.audioOnly
                 )
                 currentPlaybackUrl = "sabr:${source.manifest.videoId}"
                 currentPlaybackSource = source
                 setVideoTrackDisabled(source.audioOnly)
+                // (v1.14.3 Stage V, item 59) A fresh SABR source
+                // refreshes the debug line if it is showing (the
+                // text is a snapshot: refreshed here and on toggle,
+                // not a live ticker).
+                if (sabrDebugVisible) sabrDebugLine()?.let { sabrDebugText?.text = it }
             }
         }
     }
@@ -3595,6 +3758,40 @@ class MainActivity : AppCompatActivity() {
         return sabrSourceFor(streams, audioOnly = quality == PlaybackQuality.AudioOnly)
     }
 
+    /** (v1.14.3 Stage IV, item 47 step 4) The direct-URL branches
+     *  of [playbackSourceFor] ONLY — Single / Merged, never SABR.
+     *  After both SABR budgets are spent, the SABR error branch
+     *  tries this on the last resolved set before showing the
+     *  overlay. Normally a no-op: a SABR source was picked exactly
+     *  because every direct branch returned null for this set. It
+     *  only fires on a mixed / extractor-flaky set — e.g. the
+     *  quality changed to a Dash height with a manifest URL since
+     *  the source was picked, or the set was re-resolved with URLs
+     *  the first resolve lacked. */
+    private fun playbackSourceForDirectOnly(
+        quality: PlaybackQuality,
+        streams: StreamSet
+    ): PlaybackSource? = when (quality) {
+        PlaybackQuality.Auto ->
+            QualitySelector.selectVideo(streams.videoStreams, DownloadQuality.P1080)
+                ?.stream?.url?.let { PlaybackSource.Single(it) }
+                ?: streams.dashMpdUrl?.let { PlaybackSource.Single(it) }
+                ?: QualitySelector.selectMergedPair(streams.videoStreams, streams.audioStreams)
+                    ?.let { PlaybackSource.Merged(it.video, it.audio) }
+                ?: streams.videoStreams.firstOrNull()?.url?.let { PlaybackSource.Single(it) }
+        is PlaybackQuality.Progressive ->
+            QualitySelector.selectVideo(
+                streams.videoStreams,
+                downloadQualityForHeight(quality.height)
+            )?.stream?.url?.let { PlaybackSource.Single(it) }
+        is PlaybackQuality.Dash -> streams.dashMpdUrl?.let { PlaybackSource.Single(it) }
+        PlaybackQuality.AudioOnly ->
+            (QualitySelector.selectAudioOptions(streams.audioStreams)
+                .firstOrNull()?.url
+                ?: streams.audioStreams.firstOrNull()?.url)
+                ?.let { PlaybackSource.Single(it) }
+    }
+
     /** (v1.14.0) The SABR source for [streams], or null when the set
      *  is not SABR-playable. Built from the streams' shared
      *  YoutubeSabrInfo (video id) + the StreamInfo the set was
@@ -3603,18 +3800,46 @@ class MainActivity : AppCompatActivity() {
      *  mimeType (video) / mimeType + audioTrackId (audio). A
      *  manifest that cannot be built (no SABR info, blank endpoint
      *  or ustreamer config) is a null source, not a crash: the
-     *  caller then shows the no-stream error as before. */
+     *  caller then shows the no-stream error as before.
+     *  (v1.14.3 Stage III, item 33) A manifest that BUILT but holds
+     *  no representations for the requested mode — every stream
+     *  skipped in pairing, or every rendition dropped by decoder
+     *  filtering — is a null source too: never build a player on an
+     *  empty adaptation set. */
     @OptIn(UnstableApi::class)
     private fun sabrSourceFor(streams: StreamSet, audioOnly: Boolean = false): PlaybackSource.Sabr? {
+        // (v1.14.3 Stage IV, item 56 / D6) Live streams are excluded
+        // from SABR — no DVR support in this pass. The direct/HLS
+        // path (already tried first by playbackSourceFor) handles
+        // live; returning null here keeps a live set on it.
+        if (streams.streamType == StreamType.LIVE_STREAM ||
+            streams.streamType == StreamType.AUDIO_LIVE_STREAM ||
+            streams.streamType == StreamType.POST_LIVE_STREAM
+        ) {
+            Log.i(
+                "MainActivity",
+                "sabrSourceFor: live/post-live stream excluded from SABR (streamType=${streams.streamType}) for ${streams.pageUrl}"
+            )
+            return null
+        }
         if (streams.sabrVideoCount + streams.sabrAudioCount == 0) return null
         val streamInfo = streams.streamInfo ?: return null
         val sabrInfo = sabrInfoOf(streams) ?: return null
-        return try {
-            PlaybackSource.Sabr(SabrManifest(sabrInfo.videoId, streamInfo), audioOnly)
+        val manifest = try {
+            SabrManifest(sabrInfo.videoId, streamInfo)
         } catch (e: IllegalArgumentException) {
             Log.w("MainActivity", "sabrSourceFor: cannot build SabrManifest: ${e.message}")
-            null
+            return null
         }
+        if (audioOnly && !manifest.hasAudioRepresentations) {
+            Log.w("MainActivity", "sabrSourceFor: manifest has no SABR audio representations for ${sabrInfo.videoId}")
+            return null
+        }
+        if (!audioOnly && !manifest.hasVideoRepresentations) {
+            Log.w("MainActivity", "sabrSourceFor: manifest has no SABR video representations for ${sabrInfo.videoId}")
+            return null
+        }
+        return PlaybackSource.Sabr(manifest, audioOnly)
     }
 
     private fun downloadQualityForHeight(height: Int): DownloadQuality = when (height) {
@@ -3644,6 +3869,17 @@ class MainActivity : AppCompatActivity() {
         if (source is PlaybackSource.Sabr && currentQuality == PlaybackQuality.Auto) {
             clearTrackSizeConstraints()
         }
+        // (v1.14.3 Stage IV, item 48 / D7) A SABR source with a Dash
+        // quality pins the track selector to that height BEFORE
+        // playSource — the pin is what SabrClient.selectFormat reads
+        // when the new source requests its formats. Pinning here (not
+        // only in applyQualityTrackConstraints after playSource)
+        // fixes the stale-pin bug: an Auto→720p switch after an error
+        // retry used to keep the 480p pin while the menu showed 720p,
+        // because applyQualityTrackConstraints was a no-op for SABR.
+        if (source is PlaybackSource.Sabr && currentQuality is PlaybackQuality.Dash) {
+            pinTrackSize((currentQuality as PlaybackQuality.Dash).height)
+        }
         val position = playerManager.player.currentPosition
         val wasPlaying = playerManager.player.isPlaying
         playSource(source, listOfNotNull(currentSubtitle), position, wasPlaying)
@@ -3656,14 +3892,28 @@ class MainActivity : AppCompatActivity() {
      * height. Anything else clears the constraints back to the
      * defaults (progressive URLs are single tracks, so constraints
      * would do nothing there anyway).
-     * (v1.14.0) SABR sources are skipped entirely: quality is chosen
-     * by the SABR request, not the track selector, so pinning or
-     * clearing here would either do nothing or wipe the one-time
-     * low-quality pin the SABR error branch sets before reapply().
+     * (v1.14.0) SABR sources are skipped for Auto: quality is
+     * chosen by the SABR request, not the track selector, so
+     * clearing here would wipe the one-time low-quality pin the
+     * SABR error branch sets before reapply(). (v1.14.3 Stage IV,
+     * item 48 / D7) The SABR early-return is REMOVED for the Dash
+     * branch only: a user-picked Dash height pins the track
+     * selector to that height (same two lines as the error-branch
+     * 480p pin), so a switch after an error retry cannot keep a
+     * stale pin. Auto keeps the early return, so the error-branch
+     * pin logic is unchanged.
      */
     private fun applyQualityTrackConstraints(quality: PlaybackQuality) {
         if (!playerReady) return
-        if (currentPlaybackSource is PlaybackSource.Sabr) return
+        if (currentPlaybackSource is PlaybackSource.Sabr) {
+            if (quality is PlaybackQuality.Dash) {
+                val (width, height) = videoSizeForHeight(quality.height)
+                val params = playerManager.player.trackSelectionParameters.buildUpon()
+                params.setMinVideoSize(width, height).setMaxVideoSize(width, height)
+                playerManager.player.trackSelectionParameters = params.build()
+            }
+            return
+        }
         val params = playerManager.player.trackSelectionParameters.buildUpon()
         if (quality is PlaybackQuality.Dash) {
             val (width, height) = videoSizeForHeight(quality.height)
@@ -3672,6 +3922,19 @@ class MainActivity : AppCompatActivity() {
             params.setMinVideoSize(0, 0)
                 .setMaxVideoSize(Int.MAX_VALUE, Int.MAX_VALUE)
         }
+        playerManager.player.trackSelectionParameters = params.build()
+    }
+
+    /** (v1.14.3 Stage IV, item 48) Pins the track selector's video
+     *  size to [height] (min == max). One helper for the three
+     *  callers that pin a SABR source: the onPlayerError low-quality
+     *  retry (480p), reapplyPlaybackAtCurrentPosition (user-picked
+     *  Dash height) and applyQualityTrackConstraints (same). */
+    private fun pinTrackSize(height: Int) {
+        if (!playerReady) return
+        val (width, h) = videoSizeForHeight(height)
+        val params = playerManager.player.trackSelectionParameters.buildUpon()
+        params.setMinVideoSize(width, h).setMaxVideoSize(width, h)
         playerManager.player.trackSelectionParameters = params.build()
     }
 
@@ -4048,7 +4311,78 @@ class MainActivity : AppCompatActivity() {
             val msg = cause.message?.takeIf { it.isNotBlank() }?.take(60)
             " · ${cause.javaClass.simpleName}${if (msg != null) ": $msg" else ""}"
         }
-        return "code ${error.errorCode} · $name$causePart"
+        return "code ${error.errorCode} · $name$causePart" + sabrDetailSuffix()
+    }
+
+    /** (v1.14.3 Stage V, item 59) The SABR tail of the error
+     *  detail line, e.g. ` · sabr itag=137 compression=gzip`. Only
+     *  when the current source is SABR and the SabrClient snapshot
+     *  actually has the facts — anything unknown is omitted, never
+     *  invented. No new always-on overlay: this rides the existing
+     *  detail line, which only shows on an error. */
+    private fun sabrDetailSuffix(): String {
+        if (currentPlaybackSource !is PlaybackSource.Sabr) return ""
+        val info = SabrClient.lastDebugInfo() ?: return ""
+        val parts = StringBuilder(" · sabr")
+        if (info.videoItag != null) parts.append(" itag=${info.videoItag}")
+        if (info.audioItag != null) parts.append(" audioItag=${info.audioItag}")
+        if (info.compression != null) parts.append(" compression=${info.compression}")
+        return parts.toString()
+    }
+
+    /** (v1.14.3 Stage V, item 59) The hidden SABR debug line,
+     *  shown while a SABR video plays (toggled by long-press, see
+     *  toggleSabrDebugLine): `SABR · video itag <n> <height>p
+     *  <codec> · audio itag <n> · compression <alg> · seg <seq> ·
+     *  token present|empty`. Height/codec come from the current
+     *  manifest's representation for the selected video itag;
+     *  itags, compression and sequence come from the SabrClient
+     *  snapshot; token presence is a boolean only. Any part that is
+     *  not available is omitted rather than invented — except the
+     *  token, which is always known. Null when the current source
+     *  is not SABR or nothing has been selected yet. */
+    private fun sabrDebugLine(): String? {
+        val source = currentPlaybackSource as? PlaybackSource.Sabr ?: return null
+        val info = SabrClient.lastDebugInfo() ?: return null
+        val videoItag = info.videoItag ?: return null
+        val videoRep = source.manifest.adaptationSets
+            .flatMap { it.representations }
+            .filterNotNull()
+            .firstOrNull { it.sabrFormat.itag == videoItag }
+        val height = videoRep?.format?.height?.takeIf { it > 0 }
+        val codec = videoRep?.format?.codecs?.takeIf { it.isNotBlank() }
+        val parts = mutableListOf(
+            "video itag $videoItag" +
+                (if (height != null) " ${height}p" else "") +
+                (if (codec != null) " $codec" else "")
+        )
+        if (info.audioItag != null) parts += "audio itag ${info.audioItag}"
+        if (info.compression != null) parts += "compression ${info.compression}"
+        if (info.lastSegmentSequence != null) parts += "seg ${info.lastSegmentSequence}"
+        parts += "token ${if (PoTokenGenerator.getCachedWebClientPoToken().isNotEmpty()) "present" else "empty"}"
+        return "SABR · " + parts.joinToString(" · ")
+    }
+
+    /** Toggles the hidden SABR debug line. A long-press while it is
+     *  hidden shows it (fresh text, from the current session); a
+     *  long-press while it is showing hides it. On a non-SABR source
+     *  — or before anything has been selected — there is nothing to
+     *  show, so the press is a Toast instead of a stale line. */
+    private fun toggleSabrDebugLine() {
+        val view = sabrDebugText ?: return
+        if (sabrDebugVisible) {
+            sabrDebugVisible = false
+            view.visibility = View.GONE
+            return
+        }
+        val line = sabrDebugLine()
+        if (line == null) {
+            Toast.makeText(this, "SABR debug: not a SABR stream", Toast.LENGTH_SHORT).show()
+            return
+        }
+        view.text = line
+        view.visibility = View.VISIBLE
+        sabrDebugVisible = true
     }
 
     /** (v1.14.0) SABR failure kinds, read off the error's cause
@@ -4056,8 +4390,21 @@ class MainActivity : AppCompatActivity() {
      *  as the cause, so the messages below ("Attestation required",
      *  "Server requested player reload", "HTTP request failed: 403",
      *  "SABR error: ...") are the SabrClient's own words — a bare
-     *  IOException would make them unreadable. */
-    private enum class SabrFailureKind { ATTESTATION, RELOAD, FORBIDDEN, LOAD }
+     *  IOException would make them unreadable.
+     *  (v1.14.3 Stage IV, item 49) FORBIDDEN maps ONLY on the typed
+     *  403 — Stage I's SabrHttpException(403) — or its message
+     *  ("HTTP request failed: 403"). A 500/429/400 is a LOAD, not a
+     *  FORBIDDEN: the blanket ERROR_CODE_IO_BAD_HTTP_STATUS arm
+     *  (which mapped every bad HTTP status to FORBIDDEN) is removed
+     *  for SABR-sourced errors. The direct-URL 403 path is
+     *  untouched — it keys on the same error code in the non-SABR
+     *  branch of onPlayerError, where no SABR classification runs.
+     *  SABR_ERROR is new: the server ended the SABR session itself
+     *  ("SABR error: <type>" from maybeThrowError / processPart, or
+     *  the init watchdog's "SABR init segment has no segment
+     *  index") — it goes straight to the overlay, not to a refresh
+     *  or a low-quality rebuild. */
+    private enum class SabrFailureKind { ATTESTATION, RELOAD, FORBIDDEN, SABR_ERROR, LOAD }
 
     private fun sabrFailureKind(error: PlaybackException): SabrFailureKind {
         var cause: Throwable? = error
@@ -4066,14 +4413,96 @@ class MainActivity : AppCompatActivity() {
             when {
                 message.contains("Attestation required") -> return SabrFailureKind.ATTESTATION
                 message.contains("Server requested player reload") -> return SabrFailureKind.RELOAD
+                cause is SabrHttpException && cause.code == 403 -> return SabrFailureKind.FORBIDDEN
                 message.contains("HTTP request failed: 403") -> return SabrFailureKind.FORBIDDEN
+                message.contains("SABR error:") -> return SabrFailureKind.SABR_ERROR
+                message.contains("SABR init segment has no segment index") -> return SabrFailureKind.SABR_ERROR
             }
             cause = cause.cause
         }
-        if (error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS) {
-            return SabrFailureKind.FORBIDDEN
-        }
         return SabrFailureKind.LOAD
+    }
+
+    /** (v1.14.3 Stage IV, item 50) The error-overlay headline for a
+     *  SABR failure — specific per kind, UI language English. The
+     *  `code … · …` detail line (playerErrorDetail) is unchanged and
+     *  still rides underneath. The 403 / reload headlines say
+     *  "Retrying…" because onPlayerError shows them DURING the
+     *  refresh, not only after it fails. The Stage II hardcoded
+     *  "Token unavailable" literal stays a literal: this working
+     *  copy has no res/, so no R.string can be added here — Stage V
+     *  item 61 verifies the strings against the repo on GitHub. */
+    private fun sabrErrorHeadline(kind: SabrFailureKind, error: PlaybackException): String =
+        when (kind) {
+            SabrFailureKind.ATTESTATION ->
+                "YouTube asked for verification. Try again in a moment."
+            SabrFailureKind.RELOAD ->
+                "YouTube asked the player to reload. Retrying…"
+            SabrFailureKind.FORBIDDEN ->
+                "This video's playback link expired. Retrying…"
+            SabrFailureKind.SABR_ERROR ->
+                "YouTube stopped this stream (error ${sabrErrorType(error)}). Try again."
+            SabrFailureKind.LOAD ->
+                if (error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED ||
+                    causeChain(error).contains("parsing_container_unsupported")
+                ) {
+                    "This video can't be played in this format. Try another quality."
+                } else {
+                    getString(R.string.player_error_playback)
+                }
+        }
+
+    /** The `<type>` in a "SABR error: <type>" cause message (the
+     *  SabrError type from the server, e.g. the fatal-error type
+     *  maybeThrowError throws with), or "init segment" for the init
+     *  watchdog, or "unknown" when the chain carries no SABR error. */
+    private fun sabrErrorType(error: PlaybackException): String {
+        var cause: Throwable? = error
+        while (cause != null) {
+            val message = cause.message ?: ""
+            if (message.contains("SABR init segment has no segment index")) {
+                return "init segment"
+            }
+            val prefix = "SABR error: "
+            val index = message.indexOf(prefix)
+            if (index >= 0) {
+                return message.substring(index + prefix.length)
+                    .trim().split(" ", "\n").firstOrNull()
+                    ?.takeIf { it.isNotBlank() } ?: "unknown"
+            }
+            cause = cause.cause
+        }
+        return "unknown"
+    }
+
+    /** (v1.14.3 Stage IV, item 50) Headline for a resolve failure
+     *  (VideoState.Error): a non-network ExtractionException — the
+     *  extractor could not parse the page — is not a connection
+     *  failure. loadStream's Error message is
+     *  "<SimpleName>: <message>", so the class name leads. Network
+     *  failures (IOException / timeout / HTTP) keep the generic
+     *  status_error headline. */
+    private fun resolveErrorHeadline(errorMessage: String): String =
+        if (errorMessage.startsWith("ExtractionException:") ||
+            errorMessage.startsWith("ParsingException:")
+        ) {
+            "Couldn't load this video. Try again."
+        } else {
+            getString(R.string.status_error)
+        }
+
+    /** (v1.14.3 Stage IV, item 52) The full cause chain, outermost
+     *  first, for logs: "PlaybackException: … <- IOException: …".
+     *  Capped at 8 links so a pathological chain cannot flood
+     *  logcat. */
+    private fun causeChain(error: Throwable): String {
+        val parts = mutableListOf<String>()
+        var cause: Throwable? = error
+        while (cause != null && parts.size < 8) {
+            parts += "${cause.javaClass.simpleName}: ${cause.message ?: ""}"
+            cause = cause.cause
+        }
+        return parts.joinToString(" <- ")
     }
 
     /** (v1.14.0) Drops any min/max video-size pin on the track
@@ -4112,6 +4541,10 @@ class MainActivity : AppCompatActivity() {
     private fun retryCurrentVideo() {
         val streams = currentStreams ?: return
         hidePlayerError()
+        // (v1.14.3 Stage IV, item 47) A re-resolve is a fresh
+        // playback attempt: no frame has rendered for it yet, so a
+        // LOAD failure on the new source counts as pre-first-frame.
+        playerRenderedFirstFrame = false
         val url = streams.pageUrl
         if (url.startsWith("content://") || url.startsWith("file://")) {
             ensurePlayerManager()
@@ -4410,7 +4843,15 @@ class MainActivity : AppCompatActivity() {
             val streams = currentStreams
             val pageUrl = handedOverPageUrl
             handedOverPageUrl = null
-            if (streams != null && pageUrl != null &&
+            // (v1.14.3 Stage IV, item 54) The service recorded a
+            // failure for this track (resolve / manifest / playback
+            // error in PlaybackService): do NOT resume it as if it
+            // were still playing — the track is dead, the user can
+            // tap play again. Consume the recorded failure here.
+            if (pageUrl != null && PlaybackService.sabrAudioFailedPageUrl == pageUrl) {
+                PlaybackService.sabrAudioFailedPageUrl = null
+                Log.w("MainActivity", "onResume: not resuming handed-over track — service-side SABR audio failed for $pageUrl")
+            } else if (streams != null && pageUrl != null &&
                 pageUrl == streams.pageUrl && playerReady
             ) {
                 val wasPlaying = PlaybackService.isPlaying

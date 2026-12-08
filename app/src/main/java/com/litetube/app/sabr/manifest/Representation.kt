@@ -20,9 +20,16 @@
  *   the server accepts): itag is always sent, lastModified only when > 0
  *   (a -1 would encode as a huge uint64), xtags only when non-empty.
  * - The fork carries no `audioTrackType`, so the audio role flags are
- *   derived from the track's display name instead ("descriptive" /
- *   "dubbed" / original-audio, via `Format.isOriginalAudio()`); anything
- *   else gets no role flag.
+ *   derived from the track's display name instead, lowercased, with the
+ *   full upstream mapping (descriptive / original / dubbed /
+ *   auto-dubbed / dubbed-auto / secondary -> supplementary); the fork's
+ *   `isOriginalAudio()` stays as the fallback for the original track.
+ *   (v1.14.3 Stage III, item 38)
+ * - The fork's `mimeType` may carry parameters (e.g. `; codecs=...`)
+ *   and may be null; the container mime is stripped at `';'` and
+ *   trimmed, falls back to the stream's itag MediaFormat mime and then
+ *   to a codec-derived container, and a format that still cannot be
+ *   classified is logged loudly. (v1.14.3 Stage III, item 34)
  * - Channel count comes from the itag (`ItagItem.audioChannels`, set from
  *   the player response) instead of upstream's hardcoded 2, falling back
  *   to 2 when unknown.
@@ -32,9 +39,11 @@
  */
 package com.litetube.app.sabr.manifest
 
+import android.util.Log
 import androidx.media3.common.C.ROLE_FLAG_DESCRIBES_VIDEO
 import androidx.media3.common.C.ROLE_FLAG_DUB
 import androidx.media3.common.C.ROLE_FLAG_MAIN
+import androidx.media3.common.C.ROLE_FLAG_SUPPLEMENTARY
 import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
@@ -75,7 +84,15 @@ data class Representation(
     constructor(videoStream: VideoStream, sabrFormat: YoutubeSabrInfo.Format) : this(
         Format.Builder()
             .setCodecs(videoStream.codec?.takeIf { it.isNotBlank() })
-            .setContainerMimeType(sabrFormat.mimeType)
+            .setContainerMimeType(
+                containerMimeType(
+                    sabrFormat.mimeType,
+                    videoStream.format?.mimeType,
+                    sabrFormat.itag,
+                    videoStream.codec,
+                    isVideo = true
+                )
+            )
             .setSampleMimeType(
                 MimeTypes.getVideoMediaMimeType(
                     videoStream.codec?.takeIf { it.isNotBlank() }
@@ -92,7 +109,15 @@ data class Representation(
     constructor(audioStream: AudioStream, sabrFormat: YoutubeSabrInfo.Format) : this(
         Format.Builder()
             .setCodecs(audioStream.codec?.takeIf { it.isNotBlank() })
-            .setContainerMimeType(sabrFormat.mimeType)
+            .setContainerMimeType(
+                containerMimeType(
+                    sabrFormat.mimeType,
+                    audioStream.format?.mimeType,
+                    sabrFormat.itag,
+                    audioStream.codec,
+                    isVideo = false
+                )
+            )
             .setSampleMimeType(
                 MimeTypes.getAudioMediaMimeType(
                     audioStream.codec?.takeIf { it.isNotBlank() }
@@ -111,16 +136,79 @@ data class Representation(
     )
 
     companion object {
+        private const val TAG = "Representation"
+
+        /**
+         * (v1.14.3 Stage III, item 34) The fork's `mimeType` may carry
+         * parameters (`video/mp4; codecs="avc1..."`) — strip at `';'`
+         * and trim. When it is null, fall back to the stream's itag
+         * MediaFormat mime (the itag encodes the container), then to a
+         * codec-derived container; a format that still cannot be
+         * classified keeps a null container mime and is logged loudly
+         * (selection will WARN and skip it — see SabrClient
+         * selectFormat — rather than feeding the player an
+         * unclassifiable format).
+         */
+        private fun containerMimeType(
+            rawMimeType: String?,
+            streamMimeType: String?,
+            itag: Int,
+            codec: String?,
+            isVideo: Boolean,
+        ): String? {
+            rawMimeType?.substringBefore(';')?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
+            streamMimeType?.substringBefore(';')?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
+            deriveContainerMimeType(codec)?.let { return it }
+            Log.w(
+                TAG,
+                "Representation: cannot classify container for itag=$itag " +
+                    "codec=$codec isVideo=$isVideo " +
+                    "(no mimeType, no stream format, no codec match)"
+            )
+            return null
+        }
+
+        /**
+         * Container from a codec string alone. YouTube SABR serves AVC
+         * and AV1 in MP4, VP9 in WebM, AAC in MP4 and Opus in WebM; the
+         * itag's MediaFormat (tried first above) is authoritative when
+         * present, this is only the fallback for a missing one. The
+         * codec prefix determines the container on its own, so no
+         * video/audio hint is needed.
+         */
+        private fun deriveContainerMimeType(codec: String?): String? {
+            val c = codec?.lowercase()?.trim().orEmpty()
+            return when {
+                c.startsWith("avc") -> MimeTypes.VIDEO_MP4
+                c.startsWith("vp09") || c.startsWith("vp9") -> MimeTypes.VIDEO_WEBM
+                c.startsWith("av01") -> MimeTypes.VIDEO_MP4
+                c.startsWith("mp4a") -> MimeTypes.AUDIO_MP4
+                c.startsWith("opus") -> MimeTypes.AUDIO_WEBM
+                else -> null
+            }
+        }
+
         /**
          * The fork extractor carries no audio-track type field, so the role
          * is derived from the track's display name — the only type-ish
-         * signal the player response gives. Unknown tracks get no flag.
+         * signal the player response gives — lowercased, with the full
+         * upstream mapping. Unknown tracks get no flag.
+         *
+         * (v1.14.3 Stage III, item 38) `auto-dubbed` / `dubbed-auto`
+         * map to ROLE_FLAG_DUB: Media3 1.3.1's C has no separate
+         * auto-dubbed flag, and "dubbed" is the behaviour the track
+         * selector keys on. `isOriginalAudio()` stays as the fallback
+         * for the original track when the display name does not say
+         * "original" itself.
          */
         private fun roleFlagsFor(sabrFormat: YoutubeSabrInfo.Format): Int {
             val name = sabrFormat.audioTrackDisplayName?.lowercase().orEmpty()
             return when {
                 "descriptive" in name -> ROLE_FLAG_DESCRIBES_VIDEO
+                "auto-dubbed" in name || "dubbed-auto" in name -> ROLE_FLAG_DUB
                 "dubbed" in name -> ROLE_FLAG_DUB
+                "original" in name -> ROLE_FLAG_MAIN
+                "secondary" in name -> ROLE_FLAG_SUPPLEMENTARY
                 sabrFormat.isOriginalAudio -> ROLE_FLAG_MAIN
                 else -> 0
             }
@@ -137,6 +225,9 @@ data class Representation(
  * CI run #48). A plain function call is fine there. Behaviour is identical
  * to the previous inline lookup: a malformed xtags string never crashes
  * manifest building, and the caller falls through to the next locale.
+ *
+ * `internal` (v1.14.3 Stage III, item 38): SabrManifest reuses it for
+ * the audio grouping key (audioTrackId ?: xtags-language ?: itag).
  */
-private fun safeXtagsLanguage(xtags: String?): String? =
+internal fun safeXtagsLanguage(xtags: String?): String? =
     runCatching { Xtags(xtags.orEmpty()).language() }.getOrNull()

@@ -15,6 +15,13 @@ import kotlin.math.min
 class CompositeBuffer(
     private val data: List<ByteArray>,
 ) {
+    // (v1.14.3 Stage V, item 58d) TAG for consistency with the rest
+    // of the SABR layer. No log is added: the spec names no log for
+    // this file, and no speculative logging is added in this pass.
+    companion object {
+        private const val TAG = "CompositeBuffer"
+    }
+
     private var position: Int = 0
     private val length = data.sumOf { it.size }
 

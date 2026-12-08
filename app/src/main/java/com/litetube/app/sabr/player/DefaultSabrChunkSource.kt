@@ -11,10 +11,19 @@
  * the itag carries no usable duration — same fallback position as upstream.
  * The `segmentNum + 1` offset and the one-selection quality delay are kept
  * exactly as upstream (see the comments in getNextChunk); do not "fix" them.
+ *
+ * (v1.14.3 Stage III) Hardening: init watchdog (item 42 — two init
+ * loads without a segment index, or 15 s without one, is a fatal
+ * distinct error surfaced via maybeThrowError; a zero-segment index
+ * after a successful init load is an error, not end-of-stream),
+ * period-duration reconciliation after the init chunk (item 36), and
+ * the SabrClient session fatal error wired through maybeThrowError
+ * (item 45 — this class's own fatalError was never assigned).
  */
 package com.litetube.app.sabr.player
 
 import android.os.SystemClock
+import android.util.Log
 import androidx.media3.common.C
 import androidx.media3.common.C.TrackType
 import androidx.media3.common.Format
@@ -47,6 +56,7 @@ import com.litetube.app.sabr.manifest.SabrManifest
 import com.litetube.app.sabr.parser.PlaybackRequest
 import com.litetube.app.sabr.parser.SabrClient
 import java.time.Instant
+import kotlin.math.abs
 
 /** A default [SabrChunkSource] implementation.  */
 @UnstableApi
@@ -107,6 +117,23 @@ class DefaultSabrChunkSource(
 
     private var fatalError: Exception? = null
     private var missingLastSegment = false
+
+    companion object {
+        private const val TAG = "DefaultSabrChunkSource"
+
+        /**
+         * (v1.14.3 Stage III, item 42) Init-chunk loads that complete
+         * without producing a segment index before the stream is
+         * declared dead.
+         */
+        private const val MAX_INIT_LOADS_WITHOUT_INDEX = 2
+
+        /**
+         * (item 42) …or this long without an index, whichever comes
+         * first. The clock starts at the first init-chunk request.
+         */
+        private const val MAX_INIT_WAIT_MS = 15_000L
+    }
 
     /**
      * @param chunkExtractorFactory Creates [ChunkExtractor] instances to use for extracting
@@ -170,9 +197,14 @@ class DefaultSabrChunkSource(
     }
 
     override fun maybeThrowError() {
-        if (fatalError != null) {
-            throw fatalError!!
-        }
+        fatalError?.let { throw it }
+        // (v1.14.3 Stage III, item 45) This class's own fatalError is
+        // only ever set by the init watchdog / empty-index paths
+        // below — a SABR_ERROR part kills the session in SabrClient
+        // instead. Surface that here too, so a dead session throws
+        // even when no segment fetch is in flight to hit
+        // getNextSegment's identical check.
+        sabrClient.getFatalError()?.let { throw Exception("SABR error: ${it.type}") }
     }
 
     override fun getPreferredQueueSize(
@@ -244,6 +276,11 @@ class DefaultSabrChunkSource(
         if (representationHolder.chunkExtractor != null) {
                 if (representationHolder.chunkIndex == null) {
                 // when we request a new format, it should start with an initialization chunk
+                // (v1.14.3 Stage III, item 42) Start the init-watchdog
+                // clock on the first init-chunk request for this holder.
+                if (representationHolder.firstInitRequestMs == 0L) {
+                    representationHolder.firstInitRequestMs = SystemClock.elapsedRealtime()
+                }
                 val dataSpec = DataSpec.Builder()
                     // must be non-null, but is unused
                     .setUri(manifest.serverAbrStreamingUri)
@@ -269,9 +306,17 @@ class DefaultSabrChunkSource(
         }
 
         if (representationHolder.segmentCount == 0L) {
-            // The index doesn't define any segments.
-            out.endOfStream = true;
-            return;
+            // (v1.14.3 Stage III, item 42) The init chunk loaded
+            // successfully and produced a segment index with zero
+            // segments. That is a broken stream, not the end of one:
+            // fail loudly so maybeThrowError surfaces it instead of
+            // ending playback as if the video were over.
+            fatalError = Exception(
+                "SABR init segment produced an empty segment index: " +
+                    "itag=${representationHolder.representation.sabrFormat.itag}"
+            )
+            Log.e(TAG, "getNextChunk: $fatalError")
+            return
         }
 
         val lastAvailableSegmentNum = representationHolder.getLastAvailableSegmentNum()
@@ -344,7 +389,84 @@ class DefaultSabrChunkSource(
                     representationHolders[trackIndex].chunkIndex = it
                 }
             }
+            if (representationHolder.chunkIndex == null) {
+                // (v1.14.3 Stage III, item 42) Init watchdog: this init
+                // load completed but the extractor still produced no
+                // segment index — the init bytes were unparseable (or
+                // the wrong bytes entirely). One such load can be a
+                // fluke; two in a row, or 15 s without an index, is a
+                // dead stream: fail loudly instead of re-requesting
+                // the init chunk forever.
+                representationHolder.consecutiveInitLoadsWithoutIndex++
+                val elapsedMs = if (representationHolder.firstInitRequestMs == 0L) 0L
+                else SystemClock.elapsedRealtime() - representationHolder.firstInitRequestMs
+                if (representationHolder.consecutiveInitLoadsWithoutIndex >= MAX_INIT_LOADS_WITHOUT_INDEX ||
+                    elapsedMs > MAX_INIT_WAIT_MS
+                ) {
+                    val itag = representationHolder.representation.sabrFormat.itag
+                    val initInfo = sabrClient.describeInitSegment(itag)
+                        ?: "no init segment received"
+                    fatalError = Exception(
+                        "SABR init segment has no segment index: itag=$itag $initInfo " +
+                            "(init loads without index=" +
+                            "${representationHolder.consecutiveInitLoadsWithoutIndex}, " +
+                            "${elapsedMs}ms since first init request)"
+                    )
+                    Log.e(TAG, "onChunkLoadCompleted: $fatalError")
+                }
+            } else {
+                representationHolder.consecutiveInitLoadsWithoutIndex = 0
+                representationHolder.firstInitRequestMs = 0L
+                // (item 36) The init chunk completed and the index is
+                // in: reconcile the period duration against the init
+                // metadata and the index before any media chunk is
+                // requested.
+                reconcilePeriodDuration(representationHolder)
+            }
         }
+    }
+
+    /**
+     * (v1.14.3 Stage III, item 36) After the init chunk completes, the
+     * period duration is the max of the three sources that know it:
+     * the format's approx duration (or manifest duration) the holder
+     * was built with, the FORMAT_INITIALIZATION_METADATA endTimeMs,
+     * and the segment index's own total duration. A disagreement
+     * larger than one segment — or an unknown/invalid current value —
+     * is logged; the holder takes the max either way, so a manifest
+     * with an unknown (TIME_UNSET) duration still gets a real period
+     * length before the first media chunk is requested.
+     */
+    private fun reconcilePeriodDuration(holder: RepresentationHolder) {
+        val chunkIndex = holder.chunkIndex ?: return
+        if (chunkIndex.length == 0) return
+        val chunkIndexTotalUs = chunkIndex.durationsUs.sum()
+        val metadataUs = sabrClient.getMetadataDurationMs(holder.representation.sabrFormat.itag)
+            ?.takeIf { it > 0 }
+            ?.let { Util.msToUs(it) }
+        val candidates = listOfNotNull(
+            holder.periodDurationUs.takeIf { it > 0 && it != C.TIME_UNSET },
+            metadataUs,
+            chunkIndexTotalUs.takeIf { it > 0 }
+        )
+        if (candidates.isEmpty()) return
+        val reconciledUs = candidates.max()
+        val avgSegmentUs = chunkIndexTotalUs / chunkIndex.length
+        val currentUs = holder.periodDurationUs
+        // (TIME_UNSET is Long.MIN_VALUE: never subtract it — the
+        // short-circuit below keeps the difference uncomputed.)
+        val disagrees = currentUs == C.TIME_UNSET || currentUs <= 0 ||
+            abs(reconciledUs - currentUs) > avgSegmentUs
+        if (disagrees) {
+            Log.w(
+                TAG,
+                "reconcilePeriodDuration: itag=${holder.representation.sabrFormat.itag} " +
+                    "periodDurationUs ${currentUs}us -> ${reconciledUs}us " +
+                    "(approx/manifest=${currentUs}us metadata=${metadataUs}us " +
+                    "chunkIndex=${chunkIndexTotalUs}us avgSegment=${avgSegmentUs}us)"
+            )
+        }
+        holder.periodDurationUs = reconciledUs
     }
 
     override fun onChunkLoadError(
@@ -367,6 +489,16 @@ class DefaultSabrChunkSource(
             if (segmentCount != 0L) {
                 val lastAvailableSegmentNum = segmentCount - 1
                 if (chunk.nextChunkIndex > lastAvailableSegmentNum) {
+                    // (v1.14.3 Stage V, item 58a) A 404 for a chunk
+                    // past the last indexed segment is the player
+                    // asking for data that does not exist — the end
+                    // of the stream, not a failure. Log it in the
+                    // Area 5 audit's format so logcat shows the
+                    // chunk the player wanted vs the last one there is.
+                    Log.i(
+                        TAG,
+                        "onChunkLoadError: 404 past end (chunkIndex=${chunk.nextChunkIndex} lastSegment=$lastAvailableSegmentNum), treating as end-of-stream"
+                    )
                     missingLastSegment = true
                     return true
                 }
@@ -387,6 +519,18 @@ class DefaultSabrChunkSource(
         }
 
         var cancelLoad = false
+        // (v1.14.3 Stage V, item 58a) A fallback actually ran: log
+        // which kind, and what failed, in the Area 5 audit's format.
+        // (The exception class only — never a URL or a token.)
+        val fallbackType = when (fallbackSelection.type) {
+            LoadErrorHandlingPolicy.FALLBACK_TYPE_TRACK -> "TRACK"
+            LoadErrorHandlingPolicy.FALLBACK_TYPE_LOCATION -> "LOCATION"
+            else -> "UNKNOWN(${fallbackSelection.type})"
+        }
+        Log.w(
+            TAG,
+            "onChunkLoadError: fallback $fallbackType for ${loadErrorInfo.exception.javaClass.simpleName}"
+        )
         if (fallbackSelection.type == LoadErrorHandlingPolicy.FALLBACK_TYPE_TRACK) {
             cancelLoad =
                 trackSelection.excludeTrack(
@@ -454,11 +598,28 @@ class DefaultSabrChunkSource(
 
     /** Holds information about a snapshot of a single [Representation].  */
     data class RepresentationHolder(
-        val periodDurationUs: Long,
+        // var (v1.14.3 Stage III, item 36): the period duration is
+        // reconciled against the init metadata and the segment index
+        // after the init chunk completes (see reconcilePeriodDuration).
+        var periodDurationUs: Long,
         val representation: Representation,
         val chunkExtractor: ChunkExtractor?,
     ) {
         var chunkIndex: ChunkIndex? = null
+
+        /**
+         * (v1.14.3 Stage III, item 42) Consecutive init-chunk loads
+         * that completed without producing a segment index; reset to
+         * 0 as soon as an init load does produce one.
+         */
+        var consecutiveInitLoadsWithoutIndex: Int = 0
+
+        /**
+         * (item 42) Elapsed-realtime ms of the first init-chunk
+         * request for this holder; 0 until the first one, reset to 0
+         * when an init load produces an index.
+         */
+        var firstInitRequestMs: Long = 0L
 
         val segmentCount: Long
             get() = chunkIndex?.length?.toLong() ?: 0

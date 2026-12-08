@@ -48,8 +48,9 @@ comment in each ported file) is the attribution. LiteTube's own GPL-3.0
 
 ## FormatId mapping (fork → `misc.Common.FormatId`)
 
-Verified against the fork extractor's own encoder
-(`SabrProto.formatId`, PipePipeExtractor `d949debb`):
+Claimed to mirror the fork extractor's own encoder
+(`SabrProto.formatId`, PipePipeExtractor `d949debb`) — see the G0
+note below; the `d949debb` file:line verification is still open.
 
 | FormatId field | Fork source | Rule |
 |---|---|---|
@@ -59,6 +60,29 @@ Verified against the fork extractor's own encoder
 
 Upstream's version used `!!` on all three fields; the fork's fields are
 nullable / sentinel-valued, so the port guards instead of crashing.
+
+### G0 verification (v1.14.3 Stage II, item 32) — UNVERIFIED at `d949debb`
+
+The fork's `SabrProto.java` could **not** be read at commit `d949debb`:
+the GitHub API tree request for
+`waseemchuhan676-spec/PipePipeExtractor@d949debb` was denied
+(HTTP 403, rate-limit), and that commit object is not in the local
+fork clone (`~/workspace/pipepipe-fork` is at `5303096`). Per the spec,
+the pass does not block on this — the current mapping stays
+(spec item 46).
+
+What *is* known (not a substitute for the `d949debb` verification):
+- The true path is
+  `extractor/src/main/java/org/schabi/newpipe/extractor/services/youtube/sabr/protocol/SabrProto.java`
+  (the assumed `sabr/SabrProto.java` path 404'd before — it lives under
+  `sabr/protocol/`).
+- In the local clone (`5303096`, a different commit),
+  `SabrProto.formatId` (`:62-70`) encodes field 1 = itag (always,
+  int32), field 2 = lastModified (uint64, only when `> 0`), field 3 =
+  xtags (string, only when non-empty) — which matches
+  `Representation.formatId()` (`Representation.kt:63-75`) exactly.
+  That is a cross-check against a neighbouring commit only; it does
+  not verify `d949debb`.
 
 ## Versions (stage 0)
 
