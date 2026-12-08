@@ -456,8 +456,15 @@ class SabrClient private constructor(
      * be held (corrupt stream) instead of buffering forever.
      */
     private fun partLengthAt(bytes: ByteArray, offset: Int): Int? {
-        val (size, typeLen) = readVarintAt(bytes, offset) ?: return null
-        val (_, sizeLen) = readVarintAt(bytes, offset + typeLen) ?: return null
+        // UMP part wire format: varint(part type) varint(data length) data.
+        // The FIRST varint is the type, the SECOND varint's VALUE is the
+        // data length — do not mix them up: using the type value as the
+        // length desyncs the whole stream (the part is sliced at the wrong
+        // boundary, following parts parse from mid-payload, and the segment
+        // bytes fed to ExoPlayer are garbage -> code 3003
+        // UnrecognizedInputFormatException on the phone, 8 Dec 2026).
+        val (_, typeLen) = readVarintAt(bytes, offset) ?: return null
+        val (size, sizeLen) = readVarintAt(bytes, offset + typeLen) ?: return null
         val total = typeLen.toLong() + sizeLen.toLong() + size.toLong()
         if (total > Int.MAX_VALUE) {
             throw IllegalStateException("SabrClient: UMP part too large: $total bytes")
