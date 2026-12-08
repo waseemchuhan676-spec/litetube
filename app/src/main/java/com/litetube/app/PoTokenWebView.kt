@@ -35,13 +35,14 @@ import kotlin.coroutines.resumeWithException
  *   it only runs YouTube's BotGuard JS from the local asset, so it is
  *   locked to YouTube origins.
  *
- * NOTE (Phase 1): LibreTube's botguard request also sends an
- * "x-goog-api-key" header (the public YouTube web client key). That
- * key value is not available to this agent, so it is omitted here —
- * token minting must be verified on the phone. If the jnn endpoint
- * rejects the request, add the public key (the same one LibreTube
- * embeds in ExternalApi.kt) to the headers in
- * [makeBotguardServiceRequest].
+ * NOTE (Phase 1, corrected v1.14.0): LibreTube's botguard request also sends an
+ * "x-goog-api-key" header (the public YouTube web client key). The key IS
+ * present in this file's makeBotguardServiceRequest() — the earlier note
+ * claiming it was omitted was wrong (verified 8 Dec 2026: the header value
+ * is a real 39-char AIzaSy key, and the shipped dex contains it too; the
+ * "<redacted>" reading was display redaction, not file content). Token
+ * minting is therefore not blocked by a missing key; if the jnn endpoint
+ * rejects the request, the failure is elsewhere (network / BotGuard).
  */
 class PoTokenWebView private constructor(
     context: Context,

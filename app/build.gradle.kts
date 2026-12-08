@@ -1,9 +1,15 @@
+import com.google.protobuf.gradle.id
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     // Firebase Analytics (v1.13.1): reads app/google-services.json
     // (Firebase project litetube-4e2d1, GA property "LiteTube").
     id("com.google.gms.google-services")
+    // SABR playback (Phase 2, v1.14.0): generates the Java protobuf classes
+    // for app/src/main/proto/ (LibreTube .proto files). See the `protobuf`
+    // block at the bottom of this file.
+    id("com.google.protobuf")
 }
 
 android {
@@ -14,8 +20,8 @@ android {
         applicationId = "com.litetube.app"
         minSdk = 24
         targetSdk = 34
-        versionCode = 27
-        versionName = "1.13.13"
+        versionCode = 28
+        versionName = "1.14.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -122,6 +128,19 @@ dependencies {
     // JitPack coordinate: com.github.InfinityLoop1308.PipePipeExtractor.
     implementation("com.github.waseemchuhan676-spec.PipePipeExtractor:extractor:d949debb947030ebad4e0af314b599768732ab34")
 
+    // SABR playback (Phase 2, v1.14.0): runtime for the `lite` protobuf code
+    // generated from app/src/main/proto/. This is the SAME artifact and
+    // version the PipePipe fork extractor already pulls in transitively
+    // (protobuf-java:4.35.1), declared here explicitly so the generated code
+    // does not depend on a transitive version. Do NOT add
+    // protobuf-javalite / protobuf-kotlin-lite: protobuf-java already
+    // contains the lite runtime classes (GeneratedMessageLite, MessageLite,
+    // ...), so adding javalite would put duplicate
+    // com.google.protobuf.* classes on the classpath and fail the build
+    // at dex time. protoc is pinned to 4.35.1 below to match this runtime
+    // exactly (LibreTube uses 4.33.5; the .proto files compile identically).
+    implementation("com.google.protobuf:protobuf-java:4.35.1")
+
     // Firebase Analytics (v1.13.1): GA property "LiteTube" (566184068),
     // Firebase project litetube-4e2d1. No code changes needed — Analytics
     // auto-initialises via the google-services plugin + FirebaseInitProvider.
@@ -137,5 +156,28 @@ dependencies {
 
     // Desugaring runtime for minSdk 24 (see compileOptions note above).
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs_nio:2.0.4")
+
+    // Unit tests for the SABR parser (UmpParserTest, CompositeBufferTest).
+    testImplementation("junit:junit:4.13.2")
+}
+
+// SABR playback (Phase 2, v1.14.0): generate `lite` Java from the LibreTube
+// .proto files, exactly as LibreTube does (its Kotlin plugin is commented
+// out upstream too — the ported code uses only the Java API, so no Kotlin
+// protobuf runtime is needed). protoc 4.35.1 matches the protobuf-java
+// runtime declared above.
+protobuf {
+    protoc {
+        artifact = "com.google.protobuf:protoc:4.35.1"
+    }
+    generateProtoTasks {
+        all().forEach { task ->
+            task.plugins {
+                id("java") {
+                    option("lite")
+                }
+            }
+        }
+    }
 }
 

@@ -61,11 +61,13 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.PlayerView
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import androidx.work.WorkManager
 import com.google.android.material.bottomsheet.BottomSheetDialog
+import com.litetube.app.sabr.manifest.SabrManifest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -79,6 +81,7 @@ import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 import org.schabi.newpipe.extractor.stream.AudioStream
+import org.schabi.newpipe.extractor.stream.DeliveryMethod
 import org.schabi.newpipe.extractor.stream.SubtitlesStream
 import org.schabi.newpipe.extractor.stream.VideoStream
 
@@ -349,12 +352,28 @@ class MainActivity : AppCompatActivity() {
      *  googlevideo URLs expire, and a fresh resolve gives fresh URLs.
      *  Same per-video budget as the flags above. */
     private var playerTriedResolveOn403 = false
+    /** (v1.14.0) One SABR session refresh per video, on attestation /
+     *  reload-request / 403 failures — a fresh re-resolve mints a
+     *  fresh poToken and builds a new SABR session + manifest. Same
+     *  per-video budget as the flags above; reset in playBestStream
+     *  when the video changes. */
+    private var playerTriedSabrRefresh = false
+    /** (v1.14.0) One SABR low-quality re-request per video, on other
+     *  SABR load failures — a new SABR source at 480p (track pin) at
+     *  the same position. Same per-video budget as above. */
+    private var playerTriedSabrLowQuality = false
     /** The page URL the retry flags belong to (v1.13.11). */
     private var lastPlayedPageUrl: String? = null
     /** The URL currently handed to ExoPlayer (v1.13.11): the 360p
      *  fallback is skipped when the failed URL already IS 360p. For
      *  a merged source this is the video URL. Set by playSource(). */
     private var currentPlaybackUrl: String? = null
+    /** (v1.14.0) The source currently handed to ExoPlayer, as
+     *  playSource() built it: onPlayerError and
+     *  applyQualityTrackConstraints need to know whether it is SABR
+     *  (no URL, quality chosen by the SABR request). For a SABR
+     *  source currentPlaybackUrl is the "sabr:<videoId>" identity. */
+    private var currentPlaybackSource: PlaybackSource? = null
     /** Player pre-warm job (v1.13.3, §3): building the ExoPlayer on a
      *  background thread after the home feed loads. */
     private var prewarmJob: Job? = null
@@ -391,6 +410,62 @@ class MainActivity : AppCompatActivity() {
             // report was ever diagnosable. getErrorCodeName is Media3's
             // static human-readable form of the code.
             Log.e("MainActivity", "onPlayerError: code=${error.errorCode} (${PlaybackException.getErrorCodeName(error.errorCode)}) cause=${error.cause}")
+            // (v1.14.0) SABR session errors FIRST, before the URL
+            // fallbacks: a SABR source has no URL, so every lookup
+            // below returns null and the once-per-video URL flags
+            // would be spent for nothing. Recovery ladder, one step
+            // per video:
+            //  1. attestation / reload-request / 403 -> re-resolve
+            //     once with a fresh poToken (retryCurrentVideo: a
+            //     fresh resolve mints a fresh token through the
+            //     resolver the real info reloader in
+            //     YoutubeRepository uses, and builds a new SABR
+            //     session + manifest from it);
+            //  2. any other SABR load failure -> one re-request at a
+            //     lower quality (480p track pin) via a new SABR
+            //     source at the same position;
+            //  3. budget spent -> the error overlay, never the URL
+            //     fallbacks (they cannot help a SABR source).
+            if (currentPlaybackSource is PlaybackSource.Sabr && playerReady) {
+                val kind = sabrFailureKind(error)
+                Log.w("MainActivity", "onPlayerError: SABR failure $kind (code=${error.errorCode})")
+                if (!playerTriedSabrRefresh &&
+                    (kind == SabrFailureKind.ATTESTATION ||
+                        kind == SabrFailureKind.RELOAD ||
+                        kind == SabrFailureKind.FORBIDDEN)
+                ) {
+                    playerTriedSabrRefresh = true
+                    hidePlayerError()
+                    lifecycleScope.launch {
+                        delay(1500)
+                        if (currentStreams != null && playerReady) retryCurrentVideo()
+                    }
+                    return
+                }
+                if (!playerTriedSabrLowQuality && kind == SabrFailureKind.LOAD) {
+                    playerTriedSabrLowQuality = true
+                    hidePlayerError()
+                    currentQuality = PlaybackQuality.Dash(480)
+                    // Pin the track selector so the new SABR source
+                    // selects the 480p rendition: the period's track
+                    // selection drives SabrClient.selectFormat, so the
+                    // re-request carries the lower preferred format.
+                    // applyQualityTrackConstraints() is a no-op for
+                    // SABR sources, so this pin survives reapply();
+                    // playBestStream / reapply() clear it when the
+                    // quality goes back to Auto.
+                    val params = playerManager.player.trackSelectionParameters.buildUpon()
+                    params.setMinVideoSize(0, 0).setMaxVideoSize(854, 480)
+                    playerManager.player.trackSelectionParameters = params.build()
+                    reapplyPlaybackAtCurrentPosition()
+                    return
+                }
+                showPlayerError(
+                    getString(R.string.player_error_playback),
+                    playerErrorDetail(error)
+                )
+                return
+            }
             // (v1.13.11) Slow-connection fallback FIRST, on any network
             // error (failed / timed out / bad HTTP status): retry once
             // at 360p progressive before giving up — a 720p stream
@@ -1769,6 +1844,8 @@ class MainActivity : AppCompatActivity() {
         stopHistorySaving()
         playerManager.stopPlayback()
         currentStreams = null
+        currentPlaybackSource = null
+        currentPlaybackUrl = null
         currentThumbnailUrl = ""
         // A local file (§2) hid the download arrow; restore it.
         playerView.findViewById<View>(R.id.playerDownloadButton)?.visibility = View.VISIBLE
@@ -3361,6 +3438,14 @@ class MainActivity : AppCompatActivity() {
     private sealed interface PlaybackSource {
         data class Single(val url: String) : PlaybackSource
         data class Merged(val video: VideoStream, val audio: AudioStream) : PlaybackSource
+        /** (v1.14.0) SABR playback: the manifest carries everything
+         *  playSabr() needs (video id, endpoint, ustreamer config,
+         *  adaptation sets). [audioOnly] is the ⋮ menu "Audio only"
+         *  on a SABR video — the video track type is disabled for it
+         *  in playSource(). A SABR source has no URL; its identity
+         *  is "sabr:<videoId>" in currentPlaybackUrl. */
+        @OptIn(UnstableApi::class)
+        data class Sabr(val manifest: SabrManifest, val audioOnly: Boolean = false) : PlaybackSource
     }
 
     /**
@@ -3398,6 +3483,11 @@ class MainActivity : AppCompatActivity() {
             playerTried360pFallback = false
             playerTriedAvcFallback = false
             playerTriedResolveOn403 = false
+            playerTriedSabrRefresh = false
+            playerTriedSabrLowQuality = false
+            // (v1.14.0) A SABR low-quality pin (or a DASH pin) from
+            // the previous video must not cap the next one.
+            clearTrackSizeConstraints()
         }
         lastPlayedPageUrl = streams.pageUrl
         hidePlayerError()
@@ -3414,6 +3504,11 @@ class MainActivity : AppCompatActivity() {
             )
             return
         }
+        // (v1.14.0) Auto + SABR means unconstrained: drop any
+        // low-quality pin a previous retry of this video left behind
+        // (the quality was just reset to Auto above, so a pin would
+        // cap a fresh resolve at 480p while the menu says Auto).
+        if (source is PlaybackSource.Sabr) clearTrackSizeConstraints()
         playSource(source, listOfNotNull(currentSubtitle))
         applyQualityTrackConstraints(PlaybackQuality.Auto)
     }
@@ -3424,7 +3519,12 @@ class MainActivity : AppCompatActivity() {
      *  ExoPlayer — it used to arrive here as the extractor's empty
      *  dashMpdUrl ("Malformed URL", code 1004) and is now mapped to
      *  null in the repository, but this guard keeps a blank URL from
-     *  ever reaching the player again. */
+     *  ever reaching the player again. (v1.14.0) A Sabr source has no
+     *  URL: currentPlaybackUrl is the "sabr:<videoId>" identity so
+     *  the fallback comparisons stay well-defined, and
+     *  currentPlaybackSource records the source itself for the
+     *  SABR-aware error branch. */
+    @OptIn(UnstableApi::class)
     private fun playSource(
         source: PlaybackSource,
         subtitles: List<MediaItem.SubtitleConfiguration>,
@@ -3442,20 +3542,36 @@ class MainActivity : AppCompatActivity() {
             is PlaybackSource.Single -> {
                 playerManager.playUrl(source.url, subtitles, positionMs, playWhenReady)
                 currentPlaybackUrl = source.url
+                currentPlaybackSource = source
+                setVideoTrackDisabled(false)
             }
             is PlaybackSource.Merged -> {
                 playerManager.playMerged(
                     source.video, source.audio, subtitles, positionMs, playWhenReady
                 )
                 currentPlaybackUrl = source.video.url
+                currentPlaybackSource = source
+                setVideoTrackDisabled(false)
+            }
+            is PlaybackSource.Sabr -> {
+                playerManager.playSabr(
+                    source.manifest, subtitles, positionMs, playWhenReady
+                )
+                currentPlaybackUrl = "sabr:${source.manifest.videoId}"
+                currentPlaybackSource = source
+                setVideoTrackDisabled(source.audioOnly)
             }
         }
     }
 
     /** The playable source for [quality] from already-resolved [streams],
-     *  or null when nothing can play (v1.13.3, merged Auto in v1.13.11). */
+     *  or null when nothing can play (v1.13.3, merged Auto in v1.13.11).
+     *  (v1.14.0) The direct-URL branches run first and are unchanged;
+     *  the SABR branch runs only when every one of them yields null —
+     *  i.e. a SABR-only StreamSet, where every stream's URL is null.
+     *  Direct URLs therefore keep working exactly as before. */
     private fun playbackSourceFor(quality: PlaybackQuality, streams: StreamSet): PlaybackSource? {
-        return when (quality) {
+        val direct: PlaybackSource? = when (quality) {
             PlaybackQuality.Auto ->
                 QualitySelector.selectVideo(streams.videoStreams, DownloadQuality.P1080)
                     ?.stream?.url?.let { PlaybackSource.Single(it) }
@@ -3474,6 +3590,30 @@ class MainActivity : AppCompatActivity() {
                     .firstOrNull()?.url
                     ?: streams.audioStreams.firstOrNull()?.url)
                     ?.let { PlaybackSource.Single(it) }
+        }
+        if (direct != null) return direct
+        return sabrSourceFor(streams, audioOnly = quality == PlaybackQuality.AudioOnly)
+    }
+
+    /** (v1.14.0) The SABR source for [streams], or null when the set
+     *  is not SABR-playable. Built from the streams' shared
+     *  YoutubeSabrInfo (video id) + the StreamInfo the set was
+     *  resolved from, via the Stage 1 SabrManifest ctor — the
+     *  manifest groups the SABR streams into adaptation sets by
+     *  mimeType (video) / mimeType + audioTrackId (audio). A
+     *  manifest that cannot be built (no SABR info, blank endpoint
+     *  or ustreamer config) is a null source, not a crash: the
+     *  caller then shows the no-stream error as before. */
+    @OptIn(UnstableApi::class)
+    private fun sabrSourceFor(streams: StreamSet, audioOnly: Boolean = false): PlaybackSource.Sabr? {
+        if (streams.sabrVideoCount + streams.sabrAudioCount == 0) return null
+        val streamInfo = streams.streamInfo ?: return null
+        val sabrInfo = sabrInfoOf(streams) ?: return null
+        return try {
+            PlaybackSource.Sabr(SabrManifest(sabrInfo.videoId, streamInfo), audioOnly)
+        } catch (e: IllegalArgumentException) {
+            Log.w("MainActivity", "sabrSourceFor: cannot build SabrManifest: ${e.message}")
+            null
         }
     }
 
@@ -3495,6 +3635,15 @@ class MainActivity : AppCompatActivity() {
         val streams = currentStreams ?: return
         if (!playerReady) return
         val source = playbackSourceFor(currentQuality, streams) ?: return
+        // (v1.14.0) Auto + SABR means unconstrained: a low-quality
+        // pin from an earlier retry must not survive a quality
+        // switch back to Auto. (A Dash quality keeps whatever pin
+        // the caller set — the error branch pins 480p before calling
+        // here, and applyQualityTrackConstraints() below is a no-op
+        // for SABR sources so the pin survives.)
+        if (source is PlaybackSource.Sabr && currentQuality == PlaybackQuality.Auto) {
+            clearTrackSizeConstraints()
+        }
         val position = playerManager.player.currentPosition
         val wasPlaying = playerManager.player.isPlaying
         playSource(source, listOfNotNull(currentSubtitle), position, wasPlaying)
@@ -3507,9 +3656,14 @@ class MainActivity : AppCompatActivity() {
      * height. Anything else clears the constraints back to the
      * defaults (progressive URLs are single tracks, so constraints
      * would do nothing there anyway).
+     * (v1.14.0) SABR sources are skipped entirely: quality is chosen
+     * by the SABR request, not the track selector, so pinning or
+     * clearing here would either do nothing or wipe the one-time
+     * low-quality pin the SABR error branch sets before reapply().
      */
     private fun applyQualityTrackConstraints(quality: PlaybackQuality) {
         if (!playerReady) return
+        if (currentPlaybackSource is PlaybackSource.Sabr) return
         val params = playerManager.player.trackSelectionParameters.buildUpon()
         if (quality is PlaybackQuality.Dash) {
             val (width, height) = videoSizeForHeight(quality.height)
@@ -3554,7 +3708,13 @@ class MainActivity : AppCompatActivity() {
                 options.add(PlaybackQuality.Progressive(height))
             } else if (
                 QualitySelector.hasVideoOnlyAtHeight(streams.videoStreams, height) &&
-                streams.dashMpdUrl != null
+                // (v1.14.0) SABR-only streams have no DASH manifest URL
+                // (dashMpdUrl is always null for them), but the SABR
+                // manifest carries the same heights — offer the Dash
+                // height when SABR video exists at it. hasVideoOnlyAt-
+                // Height is URL-independent, so it already works on
+                // SABR streams.
+                (streams.dashMpdUrl != null || streams.sabrVideoCount > 0)
             ) {
                 options.add(PlaybackQuality.Dash(height))
             }
@@ -3692,17 +3852,29 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun playStreamsAsMusic(streams: StreamSet) {
-        val audio = QualitySelector.selectAudioOptions(streams.audioStreams).firstOrNull()
-        val audioUrl = audio?.url ?: streams.audioStreams.firstOrNull()?.url
-        if (audioUrl.isNullOrBlank()) {
-            Toast.makeText(this, R.string.status_no_audio_stream, Toast.LENGTH_SHORT).show()
+        // (v1.14.0) SABR-aware audio choice: SABR audio streams carry
+        // no URL, so selectAudioOptions(..., requireUrl = false) lists
+        // them too (deduped by itag). A stream WITH a URL takes the
+        // old path; a SABR-only audio stream takes the service's SABR
+        // path (page URL, resolved there).
+        val audio = QualitySelector.selectAudioOptions(streams.audioStreams, requireUrl = false)
+            .firstOrNull()
+        val audioUrl = audio?.url
+        if (!audioUrl.isNullOrBlank()) {
+            // One player only: stop the Activity player (and its position
+            // saving) before the service starts.
+            if (isVideoLoaded()) closePlayer()
+            startBackgroundAudio(streams, audioUrl, 0L)
+            Toast.makeText(this, R.string.background_audio_playing, Toast.LENGTH_SHORT).show()
             return
         }
-        // One player only: stop the Activity player (and its position
-        // saving) before the service starts.
-        if (isVideoLoaded()) closePlayer()
-        startBackgroundAudio(streams, audioUrl, 0L)
-        Toast.makeText(this, R.string.background_audio_playing, Toast.LENGTH_SHORT).show()
+        if (audio != null && audio.deliveryMethod == DeliveryMethod.SABR) {
+            if (isVideoLoaded()) closePlayer()
+            startBackgroundAudioSabr(streams, 0L)
+            Toast.makeText(this, R.string.background_audio_playing, Toast.LENGTH_SHORT).show()
+            return
+        }
+        Toast.makeText(this, R.string.status_no_audio_stream, Toast.LENGTH_SHORT).show()
     }
 
     /** Starts PlaybackService with an audio URL at a position
@@ -3720,6 +3892,22 @@ class MainActivity : AppCompatActivity() {
         ContextCompat.startForegroundService(this, intent)
     }
 
+    /** (v1.14.0) Starts PlaybackService for SABR-only audio: no URL
+     *  exists to hand over, so the service gets the page URL and
+     *  resolves + builds its own SABR source there (the SABR
+     *  manifest is built from the resolved StreamInfo, not shipped
+     *  in the intent — YoutubeSabrInfo is not Parcelable). Same
+     *  throw contract as startBackgroundAudio(). */
+    private fun startBackgroundAudioSabr(streams: StreamSet, positionMs: Long) {
+        val intent = Intent(this, PlaybackService::class.java).apply {
+            putExtra(PlaybackService.EXTRA_SABR_PAGE_URL, streams.pageUrl)
+            putExtra(PlaybackService.EXTRA_TITLE, streams.title)
+            putExtra(PlaybackService.EXTRA_PAGE_URL, streams.pageUrl)
+            putExtra(PlaybackService.EXTRA_POSITION_MS, positionMs)
+        }
+        ContextCompat.startForegroundService(this, intent)
+    }
+
     /**
      * Screen-off handover (v1.13.6, §1): the audio moves to
      * PlaybackService at the current position while the Activity
@@ -3730,10 +3918,30 @@ class MainActivity : AppCompatActivity() {
      */
     private fun handOverAudioToService() {
         val streams = currentStreams ?: return
-        val audio = QualitySelector.selectAudioOptions(streams.audioStreams).firstOrNull()
-        val audioUrl = audio?.url ?: streams.audioStreams.firstOrNull()?.url
+        // (v1.14.0) SABR-aware audio choice, as in
+        // playStreamsAsMusic(): a SABR-only audio stream has no URL,
+        // so it hands the page URL to the service instead.
+        val audio = QualitySelector.selectAudioOptions(streams.audioStreams, requireUrl = false)
+            .firstOrNull()
+        val audioUrl = audio?.url
         if (audioUrl.isNullOrBlank()) {
-            playerManager.pause()
+            if (audio != null && audio.deliveryMethod == DeliveryMethod.SABR) {
+                val positionMs = playerManager.player.currentPosition
+                try {
+                    startBackgroundAudioSabr(streams, positionMs)
+                } catch (e: Exception) {
+                    playerManager.pause()
+                    return
+                }
+                handedOverPositionMs = positionMs
+                handedOverPageUrl = streams.pageUrl
+                handedOverToService = true
+                saveWatchPosition()
+                stopHistorySaving()
+                playerManager.stopPlayback()
+            } else {
+                playerManager.pause()
+            }
             return
         }
         val positionMs = playerManager.player.currentPosition
@@ -3841,6 +4049,55 @@ class MainActivity : AppCompatActivity() {
             " · ${cause.javaClass.simpleName}${if (msg != null) ": $msg" else ""}"
         }
         return "code ${error.errorCode} · $name$causePart"
+    }
+
+    /** (v1.14.0) SABR failure kinds, read off the error's cause
+     *  chain. SabrDataSource preserves the original SABR exception
+     *  as the cause, so the messages below ("Attestation required",
+     *  "Server requested player reload", "HTTP request failed: 403",
+     *  "SABR error: ...") are the SabrClient's own words — a bare
+     *  IOException would make them unreadable. */
+    private enum class SabrFailureKind { ATTESTATION, RELOAD, FORBIDDEN, LOAD }
+
+    private fun sabrFailureKind(error: PlaybackException): SabrFailureKind {
+        var cause: Throwable? = error
+        while (cause != null) {
+            val message = cause.message ?: ""
+            when {
+                message.contains("Attestation required") -> return SabrFailureKind.ATTESTATION
+                message.contains("Server requested player reload") -> return SabrFailureKind.RELOAD
+                message.contains("HTTP request failed: 403") -> return SabrFailureKind.FORBIDDEN
+            }
+            cause = cause.cause
+        }
+        if (error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS) {
+            return SabrFailureKind.FORBIDDEN
+        }
+        return SabrFailureKind.LOAD
+    }
+
+    /** (v1.14.0) Drops any min/max video-size pin on the track
+     *  selector (the SABR low-quality pin from onPlayerError, or a
+     *  DASH pin). Used when a SABR source plays at Auto quality so
+     *  a stale pin cannot cap the next video. */
+    private fun clearTrackSizeConstraints() {
+        if (!playerReady) return
+        val params = playerManager.player.trackSelectionParameters.buildUpon()
+        params.setMinVideoSize(0, 0)
+            .setMaxVideoSize(Int.MAX_VALUE, Int.MAX_VALUE)
+        playerManager.player.trackSelectionParameters = params.build()
+    }
+
+    /** (v1.14.0) Disables / re-enables the video track type. Used
+     *  for SABR audio-only playback (⋮ menu "Audio only" on a SABR
+     *  video): with video disabled the SabrClient reports no video
+     *  format and the server sends audio only (LibreTube pattern).
+     *  Every non-audio-only playSource() call re-enables it. */
+    private fun setVideoTrackDisabled(disabled: Boolean) {
+        if (!playerReady) return
+        val params = playerManager.player.trackSelectionParameters.buildUpon()
+        params.setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, disabled)
+        playerManager.player.trackSelectionParameters = params.build()
     }
 
     private fun hidePlayerError() {

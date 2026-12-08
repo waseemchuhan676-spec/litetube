@@ -5,6 +5,7 @@ import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.schabi.newpipe.extractor.stream.AudioStream
+import org.schabi.newpipe.extractor.stream.DeliveryMethod
 import org.schabi.newpipe.extractor.stream.VideoStream
 
 enum class DownloadQuality {
@@ -173,15 +174,23 @@ object QualitySelector {
      * (webm).
      * Returns null when either half is missing — the caller then
      * falls back to the DASH manifest or the lone video stream.
+     *
+     * (v1.14.0) [requireUrl]: SABR streams carry no URL — the SABR
+     * session fetches their segments, so a SABR-aware caller passes
+     * false and the `it.url != null` filters are bypassed for streams
+     * whose delivery method is SABR (itag/codec/height are still
+     * carried on them). Defaults to true so every existing caller
+     * (downloads, URL fallbacks) keeps its old behaviour.
      */
     fun selectMergedPair(
         videoStreams: List<VideoStream>,
         audioStreams: List<AudioStream>,
         maxHeight: Int = 1080,
-        avcOnly: Boolean = false
+        avcOnly: Boolean = false,
+        requireUrl: Boolean = true
     ): DashSelection? {
         val video = videoStreams
-            .filter { it.isVideoOnly && it.url != null && heightOf(it) in 1..maxHeight }
+            .filter { it.isVideoOnly && (it.url != null || (!requireUrl && it.deliveryMethod == DeliveryMethod.SABR)) && heightOf(it) in 1..maxHeight }
             .filter { !avcOnly || codecRank(it) == CODEC_RANK_AVC }
             .sortedWith(
                 compareByDescending<VideoStream> { heightOf(it) }
@@ -191,7 +200,7 @@ object QualitySelector {
             )
             .firstOrNull() ?: return null
         val audio = audioStreams
-            .filter { it.url != null }
+            .filter { it.url != null || (!requireUrl && it.deliveryMethod == DeliveryMethod.SABR) }
             .sortedWith(
                 compareByDescending<AudioStream> { audioExtension(it).lowercase() == "m4a" }
                     .thenByDescending { it.averageBitrate }
@@ -265,13 +274,27 @@ object QualitySelector {
      * "MP3 128/256 kbps" row (the app has no transcoder, and labelling
      * an M4A file as MP3 would break the honest-label rule).
      * De-duplicated by URL.
+     *
+     * (v1.14.0) [requireUrl]: SABR audio streams carry no URL — a
+     * SABR-aware caller passes false and they are listed too,
+     * de-duplicated by itag instead of URL. Defaults to true so the
+     * download sheet (which needs a URL to download) is unchanged.
      */
-    fun selectAudioOptions(streams: List<AudioStream>): List<AudioStream> {
-        val seenUrls = mutableSetOf<String>()
+    fun selectAudioOptions(
+        streams: List<AudioStream>,
+        requireUrl: Boolean = true
+    ): List<AudioStream> {
+        val seenKeys = mutableSetOf<String>()
         return streams
             .filter { stream ->
-                val url = stream.url ?: return@filter false
-                seenUrls.add(url)
+                val key = stream.url
+                    ?: if (!requireUrl && stream.deliveryMethod == DeliveryMethod.SABR) {
+                        // SABR streams carry no URL: dedup by itag.
+                        "sabr:${stream.itag}"
+                    } else {
+                        return@filter false
+                    }
+                seenKeys.add(key)
             }
             .sortedByDescending { it.averageBitrate }
     }

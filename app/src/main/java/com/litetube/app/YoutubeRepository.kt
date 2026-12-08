@@ -15,6 +15,7 @@ import java.io.IOException
 import org.schabi.newpipe.extractor.NewPipe
 import org.schabi.newpipe.extractor.exceptions.ExtractionException
 import org.schabi.newpipe.extractor.ServiceList
+import org.schabi.newpipe.extractor.services.youtube.extractors.YoutubeStreamExtractor
 import org.schabi.newpipe.extractor.services.youtube.sabr.YoutubeSabrInfo
 import org.schabi.newpipe.extractor.services.youtube.sabr.YoutubeSabrRequest
 import org.schabi.newpipe.extractor.services.youtube.sabr.YoutubeSabrSession
@@ -64,7 +65,12 @@ data class StreamSet(
      *  format and URL per track; empty when the video has no captions. */
     val subtitles: List<SubtitlesStream> = emptyList(),
     /** Videos YouTube lists as related to this one (empty when none). */
-    val relatedItems: List<VideoItem> = emptyList()
+    val relatedItems: List<VideoItem> = emptyList(),
+    /** (v1.14.0) The raw extractor info this set was built from, so
+     *  the player can build a SabrManifest from it (the manifest ctor
+     *  takes a StreamInfo, not a StreamSet). Null for sets built
+     *  without an extractor resolve (local files). */
+    val streamInfo: StreamInfo? = null
 )
 
 sealed interface VideoState {
@@ -120,6 +126,10 @@ class YoutubeRepository {
         _state.value = try {
             VideoState.Results(fetchSearchItems(query, MAX_SEARCH_RESULTS))
         } catch (e: Exception) {
+            // (v1.14.0, G15) Log the failure: search() used to swallow
+            // it with no Log call, so a search failure and a
+            // video-load failure were indistinguishable in a report.
+            Log.e(TAG, "search failed for \"$query\": ${e.javaClass.simpleName}: ${e.message}", e)
             VideoState.Error(e.message ?: "Search failed")
         }
     }
@@ -287,7 +297,8 @@ class YoutubeRepository {
                 audioStreams = info.audioStreams,
                 sabrVideoCount = info.videoStreams.count { it.deliveryMethod == DeliveryMethod.SABR },
                 sabrAudioCount = info.audioStreams.count { it.deliveryMethod == DeliveryMethod.SABR },
-                subtitles = info.subtitles.orEmpty()
+                subtitles = info.subtitles.orEmpty(),
+                streamInfo = info
             )
         } catch (e: Exception) {
             // v1.13.9: log the real cause — the caller only ever saw
@@ -473,7 +484,8 @@ class YoutubeRepository {
                                 url = item.url,
                                 thumbnailUrl = cardThumbnail(item)
                             )
-                        }
+                        },
+                    streamInfo = info
                 )
             // (Phase 1) SABR session probe — fire-and-forget, so the
             // Ready state is not delayed. Runs once per video.
@@ -553,9 +565,23 @@ class YoutubeRepository {
                 }
                 val session = YoutubeSabrSession(info)
                 session.setPoToken(token)
-                // Phase 1: no reload logic yet — a null reloader means
-                // the session simply cannot refresh the info.
-                session.setInfoReloader { _, _ -> null }
+                // (v1.14.0) Real reloader: on a RELOAD_PLAYER_RESPONSE
+                // control part the session re-extracts a fresh
+                // YoutubeSabrInfo (new streaming URL, ustreamer config
+                // and poToken) for the same video and hot-swaps it in,
+                // so the session resumes in place. It runs on the
+                // session's request thread — never the main thread —
+                // because it mints a poToken synchronously. A soft
+                // failure returns null (the session then throws
+                // SabrReloadException) instead of throwing here.
+                session.setInfoReloader { videoId, reloadToken ->
+                    try {
+                        YoutubeStreamExtractor.fetchSabrInfoForReload(videoId, reloadToken)
+                    } catch (e: Exception) {
+                        Log.w(TAG, "probeSabr reloader failed for $videoId: ${e.javaClass.simpleName}: ${e.message}")
+                        null
+                    }
+                }
                 val seen = mutableListOf<String>()
                 var firstBytes = ""
                 val result = session.requestOnce(YoutubeSabrRequest.preparation(0L, chosen)) { segment ->
@@ -614,3 +640,16 @@ class YoutubeRepository {
         private const val MAX_PLAYLIST_PAGES = 10
     }
 }
+
+/**
+ * (v1.14.0) The shared [YoutubeSabrInfo] attached to the SABR
+ * streams of [streams] — the fork attaches the same instance to
+ * every SABR stream, so the first one found wins — or null when no
+ * SABR stream carries one. Shared by the Activity (video SABR
+ * source) and PlaybackService (audio-only SABR source).
+ */
+internal fun sabrInfoOf(streams: StreamSet): YoutubeSabrInfo? =
+    (streams.videoStreams + streams.audioStreams).asSequence()
+        .filter { it.deliveryMethod == DeliveryMethod.SABR }
+        .mapNotNull { it.deliveryMethodInfo as? YoutubeSabrInfo }
+        .firstOrNull()

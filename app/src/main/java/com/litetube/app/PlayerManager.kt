@@ -3,13 +3,17 @@ package com.litetube.app
 import android.content.Context
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.ui.PlayerView
+import com.litetube.app.sabr.manifest.SabrManifest
+import com.litetube.app.sabr.player.SabrMediaSource
 import okhttp3.OkHttpClient
 import org.schabi.newpipe.extractor.stream.AudioStream
 import org.schabi.newpipe.extractor.stream.VideoStream
@@ -20,8 +24,9 @@ import org.schabi.newpipe.extractor.stream.VideoStream
  * connections. 15s min / 30s max / 1s to start / 5s after a rebuffer is
  * the balance used here (v1.13.3: bufferForPlaybackMs cut from 2.5s so
  * the first frame arrives faster on a decent connection). Playback itself
- * is hardware-accelerated MediaCodec rendering via ExoPlayer — no WebView
- * anywhere in the app.
+ * is hardware-accelerated MediaCodec rendering via ExoPlayer — the only
+ * WebView in the app is PoTokenWebView (Phase 1), which mints poTokens
+ * headlessly and never renders video.
  */
 class PlayerManager(context: Context, okHttpClient: OkHttpClient) {
 
@@ -154,6 +159,50 @@ class PlayerManager(context: Context, okHttpClient: OkHttpClient) {
             mediaSourceFactory.createMediaSource(audioItem)
         )
         player.setMediaSource(merged)
+        player.seekTo(positionMs)
+        player.prepare()
+        player.playWhenReady = playWhenReady
+    }
+
+    /**
+     * Plays a SABR (server adaptive-bitrate) stream (v1.14.0): the
+     * manifest carries the video id, the SABR endpoint, the ustreamer
+     * config and the adaptation sets; SabrMediaSource.Factory builds
+     * one SabrClient per source, and ExoPlayer drives it through the
+     * chunk-source machinery. Subtitles ride in a MergingMediaSource
+     * the way playMerged() does (no reflection hack). Like
+     * playMerged() this hands a MediaSource to setMediaSource() —
+     * NOT setMediaItem — because the SABR source is custom. Same
+     * load control (from createPlayer) and the same applyWakeMode()
+     * main-thread contract as the other play methods; the caller
+     * applies the wake mode. The media item's URI is the watch URL:
+     * SabrMediaSource requires a local configuration, and the URI is
+     * only an identity — no bytes are ever fetched from it.
+     */
+    @OptIn(UnstableApi::class)
+    fun playSabr(
+        manifest: SabrManifest,
+        subtitles: List<MediaItem.SubtitleConfiguration>,
+        positionMs: Long = 0,
+        playWhenReady: Boolean = true
+    ) {
+        val mediaItem = MediaItem.Builder()
+            .setUri("https://www.youtube.com/watch?v=${manifest.videoId}")
+            .build()
+        val sabrSource = SabrMediaSource.Factory(manifest).createMediaSource(mediaItem)
+        val source: MediaSource = if (subtitles.isEmpty()) {
+            sabrSource
+        } else {
+            val subtitleSources = subtitles.map { subtitle ->
+                val subtitleItem = MediaItem.Builder()
+                    .setUri(subtitle.uri)
+                    .setMimeType(subtitle.mimeType)
+                    .build()
+                mediaSourceFactory.createMediaSource(subtitleItem)
+            }
+            MergingMediaSource(sabrSource, *subtitleSources.toTypedArray())
+        }
+        player.setMediaSource(source)
         player.seekTo(positionMs)
         player.prepare()
         player.playWhenReady = playWhenReady

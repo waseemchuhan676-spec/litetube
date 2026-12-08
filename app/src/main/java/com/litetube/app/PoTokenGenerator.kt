@@ -85,7 +85,10 @@ object PoTokenGenerator {
         }
     }
 
-    private fun getWebClientPoToken(videoId: String): String {
+    // (v1.14.0) Public, not private: SabrClient.generatePoToken()
+    // calls this (Stage 2 merge blocker — the private visibility
+    // broke the SABR client build). Same behaviour as before.
+    fun getWebClientPoToken(videoId: String): String {
         val cached = getCachedWebClientPoToken()
         if (cached.isNotEmpty()) return cached
 

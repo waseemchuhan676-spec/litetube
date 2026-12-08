@@ -8,14 +8,25 @@ import android.content.Intent
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
+import com.litetube.app.sabr.manifest.SabrManifest
+import com.litetube.app.sabr.player.SabrMediaSource
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
 
@@ -43,6 +54,12 @@ class PlaybackService : MediaSessionService() {
 
     private var mediaSession: MediaSession? = null
     private var player: ExoPlayer? = null
+
+    /** (v1.14.0) Scope for the SABR audio resolve: the service
+     *  re-resolves the page URL on Dispatchers.IO and touches the
+     *  player on the main thread. Cancelled in onDestroy so a
+     *  late resolve cannot play into a dead service. */
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
     private val playbackListener = object : Player.Listener {
         override fun onPlaybackStateChanged(playbackState: Int) {
@@ -119,7 +136,63 @@ class PlaybackService : MediaSessionService() {
             player?.prepare()
             player?.play()
         }
+        // (v1.14.0) SABR-only audio: no URL exists to play, so the
+        // service resolves the page URL itself and builds its own
+        // SABR source. The player here is already audio-only (the
+        // video renderer is disabled in onCreate), so only the audio
+        // adaptation set gets a sample stream — the same
+        // SabrMediaSource the Activity plays video with, track
+        // selection doing the audio-only part (LibreTube pattern).
+        // A failed resolve stops the service instead of idling
+        // foreground with no audio.
+        val sabrPageUrl = intent?.getStringExtra(EXTRA_SABR_PAGE_URL)
+        if (audioUrl.isNullOrBlank() && !sabrPageUrl.isNullOrBlank()) {
+            currentTitle = title
+            val startPositionMs = intent?.getLongExtra(EXTRA_POSITION_MS, 0L) ?: 0L
+            currentPositionMs = startPositionMs
+            playSabrAudio(sabrPageUrl, title, startPositionMs)
+        }
         return super.onStartCommand(intent, flags, startId)
+    }
+
+    /** (v1.14.0) Resolves [pageUrl] and plays its SABR audio. The
+     *  manifest is built from the resolved StreamInfo, not shipped
+     *  in the intent (YoutubeSabrInfo is not Parcelable). */
+    @OptIn(UnstableApi::class)
+    private fun playSabrAudio(pageUrl: String, title: String, startPositionMs: Long) {
+        serviceScope.launch {
+            val streams = try {
+                withContext(Dispatchers.IO) { YoutubeRepository().resolveStream(pageUrl) }
+            } catch (e: Exception) {
+                Log.e(TAG, "playSabrAudio: resolve failed for $pageUrl: ${e.javaClass.simpleName}: ${e.message}", e)
+                null
+            }
+            val manifest = try {
+                val streamInfo = streams?.streamInfo
+                val sabrInfo = streams?.let { sabrInfoOf(it) }
+                if (streamInfo == null || sabrInfo == null) null
+                else SabrManifest(sabrInfo.videoId, streamInfo)
+            } catch (e: IllegalArgumentException) {
+                Log.w(TAG, "playSabrAudio: cannot build SabrManifest: ${e.message}")
+                null
+            }
+            if (manifest == null) {
+                Log.w(TAG, "playSabrAudio: no SABR streams for $pageUrl, stopping")
+                stopSelf()
+                return@launch
+            }
+            val mediaItem = MediaItem.Builder()
+                .setUri("https://www.youtube.com/watch?v=${manifest.videoId}")
+                .setMediaMetadata(
+                    MediaMetadata.Builder().setTitle(title).build()
+                )
+                .build()
+            val sabrSource = SabrMediaSource.Factory(manifest).createMediaSource(mediaItem)
+            player?.setMediaSource(sabrSource)
+            player?.seekTo(startPositionMs)
+            player?.prepare()
+            player?.play()
+        }
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
@@ -130,6 +203,7 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        serviceScope.cancel()
         positionHandler.removeCallbacks(positionReporter)
         mediaSession?.release()
         mediaSession = null
@@ -173,6 +247,14 @@ class PlaybackService : MediaSessionService() {
         const val EXTRA_AUDIO_URL = "audio_url"
         const val EXTRA_TITLE = "title"
         const val EXTRA_PAGE_URL = "page_url"
+
+        /** (v1.14.0) SABR-only audio: the page URL to resolve in the
+         *  service (EXTRA_AUDIO_URL cannot carry a SABR source — it
+         *  has no URL). EXTRA_PAGE_URL is still sent alongside for
+         *  the handover return in MainActivity.onResume. */
+        const val EXTRA_SABR_PAGE_URL = "sabr_page_url"
+
+        private const val TAG = "PlaybackService"
 
         /** Start position in ms (v1.13.6, §1): the screen-off
          *  handover passes where the video was; explicit "Play as
