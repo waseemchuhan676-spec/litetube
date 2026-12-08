@@ -172,8 +172,29 @@ class SabrManifest(
                 )
             }
 
-        val videoAdaptionSets = streamInfo.videoStreams.orEmpty()
+        // (v1.15.1) The fork puts SABR video streams in
+        // videoOnlyStreams, not videoStreams (buildSabrStreams adds
+        // VIDEO_ONLY formats to cachedVideoOnlyStreams), so pairing
+        // from videoStreams alone built zero video adaptation sets
+        // for every SABR-only video — "no playable stream found
+        // (video=0 audio=4 sabr)". Pair from both lists; the SABR
+        // delivery filter below excludes any direct video-only
+        // stream from the manifest. The WARN distinguishes the two
+        // remaining causes on the next phone test: extractor gave no
+        // video at all (both counts 0) vs pairing/filter dropped it
+        // (per-stream WARNs below would fire instead).
+        val sabrVideoStreams = (streamInfo.videoStreams.orEmpty() +
+            streamInfo.videoOnlyStreams.orEmpty())
             .filter { it.deliveryMethod == DeliveryMethod.SABR }
+        if (sabrVideoStreams.isEmpty()) {
+            Log.w(
+                TAG,
+                "SabrManifest: $videoId has no SABR video streams " +
+                    "(video=${streamInfo.videoStreams.size} " +
+                    "videoOnly=${streamInfo.videoOnlyStreams.size})"
+            )
+        }
+        val videoAdaptionSets = sabrVideoStreams
             .mapNotNull { stream ->
                 val format = pickFormat(
                     sabrInfo.formats.filter {

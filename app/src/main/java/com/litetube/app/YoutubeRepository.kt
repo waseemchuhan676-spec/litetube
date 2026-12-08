@@ -364,7 +364,24 @@ class YoutubeRepository {
             // whether the extractor returned anything at all.
             // (Phase 1) Also log the SABR breakdown so the phone test
             // proves the MWEB client returned SABR streams.
-            Log.i(TAG, "resolveStream client=${NewPipe.getYoutubePlayerClient()} video=${info.videoStreams.size} audio=${info.audioStreams.size} blankVideoUrls=${info.videoStreams.count { it.url.isNullOrBlank() }} blankAudioUrls=${info.audioStreams.count { it.url.isNullOrBlank() }} dash=${if (info.dashMpdUrl.isBlank()) "none" else "present"} sabr=${sabrSummary(info.videoStreams, info.audioStreams)}")
+            // (v1.15.1) The fork puts SABR video streams in
+            // StreamInfo.videoOnlyStreams, never videoStreams
+            // (buildSabrStreams adds VIDEO_ONLY formats to
+            // cachedVideoOnlyStreams), so a SABR-only MWEB video
+            // resolved as video=0 audio=4 and the player refused with
+            // "no playable stream found". Merge the SABR video-only
+            // streams in: they carry no URL (getUrl() is null when
+            // isUrl=false), so every direct-URL branch still skips
+            // them, and selectVideo filters !isVideoOnly anyway.
+            // Direct video-only streams are NOT merged: their URLs
+            // would change firstOrNull() and the download sheet's
+            // DASH rows. The videoOnly count in this log line is the
+            // diagnostic: video=0 with videoOnly>0 means the
+            // extractor gave video that this merge restores; video=0
+            // with videoOnly=0 means the extractor gave no video.
+            val videoStreams = info.videoStreams +
+                info.videoOnlyStreams.filter { it.deliveryMethod == DeliveryMethod.SABR }
+            Log.i(TAG, "resolveStream client=${NewPipe.getYoutubePlayerClient()} video=${videoStreams.size} videoOnly=${info.videoOnlyStreams.size} audio=${info.audioStreams.size} blankVideoUrls=${videoStreams.count { it.url.isNullOrBlank() }} blankAudioUrls=${info.audioStreams.count { it.url.isNullOrBlank() }} dash=${if (info.dashMpdUrl.isBlank()) "none" else "present"} sabr=${sabrSummary(videoStreams, info.audioStreams)}")
             // (v1.14.3 Stage II, item 27) SABR-only set with no
             // resolve-time poToken: flag it (WARN with the videoId)
             // so the player can show an honest "token unavailable"
@@ -384,9 +401,9 @@ class YoutubeRepository {
                 // ("Malformed URL", code 1004). Map blank to null so
                 // the merged-pair branch is reachable.
                 dashMpdUrl = info.dashMpdUrl.takeIf { it.isNotBlank() },
-                videoStreams = info.videoStreams,
+                videoStreams = videoStreams,
                 audioStreams = info.audioStreams,
-                sabrVideoCount = info.videoStreams.count { it.deliveryMethod == DeliveryMethod.SABR },
+                sabrVideoCount = videoStreams.count { it.deliveryMethod == DeliveryMethod.SABR },
                 sabrAudioCount = info.audioStreams.count { it.deliveryMethod == DeliveryMethod.SABR },
                 subtitles = info.subtitles.orEmpty(),
                 streamInfo = info,
@@ -560,7 +577,13 @@ class YoutubeRepository {
             // whether the extractor returned anything at all.
             // (Phase 1) Also log the SABR breakdown so the phone test
             // proves the MWEB client returned SABR streams.
-            Log.i(TAG, "loadStream client=${NewPipe.getYoutubePlayerClient()} video=${info.videoStreams.size} audio=${info.audioStreams.size} blankVideoUrls=${info.videoStreams.count { it.url.isNullOrBlank() }} blankAudioUrls=${info.audioStreams.count { it.url.isNullOrBlank() }} dash=${if (info.dashMpdUrl.isBlank()) "none" else "present"} sabr=${sabrSummary(info.videoStreams, info.audioStreams)}")
+            // (v1.15.1) See resolveStream above: SABR video streams
+            // live in info.videoOnlyStreams, not info.videoStreams —
+            // merge the SABR ones in here too (same safety argument:
+            // no URL, so direct branches skip them).
+            val videoStreams = info.videoStreams +
+                info.videoOnlyStreams.filter { it.deliveryMethod == DeliveryMethod.SABR }
+            Log.i(TAG, "loadStream client=${NewPipe.getYoutubePlayerClient()} video=${videoStreams.size} videoOnly=${info.videoOnlyStreams.size} audio=${info.audioStreams.size} blankVideoUrls=${videoStreams.count { it.url.isNullOrBlank() }} blankAudioUrls=${info.audioStreams.count { it.url.isNullOrBlank() }} dash=${if (info.dashMpdUrl.isBlank()) "none" else "present"} sabr=${sabrSummary(videoStreams, info.audioStreams)}")
             // (v1.14.3 Stage II, item 27) SABR-only set with no
             // resolve-time poToken: flag it (WARN with the videoId).
             // The state stays Ready — no VideoState.Error here; the
@@ -581,9 +604,9 @@ class YoutubeRepository {
                     // ("Malformed URL", code 1004). Map blank to null so
                     // the merged-pair branch is reachable.
                     dashMpdUrl = info.dashMpdUrl.takeIf { it.isNotBlank() },
-                    videoStreams = info.videoStreams,
+                    videoStreams = videoStreams,
                     audioStreams = info.audioStreams,
-                    sabrVideoCount = info.videoStreams.count { it.deliveryMethod == DeliveryMethod.SABR },
+                    sabrVideoCount = videoStreams.count { it.deliveryMethod == DeliveryMethod.SABR },
                     sabrAudioCount = info.audioStreams.count { it.deliveryMethod == DeliveryMethod.SABR },
                     subtitles = info.subtitles.orEmpty(),
                     relatedItems = info.relatedItems.orEmpty()
