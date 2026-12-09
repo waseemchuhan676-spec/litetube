@@ -86,4 +86,33 @@ class DirectStreamProbeTest {
         val bytes = ByteArray(20) { it.toByte() }
         assertEquals("000102030405060708090a0b0c0d0e0f", DirectStreamProbe.firstBytesHex(bytes))
     }
+
+    @Test
+    fun `asciiSnippet keeps xml readable`() {
+        val bytes = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><MPD ".toByteArray(Charsets.US_ASCII)
+        assertEquals(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?><MPD ",
+            DirectStreamProbe.asciiSnippet(bytes)
+        )
+    }
+
+    @Test
+    fun `asciiSnippet shows error document tag`() {
+        val bytes = "<?xml version=\"1.0\"?><Error><Code>Forbidden</Code>".toByteArray(Charsets.US_ASCII)
+        assertTrue(DirectStreamProbe.asciiSnippet(bytes).contains("<Error>"))
+    }
+
+    @Test
+    fun `asciiSnippet dots binary bytes`() {
+        val bytes = byteArrayOf(0x00, 0x01, 0x1A, 0x45, 0xDF.toByte(), 0xA3.toByte()) +
+            "ftyp".toByteArray(Charsets.US_ASCII)
+        assertEquals("...E..ftyp", DirectStreamProbe.asciiSnippet(bytes))
+    }
+
+    @Test
+    fun `asciiSnippet caps at max and empty is empty`() {
+        val bytes = "a".repeat(100).toByteArray(Charsets.US_ASCII)
+        assertEquals(48, DirectStreamProbe.asciiSnippet(bytes).length)
+        assertEquals("", DirectStreamProbe.asciiSnippet(byteArrayOf()))
+    }
 }

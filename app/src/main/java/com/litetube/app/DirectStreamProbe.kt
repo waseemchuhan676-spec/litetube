@@ -19,6 +19,18 @@ object DirectStreamProbe {
     fun firstBytesHex(bytes: ByteArray, max: Int = 16): String =
         bytes.take(max).joinToString("") { "%02x".format(it) }
 
+    /** Printable-ASCII snippet of the first bytes (v1.15.7): keeps
+     *  bytes 0x20..0x7E, maps the rest to '.', so an XML document
+     *  reads as text — `<?xml version="1.0" ...?><MPD` vs an error
+     *  document — while binary bytes stay visible as dots. Capped
+     *  at [max] bytes; the recording data source accumulates up to
+     *  64 so the snippet names the document instead of only "<?x". */
+    fun asciiSnippet(bytes: ByteArray, max: Int = 48): String =
+        bytes.take(max).joinToString("") { b ->
+            val c = b.toInt() and 0xFF
+            if (c in 0x20..0x7E) c.toChar().toString() else "."
+        }
+
     /** True when [bytes] start like a video container: an MP4 box
      *  (`ftyp` / `moov` / `moof` / `mdat` / `styp` at offset 4), a
      *  WebM EBML header, an FLV header, or MP3 audio (`ID3` / frame

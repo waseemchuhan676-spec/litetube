@@ -395,6 +395,20 @@ class MainActivity : AppCompatActivity() {
      *  per-video budget as the flags above; reset in playBestStream
      *  when the video changes. */
     private var playerTriedSabrAfterDirectFail = false
+    /** (v1.15.7) One automatic re-resolve per video, when a direct
+     *  URL returns non-video bytes and no SABR source exists in the
+     *  set: the fork resolves SABR-or-direct, never both, so the
+     *  SABR fallback cannot help a direct-only set — fresh URLs
+     *  are the only remaining recovery (a fresh player response
+     *  may also flip the resolve to the SABR branch). Same
+     *  per-video budget as the flags above; reset in playBestStream
+     *  when the video changes. */
+    private var playerTriedResolveOnNonVideo = false
+    /** (v1.15.7) Why the direct-parse SABR fallback missed, for
+     *  the overlay: set when sabrSourceFor returns null on a
+     *  direct parse failure, cleared on every fresh source
+     *  attempt in playBestStream. */
+    private var lastDirectSabrMissReason: String? = null
     /** (v1.15.6) The no-first-frame watchdog for the current source
      *  attempt: a stall with no error overlay (Goldmines shape) used
      *  to be invisible. Cancelled on first frame / error / close. */
@@ -666,6 +680,39 @@ class MainActivity : AppCompatActivity() {
                     applyQualityTrackConstraints(currentQuality)
                     return
                 }
+                // (v1.15.7) No SABR source in this set — the fork
+                // resolves SABR-or-direct, never both
+                // (ensureStreamsAreCached), so a direct-only set
+                // has no SABR streams by construction. Name the
+                // miss instead of failing silently into the
+                // downgrades, which reuse the same bad URLs.
+                lastDirectSabrMissReason = sabrSourceFailureReason
+                Log.w(
+                    "MainActivity",
+                    "onPlayerError: direct parse failure, no SABR source " +
+                        "(${sabrSourceFailureReason ?: "?"}) " +
+                        "sabrVideo=${streams.sabrVideoCount} " +
+                        "sabrAudio=${streams.sabrAudioCount} " +
+                        "streamType=${streams.streamType} for ${streams.pageUrl}"
+                )
+            }
+            // (v1.15.7) No SABR source in this set: fresh URLs are
+            // the only remaining recovery — same one-shot re-resolve
+            // as the 403 path. A fresh player response may also flip
+            // the resolve to the SABR branch.
+            if (directParseFailure && !playerTriedResolveOnNonVideo &&
+                streams != null && playerReady
+            ) {
+                playerTriedResolveOnNonVideo = true
+                Log.i(
+                    "MainActivity",
+                    "onPlayerError: direct non-video bytes, re-resolving once for fresh URLs"
+                )
+                lifecycleScope.launch {
+                    delay(1500)
+                    if (currentStreams != null && playerReady) retryCurrentVideo()
+                }
+                return
             }
             if (networkError && !playerTried360pFallback && streams != null && playerReady) {
                 val fallback = QualitySelector.selectVideo(
@@ -1019,6 +1066,10 @@ class MainActivity : AppCompatActivity() {
             playerTried360pFallback = false
             playerTriedAvcFallback = false
             playerTriedResolveOn403 = false
+            // (v1.15.7) The manual retry restores the non-video
+            // budgets too, on the same reasoning.
+            playerTriedResolveOnNonVideo = false
+            lastDirectSabrMissReason = null
             Log.i("MainActivity", "player Retry: recovery budgets reset")
             retryCurrentVideo()
         }
@@ -3801,6 +3852,9 @@ class MainActivity : AppCompatActivity() {
             // (v1.15.6) A new video clears the direct-parse SABR
             // retry with it.
             playerTriedSabrAfterDirectFail = false
+            // (v1.15.7) A new video clears the non-video re-resolve
+            // with it.
+            playerTriedResolveOnNonVideo = false
             sabrExcludedCodecs.clear()
             sabrInitialCapApplied = false
             // (v1.14.3 Stage IV, item 47) A new video is a fresh
@@ -3816,6 +3870,8 @@ class MainActivity : AppCompatActivity() {
         // (v1.15.3, P1-6) A fresh source attempt clears the previous
         // SABR failure reason; sabrSourceFor sets it when it fails.
         sabrSourceFailureReason = null
+        // (v1.15.7) Same for the direct-parse SABR miss reason.
+        lastDirectSabrMissReason = null
         // (v1.15.5) A fresh source attempt clears the direct
         // video-only fallback marker; directVideoOnlyFallback sets
         // it when it builds a pair.
@@ -3911,6 +3967,25 @@ class MainActivity : AppCompatActivity() {
         // so a later error can never show a previous attempt's
         // bytes; the stall watchdog restarts with it.
         PlayerManager.resetDirectProbe()
+        // (v1.15.7) Name the direct branch for the probe: on Auto a
+        // Single is the progressive branch (the MPD branch is dead
+        // — the fork returns "" — and first-video is unreachable
+        // once a progressive stream exists), a Merged is the merged
+        // pair or the v1.15.5 direct-video-only fallback. Captured
+        // to a local val: currentQuality is a mutable property, so
+        // an `is` check on it does not smart-cast (see the explicit
+        // cast at the Dash pin below).
+        val quality = currentQuality
+        val branch = when {
+            source is PlaybackSource.Sabr -> "sabr"
+            source is PlaybackSource.Merged && directVideoOnlyFallbackUsed -> "direct-video-only"
+            source is PlaybackSource.Merged -> "merged"
+            quality is PlaybackQuality.Dash -> "dash-mpd"
+            quality is PlaybackQuality.Progressive -> "progressive-${quality.height}"
+            quality == PlaybackQuality.AudioOnly -> "audio"
+            else -> "auto/progressive"
+        }
+        PlayerManager.recordDirectBranch(branch)
         stallWatchdogJob?.cancel()
         when (source) {
             is PlaybackSource.Single -> {
@@ -4644,11 +4719,27 @@ class MainActivity : AppCompatActivity() {
         val name = PlaybackException.getErrorCodeName(error.errorCode)
             .removePrefix("ERROR_CODE_").lowercase()
         val cause = error.cause
-        val causePart = if (cause == null) "" else {
+        val causePart = if (cause == null) "" else if (cause is DirectNonVideoBytesException) {
+            // (v1.15.7) The guard's message repeats facts the direct
+            // probe suffix already shows (firstBytes/http) — and the
+            // 60-char cut mangled it mid-word on the Guzarish
+            // screenshot ("...firstBytes=3c3f78 ht"). Name the class
+            // only; the full message stays in the logcat cause chain.
+            " · DirectNonVideoBytesException"
+        } else {
             val msg = cause.message?.takeIf { it.isNotBlank() }?.take(60)
             " · ${cause.javaClass.simpleName}${if (msg != null) ": $msg" else ""}"
         }
+        // (v1.15.7) Why the direct-parse SABR fallback missed, when
+        // it did: the fork resolves SABR-or-direct, never both.
+        val directParseFailure = error.errorCode ==
+            PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED ||
+            isDirectNonVideoError(error)
+        val missPart = if (directParseFailure && lastDirectSabrMissReason != null) {
+            " · no SABR: $lastDirectSabrMissReason"
+        } else ""
         return "code ${error.errorCode} · $name$causePart" + sabrDetailSuffix() +
+            missPart +
             // (v1.15.6) The direct tail: first bytes + HTTP status
             // of the bytes ExoPlayer actually read. Empty for SABR
             // sources (the probe resets in playSource and a SABR

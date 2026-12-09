@@ -32,12 +32,18 @@ import org.schabi.newpipe.extractor.stream.VideoStream
  * an empty body) with HTTP 200 sniffs as nothing → 3003 with no
  * evidence. The wrapper delegates everything — including transfer
  * listeners, so the bandwidth meter still hears the delegate
- * directly — and only inspects the first read of each open; video
+ * directly — and only inspects the first reads of each open; video
  * bytes pass through untouched. SABR never goes through here
  * (SabrDataSource), so the SABR diagnostics are untouched. Only
  * the FIRST open after a reset is recorded: a Merged source opens
  * video then audio, and subtitles ride the same factory — the
  * video's bytes are the ones that matter for a parse failure.
+ * (v1.15.7) The first read can be as short as 3 bytes on a slow
+ * connection (`<?x`) — enough to prove "text" but not to name the
+ * document (MPD vs error). So the wrapper now accumulates up to 64
+ * bytes across reads and, once the text verdict is conclusive,
+ * pulls the rest of the snippet in a bounded read-ahead before
+ * throwing, so the overlay can name the document.
  */
 private class RecordingDataSource(
     private val delegate: DataSource
@@ -45,12 +51,29 @@ private class RecordingDataSource(
 
     private var firstReadDone = false
 
+    /** (v1.15.7) Bytes accumulated for the diagnostic snippet —
+     *  up to 64, across reads. Only this open's bytes: reset in
+     *  [open]. */
+    private var accCount = 0
+    private val acc = ByteArray(64)
+    /** (v1.15.7) True once this open was chosen as the recorded
+     *  one (the first open after a reset — the video half of a
+     *  Merged source). Later opens (audio, subtitles) pass through
+     *  without recording, so audio bytes can never overwrite the
+     *  video's evidence. */
+    private var recordThisOpen = false
+    /** (v1.15.7) True once the text verdict has been thrown for
+     *  this open, so a second read cannot throw twice. */
+    private var verdictDone = false
+
     override fun addTransferListener(transferListener: TransferListener) {
         delegate.addTransferListener(transferListener)
     }
 
     override fun open(dataSpec: DataSpec): Long {
         firstReadDone = false
+        accCount = 0
+        verdictDone = false
         val bytes = delegate.open(dataSpec)
         // Response facts first: the status + content type say more
         // than the URL does, and the overlay reads them from the
@@ -60,34 +83,93 @@ private class RecordingDataSource(
             .entries.firstOrNull { it.key.equals("content-type", ignoreCase = true) }
             ?.value?.firstOrNull()
         val host = dataSpec.uri.host ?: ""
-        PlayerManager.recordDirectOpen(http?.responseCode, contentType, host)
+        recordThisOpen = PlayerManager.recordDirectOpen(http?.responseCode, contentType, host)
         return bytes
     }
 
     override fun read(buffer: ByteArray, offset: Int, readLength: Int): Int {
         val n = delegate.read(buffer, offset, readLength)
-        if (!firstReadDone) {
-            firstReadDone = true
-            if (n > 0) {
-                val first = buffer.copyOfRange(offset, offset + n)
+        if (!recordThisOpen || verdictDone) return n
+        if (n > 0) {
+            // Accumulate the first 64 bytes for the diagnostic
+            // snippet; the holder keeps the longest seen, so the
+            // hex/ascii only ever get more complete.
+            val take = minOf(n, 64 - accCount)
+            if (take > 0) {
+                System.arraycopy(buffer, offset, acc, accCount, take)
+                accCount += take
+                val head = acc.copyOf(accCount)
                 PlayerManager.recordDirectFirstBytes(
-                    DirectStreamProbe.firstBytesHex(first)
+                    DirectStreamProbe.firstBytesHex(head)
                 )
-                if (DirectStreamProbe.looksLikeText(first)) {
-                    throw DirectNonVideoBytesException(
-                        "direct stream returned non-video bytes: " +
-                            "firstBytes=${DirectStreamProbe.firstBytesHex(first)} " +
-                            "http=${PlayerManager.lastDirectHttpCode}"
-                    )
-                }
-            } else if (n == C.RESULT_END_OF_INPUT) {
+                PlayerManager.recordDirectFirstBytesAscii(
+                    DirectStreamProbe.asciiSnippet(head)
+                )
+            }
+            firstReadDone = true
+            if (DirectStreamProbe.looksLikeText(acc.copyOf(accCount))) {
+                // The first byte is '<' or '{': provably not video.
+                // Pull the rest of the snippet in a bounded
+                // read-ahead before throwing, so the overlay can
+                // name the document instead of only "<?x".
+                verdictDone = true
+                throwNonVideoAfterFill()
+            }
+        } else if (n == C.RESULT_END_OF_INPUT) {
+            verdictDone = true
+            if (accCount == 0) {
                 throw DirectNonVideoBytesException(
                     "direct stream returned empty response " +
                         "http=${PlayerManager.lastDirectHttpCode}"
                 )
             }
+            // Bytes arrived but the stream ended before any parse:
+            // if they were text we already threw above; anything
+            // else passes through (ExoPlayer reports the short read
+            // itself, with the suffix carrying the bytes).
         }
         return n
+    }
+
+    /**
+     * (v1.15.7) Reads ahead until the 64-byte snippet is full (or
+     * the stream ends), then throws with the full diagnostic. The
+     * text verdict is already conclusive from the first byte, so
+     * the bytes consumed here would only have reached ExoPlayer to
+     * fail its sniff — nothing playable is lost. Bounded: at most
+     * 8 extra reads; a stalled connection returns end-of-input and
+     * we throw with what we have.
+     */
+    private fun throwNonVideoAfterFill(): Nothing {
+        val tmp = ByteArray(64)
+        var attempts = 0
+        while (accCount < 64 && attempts < 8) {
+            attempts++
+            val m = try {
+                delegate.read(tmp, 0, minOf(64 - accCount, tmp.size))
+            } catch (e: Exception) {
+                break
+            }
+            if (m <= 0) break
+            val take = minOf(m, 64 - accCount)
+            System.arraycopy(tmp, 0, acc, accCount, take)
+            accCount += take
+        }
+        val head = acc.copyOf(accCount)
+        val hex = DirectStreamProbe.firstBytesHex(head)
+        val snippet = DirectStreamProbe.asciiSnippet(head)
+        PlayerManager.recordDirectFirstBytes(hex)
+        PlayerManager.recordDirectFirstBytesAscii(snippet)
+        Log.w(
+            "PlayerManager",
+            "direct stream non-video bytes: branch=${PlayerManager.lastDirectBranch} " +
+                "host=${PlayerManager.lastDirectHost} http=${PlayerManager.lastDirectHttpCode} " +
+                "ct=${PlayerManager.lastDirectContentType} firstBytes=$hex body=$snippet"
+        )
+        throw DirectNonVideoBytesException(
+            "direct stream returned non-video bytes: firstBytes=$hex " +
+                "http=${PlayerManager.lastDirectHttpCode}"
+        )
     }
 
     override fun getUri(): Uri? = delegate.uri
@@ -148,6 +230,11 @@ class PlayerManager(context: Context, okHttpClient: OkHttpClient) {
         @Volatile
         var lastDirectFirstBytes: String? = null
             private set
+        /** (v1.15.7) Printable-ASCII snippet of the first bytes
+         *  (up to 48), so the overlay can name the document. */
+        @Volatile
+        var lastDirectFirstBytesAscii: String? = null
+            private set
         @Volatile
         var lastDirectHttpCode: Int? = null
             private set
@@ -157,6 +244,13 @@ class PlayerManager(context: Context, okHttpClient: OkHttpClient) {
         @Volatile
         var lastDirectHost: String? = null
             private set
+        /** (v1.15.7) Which direct branch selected the URL that was
+         *  opened ("auto/progressive", "merged", "direct-video-only",
+         *  "sabr", …) — set by the Activity in playSource, read by
+         *  the overlay and the guard's log line. */
+        @Volatile
+        var lastDirectBranch: String? = null
+            private set
         @Volatile
         private var directProbeRecorded = false
 
@@ -164,38 +258,64 @@ class PlayerManager(context: Context, okHttpClient: OkHttpClient) {
          *  a later error can never show a previous video's bytes. */
         fun resetDirectProbe() {
             lastDirectFirstBytes = null
+            lastDirectFirstBytesAscii = null
             lastDirectHttpCode = null
             lastDirectContentType = null
             lastDirectHost = null
+            lastDirectBranch = null
             directProbeRecorded = false
         }
 
         /** (v1.15.6) Record the response facts of the first open
          *  after a reset; later opens (audio half, subtitles) are
-         *  ignored — the video's bytes are the parse evidence. */
-        fun recordDirectOpen(httpCode: Int?, contentType: String?, host: String?) {
-            if (directProbeRecorded) return
+         *  ignored — the video's bytes are the parse evidence.
+         *  Returns true when this open is the recorded one. */
+        fun recordDirectOpen(httpCode: Int?, contentType: String?, host: String?): Boolean {
+            if (directProbeRecorded) return false
             directProbeRecorded = true
             lastDirectHttpCode = httpCode
             lastDirectContentType = contentType
             lastDirectHost = host?.takeIf { it.isNotBlank() }
+            return true
         }
 
         /** (v1.15.6) Record the first bytes of the first read after
-         *  a reset; later reads are ignored. */
+         *  a reset; later reads are ignored. (v1.15.7) Keeps the
+         *  longest seen: the first read on a slow connection can be
+         *  3 bytes, and the snippet only ever gets more complete. */
         fun recordDirectFirstBytes(hex: String?) {
-            if (lastDirectFirstBytes == null) lastDirectFirstBytes = hex
+            if (hex == null) return
+            val cur = lastDirectFirstBytes
+            if (cur == null || hex.length > cur.length) lastDirectFirstBytes = hex
+        }
+
+        /** (v1.15.7) Record the ASCII snippet; longest wins, same
+         *  as the hex above. */
+        fun recordDirectFirstBytesAscii(ascii: String?) {
+            if (ascii == null) return
+            val cur = lastDirectFirstBytesAscii
+            if (cur == null || ascii.length > cur.length) lastDirectFirstBytesAscii = ascii
+        }
+
+        /** (v1.15.7) Record which direct branch selected the URL. */
+        fun recordDirectBranch(branch: String?) {
+            lastDirectBranch = branch
         }
 
         /** (v1.15.6) The direct tail of the error detail line, e.g.
          *  ` firstBytes=0000001866747970 http=200` — only the facts
          *  actually recorded, never invented. Empty when nothing
-         *  was recorded (SABR sources never open here). */
+         *  was recorded (SABR sources never open here). (v1.15.7)
+         *  Also the host, the branch and the body snippet, so the
+         *  overlay names the document (MPD vs error). */
         fun directProbeSuffix(): String {
             val parts = StringBuilder()
             if (lastDirectFirstBytes != null) parts.append(" firstBytes=$lastDirectFirstBytes")
             if (lastDirectHttpCode != null) parts.append(" http=$lastDirectHttpCode")
             if (lastDirectContentType != null) parts.append(" ct=$lastDirectContentType")
+            if (lastDirectHost != null) parts.append(" host=$lastDirectHost")
+            if (lastDirectBranch != null) parts.append(" branch=$lastDirectBranch")
+            if (lastDirectFirstBytesAscii != null) parts.append(" body=$lastDirectFirstBytesAscii")
             return parts.toString()
         }
 
