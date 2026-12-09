@@ -409,8 +409,9 @@ class PlayerManager(context: Context, okHttpClient: OkHttpClient) {
             if (lastDirectBodyHeadline != null) parts.append(" body=$lastDirectBodyHeadline")
             if (lastDirectFirstBytes != null) parts.append(" firstBytes=$lastDirectFirstBytes")
             if (lastDirectHttpCode != null) parts.append(" http=$lastDirectHttpCode")
-            if (lastDirectContentType != null) {
-                parts.append(" ct=${lastDirectContentType.substringBefore(';').trim()}")
+            val contentType = lastDirectContentType
+            if (contentType != null) {
+                parts.append(" ct=${contentType.substringBefore(';').trim()}")
             }
             if (lastDirectHost != null) parts.append(" host=$lastDirectHost")
             if (lastDirectBranch != null) parts.append(" branch=$lastDirectBranch")
@@ -539,7 +540,7 @@ class PlayerManager(context: Context, okHttpClient: OkHttpClient) {
         // same reason as playUrl: playSource resets and records
         // the branch first; the ladder's direct playMerged calls
         // (merged downgrade, AVC fallback) reset at their sites.
-        PlayerManager.setGuardedDirectUris(listOf(video.url, audio.url))
+        PlayerManager.setGuardedDirectUris(listOf(video.url, audio.url).filterNotNull())
         val videoItem = MediaItem.Builder()
             .setUri(video.url)
             .setMimeType(QualitySelector.videoMimeType(QualitySelector.videoExtension(video)))
