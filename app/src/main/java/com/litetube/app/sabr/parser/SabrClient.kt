@@ -635,6 +635,11 @@ class SabrClient private constructor(
         // read the selected itags from it.
         lastSelectedVideoItag = videoFormat?.sabrFormat?.itag
         lastSelectedAudioItag = audioFormat?.sabrFormat?.itag
+        // (v1.15.9) Same itags in the probe: the companion snapshot
+        // above is reset by every client init, the probe only by a
+        // new source attempt (playSource), so the overlay keeps the
+        // current attempt's itags even after a ladder rebuild.
+        SabrProbe.recordSelectedItags(videoFormat?.sabrFormat?.itag, audioFormat?.sabrFormat?.itag)
     }
 
     /**
@@ -1446,6 +1451,18 @@ class SabrClient private constructor(
             algorithm == CompressionType.UNKNOWN -> "none"
             else -> algorithm.name.lowercase()
         }
+        // (v1.15.9) Same facts in the probe, which — unlike the
+        // companion snapshot above — is never reset by a client
+        // init, so the overlay can name the bytes even after the
+        // ladder rebuilds the source.
+        SabrProbe.recordSegment(
+            lastSegmentCompression,
+            segment.sequenceNumber,
+            lastSegmentFirstBytes,
+            lastSegmentBytes,
+            lastSegmentDeclaredCompression,
+            segment.header.isInitSeg,
+        )
         if (decompressed == null) {
             // Passthrough: either genuinely uncompressed, or
             // decompression failed but the raw bytes already look like
@@ -1453,11 +1470,30 @@ class SabrClient private constructor(
             if (algorithm != CompressionType.UNKNOWN) {
                 Log.w(TAG, "maybeDecompress: itag=${segment.header.itag} seq=${segment.sequenceNumber} algorithm=$algorithm decompression failed, passing through raw bytes (container magic present)")
             } else if (!startsWithSegmentMagic(compressed)) {
-                // (v1.15.5) The brotli sniff ran on these bytes and
-                // found nothing: they go to the player raw and will
-                // likely fail with code 3003. Log the first bytes so
-                // the next phone test (or logcat) can name them.
-                Log.w(TAG, "maybeDecompress: itag=${segment.header.itag} seq=${segment.sequenceNumber} init=${segment.header.isInitSeg} compression flag unset, not gzip, brotli-sniff failed, passing through raw bytes=${compressed.size} firstBytes=$lastSegmentFirstBytes")
+                // (v1.15.9) The brotli sniff ran on these bytes and
+                // found nothing — they used to go to the player raw
+                // and fail there with the cryptic code 3003. The
+                // segment guard below refuses them here instead, as
+                // a named protocol failure the SABR ladder can
+                // recover from (refresh/re-resolve).
+                Log.e(TAG, "maybeDecompress: itag=${segment.header.itag} seq=${segment.sequenceNumber} init=${segment.header.isInitSeg} compression flag unset, not gzip, brotli-sniff failed, refusing non-media bytes=${compressed.size} firstBytes=$lastSegmentFirstBytes")
+            }
+            // (v1.15.9) The SABR equivalent of the direct guard: a
+            // segment that does not start like media never reaches
+            // the player. Genuinely uncompressed media starts with
+            // segment magic, so it still passes through; anything
+            // else throws here, named, with the bytes attached.
+            try {
+                requireSegmentMagic(
+                    compressed,
+                    segment.header.itag,
+                    segment.sequenceNumber,
+                    segment.header.isInitSeg,
+                    algorithm.name.lowercase(),
+                )
+            } catch (e: SabrProtocolException) {
+                SabrProbe.recordRefusedNonMedia()
+                throw e
             }
             return null
         }

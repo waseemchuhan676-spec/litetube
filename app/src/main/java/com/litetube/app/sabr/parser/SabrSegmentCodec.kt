@@ -203,6 +203,37 @@ internal fun decompressOrPassthroughRaw(
 }
 
 /**
+ * (v1.15.9) The SABR equivalent of the direct path's non-video guard
+ * (v1.15.6): a segment handed to the player must start like real
+ * media — an MP4 `ftyp`/`moof`/`styp`/`moov` box, a WebM EBML header
+ * or a WebM Cluster (see [startsWithSegmentMagic]). Anything else —
+ * an XML/HTML error document, JSON, truncated garbage — is a named
+ * protocol failure, not bytes for the extractor to choke on as the
+ * cryptic code 3003. Callers: the passthrough path of
+ * SabrClient.maybeDecompressSegment only. Decompressed output is the
+ * decoder's own result and is not re-checked; genuinely uncompressed
+ * media starts with segment magic, so it still passes through.
+ * The throw message names itag/seq/init/declared algorithm/byte
+ * count/first bytes, so the log — and the overlay via SabrProbe —
+ * can say what the player was about to get.
+ */
+internal fun requireSegmentMagic(
+    bytes: ByteArray,
+    itag: Int,
+    seq: Long,
+    init: Boolean,
+    declared: String,
+): ByteArray {
+    if (startsWithSegmentMagic(bytes)) return bytes
+    val firstBytes = bytes.take(8)
+        .joinToString("") { "%02x".format(it.toInt() and 0xFF) }
+    throw SabrProtocolException(
+        "SABR segment is not media: itag=$itag seq=$seq init=$init " +
+            "declared=$declared bytes=${bytes.size} firstBytes=$firstBytes"
+    )
+}
+
+/**
  * MEDIA_END check (spec items 11/19): the assembled (wire) length
  * must equal the header's `contentLength` — compared as Long, and
  * only when the header actually carries the field (`hasContentLength`:

@@ -71,6 +71,7 @@ import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.litetube.app.sabr.manifest.SabrManifest
 import com.litetube.app.sabr.parser.SabrClient
 import com.litetube.app.sabr.parser.SabrHttpException
+import com.litetube.app.sabr.parser.SabrProbe
 import com.litetube.app.sabr.parser.codecMimeFromCodecs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -395,6 +396,24 @@ class MainActivity : AppCompatActivity() {
      *  per-video budget as the flags above; reset in playBestStream
      *  when the video changes. */
     private var playerTriedSabrAfterDirectFail = false
+    /** (v1.15.9) Per-video attempt trail: compact branch
+     *  transitions + reasons, so the error overlay shows the WHOLE
+     *  ladder — not only the last branch. On v1.15.8 Guzarish
+     *  failed with code 3003 on branch=sabr and nothing said how
+     *  the set got SABR streams at all (the direct path's guard
+     *  2000, the re-resolve and the flip were invisible). Entries
+     *  are appended in playBestStream (set facts), playSource
+     *  (branch) and onPlayerError (failure + what it launches);
+     *  the detail line shows the last 4, the full trail is logged
+     *  on every error. Reset in playBestStream when the video
+     *  changes; capped at 8 entries (oldest dropped). Format:
+     *  `set:D<directVideo>/S<sabrVideo>+<sabrAudio>` for the set
+     *  an attempt played from, `play:<branch>` for the source,
+     *  `err:<code>:<source>` for each failure, and
+     *  `direct>sabr|noSABR|resolve|alt|overlay` /
+     *  `sabr:<kind>refresh|low480|direct|overlay` for the recovery
+     *  each failure launches. */
+    private val playbackAttemptTrail = mutableListOf<String>()
     /** (v1.15.7) One automatic re-resolve per video, when a direct
      *  URL returns non-video bytes and no SABR source exists in the
      *  set: the fork resolves SABR-or-direct, never both, so the
@@ -513,6 +532,10 @@ class MainActivity : AppCompatActivity() {
             // (and pass the throwable) — a bare cause hid which SABR
             // step actually failed.
             Log.e("MainActivity", "onPlayerError: code=${error.errorCode} (${PlaybackException.getErrorCodeName(error.errorCode)}) causeChain=${causeChain(error)}", error)
+            // (v1.15.9) Trail every failure with the source that was
+            // playing: the overlay's last branch alone cannot show
+            // how the ladder got there.
+            trail("err:${error.errorCode}:${if (currentPlaybackSource is PlaybackSource.Sabr) "sabr" else "direct"}")
             // (v1.14.0) SABR session errors FIRST, before the URL
             // fallbacks: a SABR source has no URL, so every lookup
             // below returns null and the once-per-video URL flags
@@ -553,6 +576,7 @@ class MainActivity : AppCompatActivity() {
                         sabrInitialCapApplied = false
                         clearTrackSizeConstraints()
                         Log.w("MainActivity", "onPlayerError: SABR decoder failure, excluding codec $codec and rebuilding")
+                        trail("sabr:${kind}>codec:$codec")
                         val streams = currentStreams
                         val rebuilt = streams?.let { playbackSourceFor(currentQuality, it) }
                         if (rebuilt != null) {
@@ -573,6 +597,7 @@ class MainActivity : AppCompatActivity() {
                         kind == SabrFailureKind.FORBIDDEN)
                 ) {
                     playerTriedSabrRefresh = true
+                    trail("sabr:${kind}>refresh")
                     Log.i("MainActivity", "onPlayerError: SABR refresh — re-resolving with fresh poToken")
                     PoTokenGenerator.invalidateCachedToken()
                     // (Stage IV, item 50) The 403 / reload headline
@@ -593,6 +618,7 @@ class MainActivity : AppCompatActivity() {
                     !playerRenderedFirstFrame
                 ) {
                     playerTriedSabrRefresh = true
+                    trail("sabr:${kind}>refresh")
                     Log.i("MainActivity", "onPlayerError: SABR refresh — re-resolving with fresh poToken")
                     PoTokenGenerator.invalidateCachedToken()
                     showPlayerError(
@@ -607,6 +633,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 if (!playerTriedSabrLowQuality && kind == SabrFailureKind.LOAD) {
                     playerTriedSabrLowQuality = true
+                    trail("sabr:${kind}>low480")
                     Log.i("MainActivity", "onPlayerError: SABR low-quality pin 480p")
                     hidePlayerError()
                     currentQuality = PlaybackQuality.Dash(480)
@@ -628,6 +655,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 if (directOnly != null) {
                     Log.i("MainActivity", "onPlayerError: SABR direct-only fallback")
+                    trail("sabr:${kind}>direct")
                     hidePlayerError()
                     val position = playerManager.player.currentPosition
                     val wasPlaying = playerManager.player.isPlaying
@@ -639,6 +667,7 @@ class MainActivity : AppCompatActivity() {
                     return
                 }
                 Log.i("MainActivity", "onPlayerError: SABR showing error overlay (budget spent)")
+                trail("sabr:${kind}>overlay")
                 showPlayerError(
                     sabrErrorHeadline(kind, error),
                     playerErrorDetail(error)
@@ -677,6 +706,7 @@ class MainActivity : AppCompatActivity() {
                         "MainActivity",
                         "onPlayerError: direct parse failure, trying SABR once"
                     )
+                    trail("direct>sabr")
                     hidePlayerError()
                     val position = playerManager.player.currentPosition
                     val wasPlaying = playerManager.player.isPlaying
@@ -702,6 +732,7 @@ class MainActivity : AppCompatActivity() {
                         "sabrAudio=${streams.sabrAudioCount} " +
                         "streamType=${streams.streamType} for ${streams.pageUrl}"
                 )
+                trail("direct>noSABR")
             }
             // (v1.15.7) No SABR source in this set: fresh URLs are
             // the only remaining recovery — same one-shot re-resolve
@@ -711,6 +742,7 @@ class MainActivity : AppCompatActivity() {
                 streams != null && playerReady
             ) {
                 playerTriedResolveOnNonVideo = true
+                trail("direct>resolve")
                 Log.i(
                     "MainActivity",
                     "onPlayerError: direct non-video bytes, re-resolving once for fresh URLs"
@@ -852,6 +884,7 @@ class MainActivity : AppCompatActivity() {
                 } else null
                 if (altUrl != null) {
                     playerTriedAltProgressiveItag = true
+                    trail("direct>alt")
                     Log.i("MainActivity", "onPlayerError: alternate progressive itag")
                     hidePlayerError()
                     val position = playerManager.player.currentPosition
@@ -863,6 +896,10 @@ class MainActivity : AppCompatActivity() {
                     PlayerManager.recordDirectBranch("auto/progressive-alt")
                     return
                 }
+                // (v1.15.9) Trail the final overlay: the detail line
+                // is built here, so this entry is the last one it
+                // shows.
+                trail("direct>overlay")
                 showPlayerError(
                     getString(R.string.player_error_playback),
                     playerErrorDetail(error)
@@ -3916,6 +3953,10 @@ class MainActivity : AppCompatActivity() {
             // (v1.15.8) A new video clears the alternate-itag
             // attempt with it.
             playerTriedAltProgressiveItag = false
+            // (v1.15.9) A new video clears the attempt trail with
+            // it; a re-resolve of the same video keeps the trail,
+            // so the overlay shows the whole ladder.
+            playbackAttemptTrail.clear()
             sabrExcludedCodecs.clear()
             sabrInitialCapApplied = false
             // (v1.14.3 Stage IV, item 47) A new video is a fresh
@@ -3963,6 +4004,12 @@ class MainActivity : AppCompatActivity() {
             )
             return
         }
+        // (v1.15.9) Trail the set this attempt plays from: the
+        // direct/SABR counts name the fork's resolve branch — a
+        // re-resolve that flips direct->SABR (or back) shows here.
+        val directVideoCount =
+            streams.videoStreams.count { it.deliveryMethod != DeliveryMethod.SABR }
+        trail("set:D$directVideoCount/S${streams.sabrVideoCount}+${streams.sabrAudioCount}")
         // (v1.15.3, P1-4) Auto + SABR starts capped at 720p: Media3's
         // bandwidth meter measures in-memory segment copies, so Auto
         // can jump straight to 4K on a slow box and delay the first
@@ -4028,6 +4075,10 @@ class MainActivity : AppCompatActivity() {
         // so a later error can never show a previous attempt's
         // bytes; the stall watchdog restarts with it.
         PlayerManager.resetDirectProbe()
+        // (v1.15.9) Same for the SABR probe: a fresh source attempt
+        // owns fresh segment facts. (The probe is NOT reset by a
+        // client init — that is what emptied the v1.15.8 overlay.)
+        SabrProbe.reset()
         // (v1.15.7) Name the direct branch for the probe: on Auto a
         // Single is the progressive branch (the MPD branch is dead
         // — the fork returns "" — and first-video is unreachable
@@ -4047,6 +4098,8 @@ class MainActivity : AppCompatActivity() {
             else -> "auto/progressive"
         }
         PlayerManager.recordDirectBranch(branch)
+        // (v1.15.9) Trail the source that was actually played.
+        trail("play:$branch")
         stallWatchdogJob?.cancel()
         when (source) {
             is PlaybackSource.Single -> {
@@ -4788,6 +4841,24 @@ class MainActivity : AppCompatActivity() {
      *  ExoPlayer error code + a short cause, e.g. "code 2002 ·
      *  io_network_connection_timeout". Same information as the
      *  onPlayerError log line, visible on screen. */
+    /** (v1.15.9) Append one entry to the per-video attempt trail
+     *  (see [playbackAttemptTrail]) and log the whole trail, so
+     *  logcat shows the ladder even when the overlay only fits
+     *  the last 4 entries. */
+    private fun trail(entry: String) {
+        playbackAttemptTrail += entry
+        if (playbackAttemptTrail.size > 8) playbackAttemptTrail.removeAt(0)
+        Log.i("MainActivity", "attemptTrail: ${playbackAttemptTrail.joinToString(">")}")
+    }
+
+    /** (v1.15.9) The trail tail of the error detail line: the last
+     *  4 entries, e.g. ` trail=set:D0/S6+1>play:sabr>
+     *  err:3003:sabr>sabr:LOAD>refresh`. Empty when the trail is empty. */
+    private fun trailSuffix(): String {
+        if (playbackAttemptTrail.isEmpty()) return ""
+        return " trail=" + playbackAttemptTrail.takeLast(4).joinToString(">")
+    }
+
     private fun playerErrorDetail(error: PlaybackException): String {
         val name = PlaybackException.getErrorCodeName(error.errorCode)
             .removePrefix("ERROR_CODE_").lowercase()
@@ -4823,7 +4894,7 @@ class MainActivity : AppCompatActivity() {
             " · no SABR: $lastDirectSabrMissReason"
         } else ""
         return "code ${error.errorCode} · $name$causePart" + sabrDetailSuffix() +
-            missPart +
+            missPart + trailSuffix() +
             // (v1.15.6) The direct tail: first bytes + HTTP status
             // of the bytes ExoPlayer actually read. Empty for SABR
             // sources (the probe resets in playSource and a SABR
@@ -4846,10 +4917,17 @@ class MainActivity : AppCompatActivity() {
 
     /** (v1.14.3 Stage V, item 59) The SABR tail of the error
      *  detail line, e.g. ` · sabr itag=137 compression=gzip`. Only
-     *  when the current source is SABR and the SabrClient snapshot
-     *  actually has the facts — anything unknown is omitted, never
-     *  invented. No new always-on overlay: this rides the existing
-     *  detail line, which only shows on an error. */
+     *  when the current source is SABR and the facts are actually
+     *  known — anything unknown is omitted, never invented. No new
+     *  always-on overlay: this rides the existing detail line, which
+     *  only shows on an error.
+     *  (v1.15.9) Reads SabrProbe FIRST: the probe is reset only by
+     *  a new source attempt (playSource), while the companion
+     *  snapshot below is reset by every SabrClient init — on
+     *  v1.15.8 Guzarish failed with code 3003 on branch=sabr and
+     *  this tail was EMPTY because a ladder rebuild had wiped the
+     *  snapshot. The companion is kept as a fallback for the
+     *  compression/sequence the probe may not have recorded yet. */
     private fun sabrDetailSuffix(): String {
         // (v1.15.5) The direct-video-only fallback is not a SABR
         // source: name the path so a later error screenshot proves
@@ -4858,17 +4936,35 @@ class MainActivity : AppCompatActivity() {
             return " · direct video-only"
         }
         if (currentPlaybackSource !is PlaybackSource.Sabr) return ""
-        val info = SabrClient.lastDebugInfo() ?: return ""
+        val probeVideo = SabrProbe.videoItag
+        val probeAudio = SabrProbe.audioItag
+        val info = SabrClient.lastDebugInfo()
+        val videoItag = probeVideo ?: info?.videoItag
+        val audioItag = probeAudio ?: info?.audioItag
+        if (videoItag == null && audioItag == null &&
+            SabrProbe.firstBytes == null && info?.firstBytes == null
+        ) return ""
         val parts = StringBuilder(" · sabr")
-        if (info.videoItag != null) parts.append(" itag=${info.videoItag}")
-        if (info.audioItag != null) parts.append(" audioItag=${info.audioItag}")
-        if (info.compression != null) parts.append(" compression=${info.compression}")
+        if (videoItag != null) parts.append(" itag=$videoItag")
+        if (audioItag != null) parts.append(" audioItag=$audioItag")
+        val compression = SabrProbe.compression ?: info?.compression
+        if (compression != null) parts.append(" compression=$compression")
         // (v1.15.5) What the player actually got: first bytes, size
         // and the flag the server declared — the code 3003 diagnosis
-        // on the screenshot itself.
-        if (info.firstBytes != null) parts.append(" firstBytes=${info.firstBytes}")
-        if (info.segmentBytes != null) parts.append(" segBytes=${info.segmentBytes}")
-        if (info.declaredCompression != null) parts.append(" declared=${info.declaredCompression}")
+        // on the screenshot itself. The probe's firstBytes is the
+        // exact bytes handed to the player (16-byte hex from the
+        // data source) or the bytes the segment guard refused.
+        val firstBytes = SabrProbe.firstBytes ?: info?.firstBytes
+        if (firstBytes != null) parts.append(" firstBytes=$firstBytes")
+        val segmentBytes = SabrProbe.segmentBytes ?: info?.segmentBytes
+        if (segmentBytes != null) parts.append(" segBytes=$segmentBytes")
+        val declared = SabrProbe.declaredCompression ?: info?.declaredCompression
+        if (declared != null) parts.append(" declared=$declared")
+        // (v1.15.9) Init segment? The 3003 almost always fires on
+        // the init chunk, and a refused non-media segment is a
+        // different failure from a bad media segment.
+        if (SabrProbe.segmentIsInit == true) parts.append(" init")
+        if (SabrProbe.refusedNonMedia) parts.append(" refused=non-media")
         // (v1.15.3, P1-5) Codecs excluded after a decoder failure, so
         // an error screenshot shows the fallback that was tried.
         if (sabrExcludedCodecs.isNotEmpty()) parts.append(" exclCodec=${sabrExcludedCodecs.joinToString(",")}")

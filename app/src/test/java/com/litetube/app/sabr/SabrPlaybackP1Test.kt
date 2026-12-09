@@ -15,6 +15,9 @@ import com.litetube.app.sabr.manifest.SabrManifest
 import com.litetube.app.sabr.parser.codecMimeFromCodecs
 import com.litetube.app.sabr.parser.maybeDecompressData
 import com.litetube.app.sabr.parser.padBase64Url
+import com.litetube.app.sabr.parser.requireSegmentMagic
+import com.litetube.app.sabr.parser.SabrProbe
+import com.litetube.app.sabr.parser.SabrProtocolException
 import com.litetube.app.sabr.parser.startsWithSegmentMagic
 import com.litetube.app.sabr.parser.tryBrotliSniffFallback
 import misc.Common.CompressionType
@@ -23,6 +26,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
 import org.schabi.newpipe.extractor.services.youtube.sabr.YoutubeSabrInfo
 import org.schabi.newpipe.extractor.stream.AudioStream
@@ -324,5 +328,90 @@ class SabrPlaybackP1Test {
         val sabrVideo = videoStream(137, DeliveryMethod.SABR, sabrInfo())
         val audio = directAudioStream("https://example.com/audio140")
         assertNull(QualitySelector.selectMergedPair(listOf(sabrVideo), listOf(audio)))
+    }
+
+    // ---- SABR segment guard + probe (v1.15.9) ----
+
+    @Test
+    fun requireSegmentMagic_acceptsRealSegments() {
+        assertEquals(
+            mp4Box("ftyp").toList(),
+            requireSegmentMagic(mp4Box("ftyp"), 137, 1, true, "unknown").toList()
+        )
+        assertEquals(
+            mp4Box("moof").toList(),
+            requireSegmentMagic(mp4Box("moof"), 137, 2, false, "none").toList()
+        )
+        val ebml = byteArrayOf(0x1A, 0x45, 0xDF.toByte(), 0xA3.toByte(), 0x01, 0x02)
+        assertEquals(
+            ebml.toList(),
+            requireSegmentMagic(ebml, 251, 0, true, "gzip").toList()
+        )
+    }
+
+    @Test
+    fun requireSegmentMagic_rejectsXmlErrorDocument() {
+        // The direct path's Guzarish bytes, as a SABR segment: an
+        // XML error document must be refused here, not handed to
+        // the player to fail as the cryptic code 3003.
+        val xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><errors>"
+            .toByteArray(Charsets.US_ASCII)
+        try {
+            requireSegmentMagic(xml, 137, 1, true, "unknown")
+            fail("expected SabrProtocolException")
+        } catch (e: SabrProtocolException) {
+            assertTrue(e.message!!.contains("itag=137"))
+            assertTrue(e.message!!.contains("seq=1"))
+            assertTrue(e.message!!.contains("firstBytes=3c3f786d6c207665"))
+        }
+    }
+
+    @Test
+    fun requireSegmentMagic_rejectsJsonGarbageEmptyAndRawGzip() {
+        val json = "{\"error\": 403}".toByteArray(Charsets.US_ASCII)
+        try {
+            requireSegmentMagic(json, 251, 3, false, "unknown")
+            fail("expected SabrProtocolException for JSON")
+        } catch (e: SabrProtocolException) {
+            assertTrue(e.message!!.contains("itag=251"))
+        }
+        try {
+            requireSegmentMagic(byteArrayOf(), 137, 0, true, "none")
+            fail("expected SabrProtocolException for empty")
+        } catch (e: SabrProtocolException) {
+            assertTrue(e.message!!.contains("bytes=0"))
+        }
+        // Raw gzip bytes are compressed data, not media.
+        try {
+            requireSegmentMagic(
+                byteArrayOf(0x1F, 0x8B.toByte(), 0x08, 0x00), 137, 0, true, "unknown"
+            )
+            fail("expected SabrProtocolException for raw gzip")
+        } catch (e: SabrProtocolException) {
+            assertTrue(e.message!!.contains("firstBytes=1f8b0800"))
+        }
+    }
+
+    @Test
+    fun sabrProbe_resetClearsAndRecordKeepsLongestFirstBytes() {
+        SabrProbe.reset()
+        assertNull(SabrProbe.videoItag)
+        assertNull(SabrProbe.firstBytes)
+        SabrProbe.recordSelectedItags(137, 251)
+        assertEquals(137, SabrProbe.videoItag)
+        assertEquals(251, SabrProbe.audioItag)
+        SabrProbe.recordSegment("none", 1L, "3c3f786d", 1234, "unknown", true)
+        assertEquals("3c3f786d", SabrProbe.firstBytes)
+        assertEquals(1234, SabrProbe.segmentBytes)
+        assertEquals(true, SabrProbe.segmentIsInit)
+        // The data source's 16-byte hex wins over the 8-byte one.
+        SabrProbe.recordFirstBytes("3c3f786d6c2076657273696f6e3d2231")
+        assertEquals("3c3f786d6c2076657273696f6e3d2231", SabrProbe.firstBytes)
+        SabrProbe.recordRefusedNonMedia()
+        assertTrue(SabrProbe.refusedNonMedia)
+        SabrProbe.reset()
+        assertNull(SabrProbe.videoItag)
+        assertNull(SabrProbe.firstBytes)
+        assertFalse(SabrProbe.refusedNonMedia)
     }
 }

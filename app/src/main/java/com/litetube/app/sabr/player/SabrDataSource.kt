@@ -25,6 +25,7 @@ import androidx.media3.datasource.DataSpec
 import com.litetube.app.sabr.parser.CompositeBuffer
 import com.litetube.app.sabr.parser.PlaybackRequest
 import com.litetube.app.sabr.parser.SabrClient
+import com.litetube.app.sabr.parser.SabrProbe
 import java.io.IOException
 
 @UnstableApi
@@ -95,6 +96,11 @@ class SabrDataSource(
             SabrClient.TAG,
             "open: segment itag=${segment.header.itag} seq=${segment.header.sequenceNumber} init=${segment.header.isInitSeg} bytes=${segment.length()} firstBytes=$firstBytes"
         )
+        // (v1.15.9) Same bytes in the probe (16-byte hex, longest
+        // wins over the 8-byte value maybeDecompressSegment
+        // recorded): the exact bytes handed to ExoPlayer, so the
+        // overlay can name them on a 3003.
+        SabrProbe.recordFirstBytes(firstBytes)
 
         val buffer = CompositeBuffer(segment.data)
         data = buffer
