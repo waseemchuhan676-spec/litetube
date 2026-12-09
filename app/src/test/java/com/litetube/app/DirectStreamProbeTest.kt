@@ -1,0 +1,89 @@
+/*
+ * (v1.15.6) Unit tests for the direct-path first-bytes verdicts:
+ * the Guzarish 3003 on v1.15.5 proved the failing bytes never reach
+ * the SABR diagnostics — the source is direct — so the recording
+ * data source judges the first bytes ExoPlayer actually reads.
+ * Pure JVM — no Android, no network. The wrapper itself (Media3
+ * DataSource) is verified on the phone test instead.
+ */
+package com.litetube.app
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class DirectStreamProbeTest {
+
+    @Test
+    fun `mp4 init segment is video`() {
+        val bytes = byteArrayOf(0x00, 0x00, 0x00, 0x18) +
+            "ftyp".toByteArray(Charsets.US_ASCII) +
+            "isom".toByteArray(Charsets.US_ASCII)
+        assertTrue(DirectStreamProbe.looksLikeVideo(bytes))
+        assertFalse(DirectStreamProbe.looksLikeText(bytes))
+    }
+
+    @Test
+    fun `mp4 media segment moof is video`() {
+        val bytes = byteArrayOf(0x00, 0x00, 0x00, 0x10) +
+            "moof".toByteArray(Charsets.US_ASCII)
+        assertTrue(DirectStreamProbe.looksLikeVideo(bytes))
+    }
+
+    @Test
+    fun `webm ebml header is video`() {
+        val bytes = byteArrayOf(
+            0x1A, 0x45, 0xDF.toByte(), 0xA3.toByte(), 0x01, 0x00, 0x00, 0x00
+        )
+        assertTrue(DirectStreamProbe.looksLikeVideo(bytes))
+        assertFalse(DirectStreamProbe.looksLikeText(bytes))
+    }
+
+    @Test
+    fun `flv header is video`() {
+        val bytes = "FLV".toByteArray(Charsets.US_ASCII) + byteArrayOf(0x01, 0x05)
+        assertTrue(DirectStreamProbe.looksLikeVideo(bytes))
+    }
+
+    @Test
+    fun `html error body is text not video`() {
+        val bytes = "<html><head><title>Error</title>".toByteArray(Charsets.US_ASCII)
+        assertFalse(DirectStreamProbe.looksLikeVideo(bytes))
+        assertTrue(DirectStreamProbe.looksLikeText(bytes))
+    }
+
+    @Test
+    fun `xml manifest is text not video`() {
+        val bytes = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>".toByteArray(Charsets.US_ASCII)
+        assertFalse(DirectStreamProbe.looksLikeVideo(bytes))
+        assertTrue(DirectStreamProbe.looksLikeText(bytes))
+    }
+
+    @Test
+    fun `json error body is text not video`() {
+        val bytes = "{\"error\":{\"code\":403}}".toByteArray(Charsets.US_ASCII)
+        assertFalse(DirectStreamProbe.looksLikeVideo(bytes))
+        assertTrue(DirectStreamProbe.looksLikeText(bytes))
+    }
+
+    @Test
+    fun `empty is neither video nor text`() {
+        val bytes = byteArrayOf()
+        assertFalse(DirectStreamProbe.looksLikeVideo(bytes))
+        assertFalse(DirectStreamProbe.looksLikeText(bytes))
+    }
+
+    @Test
+    fun `short garbage is neither video nor text`() {
+        val bytes = byteArrayOf(0x01, 0x02, 0x03)
+        assertFalse(DirectStreamProbe.looksLikeVideo(bytes))
+        assertFalse(DirectStreamProbe.looksLikeText(bytes))
+    }
+
+    @Test
+    fun `firstBytesHex formats sixteen bytes lowercase`() {
+        val bytes = ByteArray(20) { it.toByte() }
+        assertEquals("000102030405060708090a0b0c0d0e0f", DirectStreamProbe.firstBytesHex(bytes))
+    }
+}

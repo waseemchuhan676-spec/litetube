@@ -1,10 +1,15 @@
 package com.litetube.app
 
 import android.content.Context
+import android.net.Uri
 import android.util.Log
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.HttpDataSource
+import androidx.media3.datasource.TransferListener
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
@@ -18,6 +23,82 @@ import com.litetube.app.sabr.player.SabrMediaSource
 import okhttp3.OkHttpClient
 import org.schabi.newpipe.extractor.stream.AudioStream
 import org.schabi.newpipe.extractor.stream.VideoStream
+
+/**
+ * (v1.15.6) Records the first bytes + HTTP status of every direct
+ * stream ExoPlayer opens, and fails fast when they are provably not
+ * video. The Guzarish 3003 on v1.15.5 proved the direct path had no
+ * byte capture: a googlevideo URL answering an HTML error body (or
+ * an empty body) with HTTP 200 sniffs as nothing → 3003 with no
+ * evidence. The wrapper delegates everything — including transfer
+ * listeners, so the bandwidth meter still hears the delegate
+ * directly — and only inspects the first read of each open; video
+ * bytes pass through untouched. SABR never goes through here
+ * (SabrDataSource), so the SABR diagnostics are untouched. Only
+ * the FIRST open after a reset is recorded: a Merged source opens
+ * video then audio, and subtitles ride the same factory — the
+ * video's bytes are the ones that matter for a parse failure.
+ */
+private class RecordingDataSource(
+    private val delegate: DataSource
+) : DataSource {
+
+    private var firstReadDone = false
+
+    override fun addTransferListener(transferListener: TransferListener) {
+        delegate.addTransferListener(transferListener)
+    }
+
+    override fun open(dataSpec: DataSpec): Long {
+        firstReadDone = false
+        val bytes = delegate.open(dataSpec)
+        // Response facts first: the status + content type say more
+        // than the URL does, and the overlay reads them from the
+        // holder. Only the first open after a reset is kept.
+        val http = delegate as? HttpDataSource
+        val contentType = delegate.responseHeaders
+            .entries.firstOrNull { it.key.equals("content-type", ignoreCase = true) }
+            ?.value?.firstOrNull()
+        val host = dataSpec.uri.host ?: ""
+        PlayerManager.recordDirectOpen(http?.responseCode, contentType, host)
+        return bytes
+    }
+
+    override fun read(buffer: ByteArray, offset: Int, readLength: Int): Int {
+        val n = delegate.read(buffer, offset, readLength)
+        if (!firstReadDone) {
+            firstReadDone = true
+            if (n > 0) {
+                val first = buffer.copyOfRange(offset, offset + n)
+                PlayerManager.recordDirectFirstBytes(
+                    DirectStreamProbe.firstBytesHex(first)
+                )
+                if (DirectStreamProbe.looksLikeText(first)) {
+                    throw DirectNonVideoBytesException(
+                        "direct stream returned non-video bytes: " +
+                            "firstBytes=${DirectStreamProbe.firstBytesHex(first)} " +
+                            "http=${PlayerManager.lastDirectHttpCode}"
+                    )
+                }
+            } else if (n == C.RESULT_END_OF_INPUT) {
+                throw DirectNonVideoBytesException(
+                    "direct stream returned empty response " +
+                        "http=${PlayerManager.lastDirectHttpCode}"
+                )
+            }
+        }
+        return n
+    }
+
+    override fun getUri(): Uri? = delegate.uri
+
+    override fun getResponseHeaders(): Map<String, List<String>> =
+        delegate.responseHeaders
+
+    override fun close() {
+        delegate.close()
+    }
+}
 
 /**
  * Thin Media3 wrapper. The only tuning that matters on 1–2 GB TV boxes is
@@ -37,10 +118,12 @@ class PlayerManager(context: Context, okHttpClient: OkHttpClient) {
      *  player built by createPlayer() keeps its own factory for
      *  setMediaItem() calls; merged sources are built here and handed
      *  to setMediaSource() directly, so the factory is never
-     *  involved for them. Same OkHttp client + UA as the player. */
+     *  involved for them. Same OkHttp client + UA as the player.
+     *  (v1.15.6) Both factories go through the recording wrapper, so
+     *  a Single and a Merged direct source get the same first-bytes
+     *  capture and non-video guard. */
     private val mediaSourceFactory = DefaultMediaSourceFactory(
-        OkHttpDataSource.Factory(okHttpClient)
-            .setUserAgent("Mozilla/5.0 (Linux; Android 10) LittleTube/1.0")
+        recordingDataSourceFactory(okHttpClient)
     )
 
     /** One shared player factory (v1.13.0, §1): the Activity player
@@ -54,6 +137,80 @@ class PlayerManager(context: Context, okHttpClient: OkHttpClient) {
         // used the literal before).
         private const val TAG = "PlayerManager"
 
+        /** (v1.15.6) Last direct-stream probe, written by
+         *  [RecordingDataSource] on the first open/read after a
+         *  reset and read by MainActivity's error detail line. The
+         *  full URL is never stored (googlevideo URLs carry
+         *  signatures) — only the host, the HTTP status, the
+         *  content type and the first bytes. Volatile: the data
+         *  source reads on ExoPlayer's loader threads while the
+         *  overlay reads on the main thread. */
+        @Volatile
+        var lastDirectFirstBytes: String? = null
+            private set
+        @Volatile
+        var lastDirectHttpCode: Int? = null
+            private set
+        @Volatile
+        var lastDirectContentType: String? = null
+            private set
+        @Volatile
+        var lastDirectHost: String? = null
+            private set
+        @Volatile
+        private var directProbeRecorded = false
+
+        /** (v1.15.6) Clear the probe before a new source attempt, so
+         *  a later error can never show a previous video's bytes. */
+        fun resetDirectProbe() {
+            lastDirectFirstBytes = null
+            lastDirectHttpCode = null
+            lastDirectContentType = null
+            lastDirectHost = null
+            directProbeRecorded = false
+        }
+
+        /** (v1.15.6) Record the response facts of the first open
+         *  after a reset; later opens (audio half, subtitles) are
+         *  ignored — the video's bytes are the parse evidence. */
+        fun recordDirectOpen(httpCode: Int?, contentType: String?, host: String?) {
+            if (directProbeRecorded) return
+            directProbeRecorded = true
+            lastDirectHttpCode = httpCode
+            lastDirectContentType = contentType
+            lastDirectHost = host?.takeIf { it.isNotBlank() }
+        }
+
+        /** (v1.15.6) Record the first bytes of the first read after
+         *  a reset; later reads are ignored. */
+        fun recordDirectFirstBytes(hex: String?) {
+            if (lastDirectFirstBytes == null) lastDirectFirstBytes = hex
+        }
+
+        /** (v1.15.6) The direct tail of the error detail line, e.g.
+         *  ` firstBytes=0000001866747970 http=200` — only the facts
+         *  actually recorded, never invented. Empty when nothing
+         *  was recorded (SABR sources never open here). */
+        fun directProbeSuffix(): String {
+            val parts = StringBuilder()
+            if (lastDirectFirstBytes != null) parts.append(" firstBytes=$lastDirectFirstBytes")
+            if (lastDirectHttpCode != null) parts.append(" http=$lastDirectHttpCode")
+            if (lastDirectContentType != null) parts.append(" ct=$lastDirectContentType")
+            return parts.toString()
+        }
+
+        /** (v1.15.6) The recording wrapper around the OkHttp data
+         *  source: same client + UA as before, plus the first-bytes
+         *  capture and the non-video guard. */
+        fun recordingDataSourceFactory(okHttpClient: OkHttpClient): DataSource.Factory =
+            DataSource.Factory {
+                RecordingDataSource(
+                    OkHttpDataSource.Factory(okHttpClient)
+                        .setUserAgent("Mozilla/5.0 (Linux; Android 10) LittleTube/1.0")
+                        .createDataSource()
+                )
+            }
+
         /** [trackSelector] is only used by the background service
          *  (§1), which disables the video renderer for audio-only. */
         fun createPlayer(
@@ -61,8 +218,11 @@ class PlayerManager(context: Context, okHttpClient: OkHttpClient) {
             okHttpClient: OkHttpClient,
             trackSelector: DefaultTrackSelector? = null
         ): ExoPlayer {
-            val dataSourceFactory = OkHttpDataSource.Factory(okHttpClient)
-                .setUserAgent("Mozilla/5.0 (Linux; Android 10) LittleTube/1.0")
+            // (v1.15.6) The player's own factory goes through the
+            // recording wrapper too, so playUrl (Single) sources get
+            // the same first-bytes capture and non-video guard as
+            // merged sources.
+            val dataSourceFactory = recordingDataSourceFactory(okHttpClient)
             val loadControl = DefaultLoadControl.Builder()
                 .setBufferDurationsMs(
                     /* minBufferMs = */ 15_000,

@@ -1,0 +1,68 @@
+package com.litetube.app
+
+import java.io.IOException
+
+/**
+ * Pure-Kotlin first-bytes verdicts for direct (non-SABR) streams
+ * (v1.15.6). The Guzarish 3003 on v1.15.5 proved the failing bytes
+ * never reach the SABR diagnostics: the source is direct (the
+ * long-press toast says "not a SABR stream"), and the direct path
+ * had no byte capture at all. The recording data source
+ * (PlayerManager) calls these on the first bytes ExoPlayer actually
+ * reads; the overlay and the log then name the real bytes instead
+ * of the opaque 3003. No Android classes here, so the unit tests
+ * run on a plain JVM.
+ */
+object DirectStreamProbe {
+
+    /** First [max] bytes as lowercase hex, no separators. */
+    fun firstBytesHex(bytes: ByteArray, max: Int = 16): String =
+        bytes.take(max).joinToString("") { "%02x".format(it) }
+
+    /** True when [bytes] start like a video container: an MP4 box
+     *  (`ftyp` / `moov` / `moof` / `mdat` / `styp` at offset 4), a
+     *  WebM EBML header, an FLV header, or MP3 audio (`ID3` / frame
+     *  sync). Anything else — including a short read — is NOT video;
+     *  [looksLikeText] separates the diagnosable text case. A short
+     *  read is never video either, but it is also never text, so a
+     *  truncated first read is passed through, not thrown. */
+    fun looksLikeVideo(bytes: ByteArray): Boolean {
+        if (bytes.size >= 8) {
+            val box = String(bytes, 4, 4, Charsets.US_ASCII)
+            if (box == "ftyp" || box == "moov" || box == "moof" ||
+                box == "mdat" || box == "styp"
+            ) return true
+        }
+        if (bytes.size >= 4 &&
+            bytes[0] == 0x1A.toByte() && bytes[1] == 0x45.toByte() &&
+            bytes[2] == 0xDF.toByte() && bytes[3] == 0xA3.toByte()
+        ) return true // WebM EBML header
+        if (bytes.size >= 3 && bytes[0] == 'F'.code.toByte() &&
+            bytes[1] == 'L'.code.toByte() && bytes[2] == 'V'.code.toByte()
+        ) return true // FLV
+        if (bytes.size >= 3 && bytes[0] == 'I'.code.toByte() &&
+            bytes[1] == 'D'.code.toByte() && bytes[2] == '3'.code.toByte()
+        ) return true // MP3 ID3
+        if (bytes.size >= 2 && bytes[0] == 0xFF.toByte() &&
+            (bytes[1].toInt() and 0xE0) == 0xE0
+        ) return true // MP3 frame sync
+        return false
+    }
+
+    /** True when [bytes] start like a text error body: `<` (HTML /
+     *  XML) or `{` (JSON error). No video container starts with
+     *  either, so this is a confident non-video verdict — the
+     *  recording data source fails fast on it instead of letting
+     *  ExoPlayer surface the opaque 3003. */
+    fun looksLikeText(bytes: ByteArray): Boolean =
+        bytes.isNotEmpty() &&
+            (bytes[0] == '<'.code.toByte() || bytes[0] == '{'.code.toByte())
+}
+
+/** The recording data source throws this when the direct stream's
+ *  first bytes are provably not video (a text error body) or the
+ *  response is empty: ExoPlayer would otherwise surface the opaque
+ *  3003, and the cause chain now names the bytes instead. The
+ *  onPlayerError ladder treats it as a direct-parse failure and
+ *  tries a SABR source once. */
+class DirectNonVideoBytesException(message: String) : IOException(message)

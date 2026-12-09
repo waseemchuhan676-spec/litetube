@@ -389,6 +389,16 @@ class MainActivity : AppCompatActivity() {
      *  the same codec and fail the same way). Same per-video budget
      *  as the flags above; reset in playBestStream. */
     private var playerTriedSabrCodecFallback = false
+    /** (v1.15.6) One SABR retry per video, after a DIRECT source
+     *  failed to parse (3003) or returned non-video bytes: the
+     *  direct URLs may be stale while SABR still works. Same
+     *  per-video budget as the flags above; reset in playBestStream
+     *  when the video changes. */
+    private var playerTriedSabrAfterDirectFail = false
+    /** (v1.15.6) The no-first-frame watchdog for the current source
+     *  attempt: a stall with no error overlay (Goldmines shape) used
+     *  to be invisible. Cancelled on first frame / error / close. */
+    private var stallWatchdogJob: Job? = null
     /** (v1.15.3, P1-5) Sample mime types excluded from the SABR
      *  manifest after a decoder failure (e.g. "video/av01").
      *  Threaded into sabrSourceFor's manifest build; reset per video. */
@@ -456,6 +466,9 @@ class MainActivity : AppCompatActivity() {
 
         override fun onRenderedFirstFrame() {
             playerRenderedFirstFrame = true
+            // (v1.15.6) A frame rendered: the stall watchdog's job
+            // is done for this attempt.
+            stallWatchdogJob?.cancel()
             // (v1.15.3, P1-4) Lift the first-play 720p cap now that a
             // frame has rendered: Auto may climb from here. Only
             // while the quality is still Auto — a user-picked Dash
@@ -468,6 +481,9 @@ class MainActivity : AppCompatActivity() {
         }
 
         override fun onPlayerError(error: PlaybackException) {
+            // (v1.15.6) An error arrived: the stall watchdog's job
+            // is done for this attempt.
+            stallWatchdogJob?.cancel()
             // v1.13.9: log the real error code — the overlay only ever
             // showed the generic "Check your connection" string, so no
             // report was ever diagnosable. getErrorCodeName is Media3's
@@ -621,6 +637,36 @@ class MainActivity : AppCompatActivity() {
                 error.errorCode ==
                 PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS
             val streams = currentStreams
+            // (v1.15.6) A direct source that cannot be parsed (3003)
+            // or returned non-video bytes: the direct URLs may be
+            // stale while SABR still works — try a SABR source once
+            // before the 360p / merged downgrades, which reuse the
+            // same bad URLs. One attempt per video; when the set has
+            // no SABR source, fall through to the downgrades below.
+            val directParseFailure = error.errorCode ==
+                PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED ||
+                isDirectNonVideoError(error)
+            if (directParseFailure && !playerTriedSabrAfterDirectFail &&
+                streams != null && playerReady
+            ) {
+                val sabr = sabrSourceFor(streams)
+                if (sabr != null) {
+                    playerTriedSabrAfterDirectFail = true
+                    Log.i(
+                        "MainActivity",
+                        "onPlayerError: direct parse failure, trying SABR once"
+                    )
+                    hidePlayerError()
+                    val position = playerManager.player.currentPosition
+                    val wasPlaying = playerManager.player.isPlaying
+                    playSource(
+                        sabr, listOfNotNull(currentSubtitle),
+                        position, wasPlaying
+                    )
+                    applyQualityTrackConstraints(currentQuality)
+                    return
+                }
+            }
             if (networkError && !playerTried360pFallback && streams != null && playerReady) {
                 val fallback = QualitySelector.selectVideo(
                     streams.videoStreams, DownloadQuality.P360
@@ -2061,6 +2107,10 @@ class MainActivity : AppCompatActivity() {
         // resolve lands after the user closed it.
         loadStreamJob?.cancel()
         loadStreamJob = null
+        // (v1.15.6) The stall watchdog belongs to the closing
+        // player, not to whatever plays next.
+        stallWatchdogJob?.cancel()
+        stallWatchdogJob = null
         if (isFullscreen) setFullscreen(false)
         clearPlayerLockQuietly()
         dismissQualitySheet()
@@ -3748,6 +3798,9 @@ class MainActivity : AppCompatActivity() {
             // (v1.15.3, P1-5/P1-4) A new video clears the codec
             // exclusion and the first-play cap with it.
             playerTriedSabrCodecFallback = false
+            // (v1.15.6) A new video clears the direct-parse SABR
+            // retry with it.
+            playerTriedSabrAfterDirectFail = false
             sabrExcludedCodecs.clear()
             sabrInitialCapApplied = false
             // (v1.14.3 Stage IV, item 47) A new video is a fresh
@@ -3854,6 +3907,11 @@ class MainActivity : AppCompatActivity() {
             sabrDebugVisible = false
             sabrDebugText?.visibility = View.GONE
         }
+        // (v1.15.6) A fresh source attempt clears the direct probe,
+        // so a later error can never show a previous attempt's
+        // bytes; the stall watchdog restarts with it.
+        PlayerManager.resetDirectProbe()
+        stallWatchdogJob?.cancel()
         when (source) {
             is PlaybackSource.Single -> {
                 playerManager.playUrl(source.url, subtitles, positionMs, playWhenReady)
@@ -3882,6 +3940,43 @@ class MainActivity : AppCompatActivity() {
                 // text is a snapshot: refreshed here and on toggle,
                 // not a live ticker).
                 if (sabrDebugVisible) sabrDebugLine()?.let { sabrDebugText?.text = it }
+            }
+        }
+        // (v1.15.6) Stall watchdog: if no frame renders in 20 s and
+        // no error is showing, log + toast the facts instead of
+        // leaving a silent poster (Goldmines shape). Slow
+        // connections can legitimately take this long, so this
+        // diagnoses, never errors or retries; it fires once per
+        // source attempt. Cancelled on first frame / error / close.
+        val attemptPageUrl = lastPlayedPageUrl
+        stallWatchdogJob = lifecycleScope.launch {
+            delay(20_000)
+            val errorShowing = ::playerErrorOverlay.isInitialized &&
+                playerErrorOverlay.visibility == View.VISIBLE
+            if (!playerRenderedFirstFrame && playerReady &&
+                currentPlaybackSource != null &&
+                lastPlayedPageUrl == attemptPageUrl && !errorShowing
+            ) {
+                val sourceKind = when (currentPlaybackSource) {
+                    is PlaybackSource.Sabr -> "SABR"
+                    is PlaybackSource.Merged ->
+                        "merged-direct" +
+                            if (directVideoOnlyFallbackUsed) " (direct video-only)" else ""
+                    is PlaybackSource.Single -> "single-direct"
+                    null -> "none"
+                }
+                Log.w(
+                    "MainActivity",
+                    "stall watchdog: no first frame after 20s source=$sourceKind " +
+                        "state=${playerManager.player.playbackState} " +
+                        "bufferedMs=${playerManager.player.bufferedPosition} " +
+                        "pageUrl=$attemptPageUrl"
+                )
+                Toast.makeText(
+                    this@MainActivity,
+                    "Still loading… no frame yet ($sourceKind)",
+                    Toast.LENGTH_LONG
+                ).show()
             }
         }
     }
@@ -4553,7 +4648,25 @@ class MainActivity : AppCompatActivity() {
             val msg = cause.message?.takeIf { it.isNotBlank() }?.take(60)
             " · ${cause.javaClass.simpleName}${if (msg != null) ": $msg" else ""}"
         }
-        return "code ${error.errorCode} · $name$causePart" + sabrDetailSuffix()
+        return "code ${error.errorCode} · $name$causePart" + sabrDetailSuffix() +
+            // (v1.15.6) The direct tail: first bytes + HTTP status
+            // of the bytes ExoPlayer actually read. Empty for SABR
+            // sources (the probe resets in playSource and a SABR
+            // source never opens here) and for errors before any
+            // open — anything unknown is omitted, never invented.
+            PlayerManager.directProbeSuffix()
+    }
+
+    /** (v1.15.6) True when the cause chain carries the recording
+     *  data source's non-video verdict: the direct URL answered
+     *  with an HTML/JSON error body or an empty response. */
+    private fun isDirectNonVideoError(error: PlaybackException): Boolean {
+        var cause: Throwable? = error
+        while (cause != null) {
+            if (cause is DirectNonVideoBytesException) return true
+            cause = cause.cause
+        }
+        return false
     }
 
     /** (v1.14.3 Stage V, item 59) The SABR tail of the error
