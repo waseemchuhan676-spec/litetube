@@ -2935,6 +2935,12 @@ class MainActivity : AppCompatActivity() {
                                 state.message
                             )
                         } else {
+                            // (v1.15.4, P1-7) A failed search must not
+                            // leave the stale home-feed list on screen
+                            // under the error — clear it so the error
+                            // reads as an error, not as loaded results.
+                            resultsAdapter.submit(emptyList())
+                            showingHomeFeed = false
                             // (v1.15.2, P0-2) Show the real failure
                             // under the generic line, the way the
                             // player error shows its detail — the next
@@ -3003,15 +3009,20 @@ class MainActivity : AppCompatActivity() {
                 // §5: a playlist link asks before queueing anything.
                 offerPlaylistDownload(input)
             } else {
-                // A real search term (not a link or video id): remember it
-                // for the recent-searches list under the search bar.
-                searchHistory.save(input)
                 // Search mode (v1.13.4): hide the chips and shortcuts
                 // so the results get the full screen; the search row
                 // stays pinned and the query stays editable.
                 searchMode = true
                 setSearchChromeHidden(true)
                 repository.search(input)
+                // (v1.15.4, P1-8) Save to history only when the search
+                // succeeded — a failed term must not poison Recent
+                // searches (and the personalised feed that replays it
+                // on every launch). search() has set the state to
+                // Results or Error by the time it returns.
+                if (repository.state.value is VideoState.Results) {
+                    searchHistory.save(input)
+                }
             }
         }
     }

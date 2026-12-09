@@ -228,7 +228,30 @@ class YoutubeRepository {
      */
     private suspend fun fetchSearchItems(query: String, maxResults: Int): List<VideoItem> {
         return withContext(Dispatchers.IO) {
-            val extractor = ServiceList.YouTube.getSearchExtractor(query)
+            // (v1.15.4, P0-1) The fork's YoutubeFilters.evaluateSelectedFilters
+            // throws RuntimeException("we have a problem here") when a search is
+            // built with NO content filter — and the no-arg
+            // getSearchExtractor(query) passes an empty filter list, so every
+            // search died before any network request (the on-screen detail on
+            // v1.15.3 proved it: plain RuntimeException, no HTTP status, no
+            // response parsing involved). Pass the factory's default "all"
+            // content filter explicitly — the exact instance registered in
+            // the fork's contentFilterTypeMap, so the map lookup matches by
+            // identity. Fall back to the no-arg call only if the factory
+            // exposes no filter at all.
+            val extractor = run {
+                val groups = ServiceList.YouTube.getSearchQHFactory()
+                    .getAvailableContentFilter()?.filterGroups.orEmpty()
+                val defaultFilter = groups.flatMap { it.filterItems.asList() }
+                    .firstOrNull { it.name == "all" } // YoutubeFilters.ALL
+                    ?: groups.firstOrNull()?.filterItems?.firstOrNull()
+                if (defaultFilter != null) {
+                    ServiceList.YouTube.getSearchExtractor(
+                        query, listOf(defaultFilter), null)
+                } else {
+                    ServiceList.YouTube.getSearchExtractor(query)
+                }
+            }
             // (v1.15.2, P0-3) Mirror fetchStreamInfo(): one retry of
             // the first page on a transient failure, with the cached
             // poToken invalidated first so the retry mints fresh.
