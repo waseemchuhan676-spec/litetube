@@ -34,16 +34,29 @@ import org.schabi.newpipe.extractor.stream.VideoStream
  * listeners, so the bandwidth meter still hears the delegate
  * directly — and only inspects the first reads of each open; video
  * bytes pass through untouched. SABR never goes through here
- * (SabrDataSource), so the SABR diagnostics are untouched. Only
- * the FIRST open after a reset is recorded: a Merged source opens
- * video then audio, and subtitles ride the same factory — the
- * video's bytes are the ones that matter for a parse failure.
+ * (SabrDataSource), so the SABR diagnostics are untouched.
  * (v1.15.7) The first read can be as short as 3 bytes on a slow
  * connection (`<?x`) — enough to prove "text" but not to name the
- * document (MPD vs error). So the wrapper now accumulates up to 64
+ * document (MPD vs error). So the wrapper now accumulates up to 128
  * bytes across reads and, once the text verdict is conclusive,
  * pulls the rest of the snippet in a bounded read-ahead before
  * throwing, so the overlay can name the document.
+ * (v1.15.8) The guard keys on the OPEN'S URI, not on "first open
+ * after a reset". v1.15.7 proved why: when the guard threw on the
+ * first open, Media3's Loader retried the load internally — a plain
+ * IOException is retryable under DefaultLoadErrorHandlingPolicy,
+ * only ParserException is fatal — and the retry re-opened the same
+ * media URL through this factory WITHOUT any playSource/reset, so
+ * the first-open-only gate left it unguarded and its XML bytes
+ * reached ExoPlayer's sniffing as a 3003 (Guzarish, v1.15.7).
+ * The evidence (first bytes / headline) still records only the
+ * first guarded open — the video half of a Merged source — but the
+ * THROW now runs on every open of a guarded media URL. Subtitle
+ * opens are never guarded (their URIs are not in the set), so a
+ * TTML subtitle can never trip the guard; a DASH manifest URL is
+ * never guarded either (manifests are XML by design — the MPD
+ * branch is dead today, the fork returns "", but the filter
+ * keeps a future revival from breaking).
  */
 private class RecordingDataSource(
     private val delegate: DataSource
@@ -52,16 +65,29 @@ private class RecordingDataSource(
     private var firstReadDone = false
 
     /** (v1.15.7) Bytes accumulated for the diagnostic snippet —
-     *  up to 64, across reads. Only this open's bytes: reset in
+     *  up to 128, across reads. Only this open's bytes: reset in
      *  [open]. */
     private var accCount = 0
-    private val acc = ByteArray(64)
+    private val acc = ByteArray(128)
     /** (v1.15.7) True once this open was chosen as the recorded
-     *  one (the first open after a reset — the video half of a
-     *  Merged source). Later opens (audio, subtitles) pass through
+     *  one (the first guarded open after a reset — the video half
+     *  of a Merged source). Later opens (audio) pass through
      *  without recording, so audio bytes can never overwrite the
-     *  video's evidence. */
+     *  video's evidence. The GUARD does not use this flag any
+     *  more (v1.15.8): it uses [guardThisOpen] instead. */
     private var recordThisOpen = false
+    /** (v1.15.8) True when this open's URI is one of the media
+     *  URLs the current attempt is playing (set by playUrl /
+     *  playMerged). The guard runs on every guarded open —
+     *  including the Media3 Loader's internal retry, which
+     *  re-opens the same URL without a reset. */
+    private var guardThisOpen = false
+    /** (v1.15.8) This open's own response facts, for the guard's
+     *  exception message — the holder's facts belong to the first
+     *  recorded open and may be stale on a retried open. */
+    private var openHttpCode: Int? = null
+    private var openContentType: String? = null
+    private var openHost: String? = null
     /** (v1.15.7) True once the text verdict has been thrown for
      *  this open, so a second read cannot throw twice. */
     private var verdictDone = false
@@ -74,37 +100,54 @@ private class RecordingDataSource(
         firstReadDone = false
         accCount = 0
         verdictDone = false
+        // (v1.15.8) Decide the guard from the URI BEFORE opening:
+        // the Loader's retry re-opens the same media URL, so it
+        // must be guarded even though no reset happened since the
+        // first open. Subtitle URLs are not in the set.
+        guardThisOpen = PlayerManager.isGuardedDirectUri(dataSpec.uri)
         val bytes = delegate.open(dataSpec)
         // Response facts first: the status + content type say more
         // than the URL does, and the overlay reads them from the
-        // holder. Only the first open after a reset is kept.
+        // holder. Only the first guarded open after a reset is kept
+        // as evidence.
         val http = delegate as? HttpDataSource
-        val contentType = delegate.responseHeaders
+        openHttpCode = http?.responseCode
+        openContentType = delegate.responseHeaders
             .entries.firstOrNull { it.key.equals("content-type", ignoreCase = true) }
             ?.value?.firstOrNull()
-        val host = dataSpec.uri.host ?: ""
-        recordThisOpen = PlayerManager.recordDirectOpen(http?.responseCode, contentType, host)
+        openHost = dataSpec.uri.host ?: ""
+        recordThisOpen = guardThisOpen &&
+            PlayerManager.recordDirectOpen(openHttpCode, openContentType, openHost)
         return bytes
     }
 
     override fun read(buffer: ByteArray, offset: Int, readLength: Int): Int {
         val n = delegate.read(buffer, offset, readLength)
-        if (!recordThisOpen || verdictDone) return n
+        // (v1.15.8) The guard runs on EVERY guarded open — a
+        // retried open has guardThisOpen true and recordThisOpen
+        // false, and must still throw instead of passing XML to
+        // ExoPlayer. Recording stays first-guarded-open-only.
+        if (!guardThisOpen || verdictDone) return n
         if (n > 0) {
-            // Accumulate the first 64 bytes for the diagnostic
+            // Accumulate the first 128 bytes for the diagnostic
             // snippet; the holder keeps the longest seen, so the
             // hex/ascii only ever get more complete.
-            val take = minOf(n, 64 - accCount)
+            val take = minOf(n, 128 - accCount)
             if (take > 0) {
                 System.arraycopy(buffer, offset, acc, accCount, take)
                 accCount += take
-                val head = acc.copyOf(accCount)
-                PlayerManager.recordDirectFirstBytes(
-                    DirectStreamProbe.firstBytesHex(head)
-                )
-                PlayerManager.recordDirectFirstBytesAscii(
-                    DirectStreamProbe.asciiSnippet(head)
-                )
+                if (recordThisOpen) {
+                    val head = acc.copyOf(accCount)
+                    PlayerManager.recordDirectFirstBytes(
+                        DirectStreamProbe.firstBytesHex(head)
+                    )
+                    PlayerManager.recordDirectFirstBytesAscii(
+                        DirectStreamProbe.asciiSnippet(head)
+                    )
+                    PlayerManager.recordDirectBodyHeadline(
+                        DirectStreamProbe.xmlHeadline(head)
+                    )
+                }
             }
             firstReadDone = true
             if (DirectStreamProbe.looksLikeText(acc.copyOf(accCount))) {
@@ -120,7 +163,7 @@ private class RecordingDataSource(
             if (accCount == 0) {
                 throw DirectNonVideoBytesException(
                     "direct stream returned empty response " +
-                        "http=${PlayerManager.lastDirectHttpCode}"
+                        "http=$openHttpCode"
                 )
             }
             // Bytes arrived but the stream ended before any parse:
@@ -132,7 +175,7 @@ private class RecordingDataSource(
     }
 
     /**
-     * (v1.15.7) Reads ahead until the 64-byte snippet is full (or
+     * (v1.15.7) Reads ahead until the 128-byte snippet is full (or
      * the stream ends), then throws with the full diagnostic. The
      * text verdict is already conclusive from the first byte, so
      * the bytes consumed here would only have reached ExoPlayer to
@@ -141,34 +184,38 @@ private class RecordingDataSource(
      * we throw with what we have.
      */
     private fun throwNonVideoAfterFill(): Nothing {
-        val tmp = ByteArray(64)
+        val tmp = ByteArray(128)
         var attempts = 0
-        while (accCount < 64 && attempts < 8) {
+        while (accCount < 128 && attempts < 8) {
             attempts++
             val m = try {
-                delegate.read(tmp, 0, minOf(64 - accCount, tmp.size))
+                delegate.read(tmp, 0, minOf(128 - accCount, tmp.size))
             } catch (e: Exception) {
                 break
             }
             if (m <= 0) break
-            val take = minOf(m, 64 - accCount)
+            val take = minOf(m, 128 - accCount)
             System.arraycopy(tmp, 0, acc, accCount, take)
             accCount += take
         }
         val head = acc.copyOf(accCount)
         val hex = DirectStreamProbe.firstBytesHex(head)
         val snippet = DirectStreamProbe.asciiSnippet(head)
-        PlayerManager.recordDirectFirstBytes(hex)
-        PlayerManager.recordDirectFirstBytesAscii(snippet)
+        val headline = DirectStreamProbe.xmlHeadline(head)
+        if (recordThisOpen) {
+            PlayerManager.recordDirectFirstBytes(hex)
+            PlayerManager.recordDirectFirstBytesAscii(snippet)
+            PlayerManager.recordDirectBodyHeadline(headline)
+        }
         Log.w(
             "PlayerManager",
             "direct stream non-video bytes: branch=${PlayerManager.lastDirectBranch} " +
-                "host=${PlayerManager.lastDirectHost} http=${PlayerManager.lastDirectHttpCode} " +
-                "ct=${PlayerManager.lastDirectContentType} firstBytes=$hex body=$snippet"
+                "host=$openHost http=$openHttpCode " +
+                "ct=$openContentType firstBytes=$hex body=$headline"
         )
         throw DirectNonVideoBytesException(
             "direct stream returned non-video bytes: firstBytes=$hex " +
-                "http=${PlayerManager.lastDirectHttpCode}"
+                "http=$openHttpCode"
         )
     }
 
@@ -235,6 +282,13 @@ class PlayerManager(context: Context, okHttpClient: OkHttpClient) {
         @Volatile
         var lastDirectFirstBytesAscii: String? = null
             private set
+        /** (v1.15.8) XML-declaration + root-tag headline of the
+         *  first bytes (see DirectStreamProbe.xmlHeadline) — the
+         *  overlay's `body=` value. Longest wins, like the snippet
+         *  above. */
+        @Volatile
+        var lastDirectBodyHeadline: String? = null
+            private set
         @Volatile
         var lastDirectHttpCode: Int? = null
             private set
@@ -253,18 +307,45 @@ class PlayerManager(context: Context, okHttpClient: OkHttpClient) {
             private set
         @Volatile
         private var directProbeRecorded = false
+        /** (v1.15.8) Media URLs the current attempt is playing —
+         *  set by playUrl / playMerged, cleared by
+         *  resetDirectProbe. The guard keys on this set (see
+         *  RecordingDataSource): the Media3 Loader's internal
+         *  retry re-opens the same media URL without a reset, so
+         *  only a URI check guards it. Subtitle URLs are never in
+         *  the set, so they pass through unguarded. */
+        @Volatile
+        private var guardedDirectUris: Set<String> = emptySet()
 
         /** (v1.15.6) Clear the probe before a new source attempt, so
          *  a later error can never show a previous video's bytes. */
         fun resetDirectProbe() {
             lastDirectFirstBytes = null
             lastDirectFirstBytesAscii = null
+            lastDirectBodyHeadline = null
             lastDirectHttpCode = null
             lastDirectContentType = null
             lastDirectHost = null
             lastDirectBranch = null
             directProbeRecorded = false
+            guardedDirectUris = emptySet()
         }
+
+        /** (v1.15.8) Arm the guard for this attempt's media URLs.
+         *  A DASH manifest URL is never guarded: manifests are XML
+         *  by design, and guarding one would throw on every DASH
+         *  open. (The MPD branch is dead today — the fork returns
+         *  "" — this is insurance for a future revival.) */
+        fun setGuardedDirectUris(uris: List<String>) {
+            guardedDirectUris = uris
+                .filter { !it.endsWith(".mpd", ignoreCase = true) }
+                .toSet()
+        }
+
+        /** (v1.15.8) True when [uri] is one of this attempt's
+         *  guarded media URLs. */
+        fun isGuardedDirectUri(uri: Uri): Boolean =
+            guardedDirectUris.contains(uri.toString())
 
         /** (v1.15.6) Record the response facts of the first open
          *  after a reset; later opens (audio half, subtitles) are
@@ -297,25 +378,42 @@ class PlayerManager(context: Context, okHttpClient: OkHttpClient) {
             if (cur == null || ascii.length > cur.length) lastDirectFirstBytesAscii = ascii
         }
 
+        /** (v1.15.8) Record the XML headline; longest wins, same
+         *  as the snippet above. */
+        fun recordDirectBodyHeadline(headline: String?) {
+            if (headline == null) return
+            val cur = lastDirectBodyHeadline
+            if (cur == null || headline.length > cur.length) lastDirectBodyHeadline = headline
+        }
+
         /** (v1.15.7) Record which direct branch selected the URL. */
         fun recordDirectBranch(branch: String?) {
             lastDirectBranch = branch
         }
 
         /** (v1.15.6) The direct tail of the error detail line, e.g.
-         *  ` firstBytes=0000001866747970 http=200` — only the facts
-         *  actually recorded, never invented. Empty when nothing
-         *  was recorded (SABR sources never open here). (v1.15.7)
-         *  Also the host, the branch and the body snippet, so the
-         *  overlay names the document (MPD vs error). */
+         *  ` body=<?xml version="1.0"?><errors> firstBytes=0000001866747970
+         *  http=200` — only the facts actually recorded, never
+         *  invented. Empty when nothing was recorded (SABR sources
+         *  never open here). (v1.15.7) Also the host, the branch
+         *  and the body snippet, so the overlay names the document
+         *  (MPD vs error). (v1.15.8) The body headline LEADS: on
+         *  v1.15.7 the tail (host/branch/body) fell outside the
+         *  screenshot's visible area, so the most diagnostic fact
+         *  now comes first; the content type is cut at ';' (the
+         *  "; charset=UTF-8" tail is noise); the raw 48-char ASCII
+         *  snippet is no longer shown — the headline supersedes it
+         *  (it stays recorded for the log line). */
         fun directProbeSuffix(): String {
             val parts = StringBuilder()
+            if (lastDirectBodyHeadline != null) parts.append(" body=$lastDirectBodyHeadline")
             if (lastDirectFirstBytes != null) parts.append(" firstBytes=$lastDirectFirstBytes")
             if (lastDirectHttpCode != null) parts.append(" http=$lastDirectHttpCode")
-            if (lastDirectContentType != null) parts.append(" ct=$lastDirectContentType")
+            if (lastDirectContentType != null) {
+                parts.append(" ct=${lastDirectContentType.substringBefore(';').trim()}")
+            }
             if (lastDirectHost != null) parts.append(" host=$lastDirectHost")
             if (lastDirectBranch != null) parts.append(" branch=$lastDirectBranch")
-            if (lastDirectFirstBytesAscii != null) parts.append(" body=$lastDirectFirstBytesAscii")
             return parts.toString()
         }
 
@@ -405,6 +503,12 @@ class PlayerManager(context: Context, okHttpClient: OkHttpClient) {
         positionMs: Long,
         playWhenReady: Boolean
     ) {
+        // (v1.15.8) Arm the guard for this URL. No reset here:
+        // playSource resets first and records the branch before
+        // calling this, and a reset here would wipe the branch.
+        // The ladder's direct playUrl calls (360p fallback,
+        // local-file retry) reset explicitly at their own sites.
+        PlayerManager.setGuardedDirectUris(listOf(url))
         val mediaItem = MediaItem.Builder()
             .setUri(url)
             .setSubtitleConfigurations(subtitles)
@@ -431,6 +535,11 @@ class PlayerManager(context: Context, okHttpClient: OkHttpClient) {
         positionMs: Long = 0,
         playWhenReady: Boolean = true
     ) {
+        // (v1.15.8) Arm the guard for both halves. No reset here,
+        // same reason as playUrl: playSource resets and records
+        // the branch first; the ladder's direct playMerged calls
+        // (merged downgrade, AVC fallback) reset at their sites.
+        PlayerManager.setGuardedDirectUris(listOf(video.url, audio.url))
         val videoItem = MediaItem.Builder()
             .setUri(video.url)
             .setMimeType(QualitySelector.videoMimeType(QualitySelector.videoExtension(video)))
@@ -488,6 +597,11 @@ class PlayerManager(context: Context, okHttpClient: OkHttpClient) {
             TAG,
             "playSabr: videoId=${manifest.videoId} audioOnly=$audioOnly videoFormats=$videoFormats audioFormats=$audioFormats"
         )
+        // (v1.15.8) No guarded URIs here: SABR video never opens
+        // through the recording data source, and the subtitles
+        // merged below must pass through unguarded. playSource
+        // already reset the probe (clearing any guarded set) for
+        // this attempt.
         val mediaItem = MediaItem.Builder()
             .setUri("https://www.youtube.com/watch?v=${manifest.videoId}")
             .build()

@@ -115,4 +115,41 @@ class DirectStreamProbeTest {
         assertEquals(48, DirectStreamProbe.asciiSnippet(bytes).length)
         assertEquals("", DirectStreamProbe.asciiSnippet(byteArrayOf()))
     }
+
+    @Test
+    fun `xmlHeadline names googlevideo error document`() {
+        val bytes = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><errors><error><domain>usageLimits</domain>".toByteArray(Charsets.US_ASCII)
+        assertEquals(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?><errors>",
+            DirectStreamProbe.xmlHeadline(bytes)
+        )
+    }
+
+    @Test
+    fun `xmlHeadline names MPD manifest`() {
+        val bytes = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><MPD xmlns=\"urn:mpeg:dash:schema:mpd:2011\" ".toByteArray(Charsets.US_ASCII)
+        assertEquals(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?><MPD>",
+            DirectStreamProbe.xmlHeadline(bytes)
+        )
+    }
+
+    @Test
+    fun `xmlHeadline names single Error root tag`() {
+        val bytes = "<?xml version=\"1.0\"?><Error><Code>Forbidden</Code></Error>".toByteArray(Charsets.US_ASCII)
+        assertEquals(
+            "<?xml version=\"1.0\"?><Error>",
+            DirectStreamProbe.xmlHeadline(bytes)
+        )
+    }
+
+    @Test
+    fun `xmlHeadline falls back to first chars without declaration`() {
+        val bytes = "<html><head><title>Error</title></head>".toByteArray(Charsets.US_ASCII)
+        assertEquals(
+            "<html><head><title>Error</title></head>",
+            DirectStreamProbe.xmlHeadline(bytes)
+        )
+        assertEquals("", DirectStreamProbe.xmlHeadline(byteArrayOf()))
+    }
 }

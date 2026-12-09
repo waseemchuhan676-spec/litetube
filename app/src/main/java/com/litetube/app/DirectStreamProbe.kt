@@ -24,12 +24,31 @@ object DirectStreamProbe {
      *  reads as text — `<?xml version="1.0" ...?><MPD` vs an error
      *  document — while binary bytes stay visible as dots. Capped
      *  at [max] bytes; the recording data source accumulates up to
-     *  64 so the snippet names the document instead of only "<?x". */
+     *  128 so the snippet names the document instead of only "<?x". */
     fun asciiSnippet(bytes: ByteArray, max: Int = 48): String =
         bytes.take(max).joinToString("") { b ->
             val c = b.toInt() and 0xFF
             if (c in 0x20..0x7E) c.toChar().toString() else "."
         }
+
+    /** Headline of a text error body (v1.15.8): the XML declaration
+     *  up to the first "?>" plus the root opening tag — `<?xml
+     *  version="1.0" encoding="UTF-8"?><errors>` vs `...?><MPD`
+     *  vs `...?><tt` — so the overlay names the document instead
+     *  of only proving "<?xml". Falls back to the first 64
+     *  printable chars when there is no XML declaration (HTML /
+     *  JSON error). Capped at [max] chars so the overlay stays
+     *  readable; the full snippet stays in the log line. */
+    fun xmlHeadline(bytes: ByteArray, max: Int = 128): String {
+        val text = asciiSnippet(bytes, max)
+        if (!text.startsWith("<?xml")) return text.take(64)
+        val declEnd = text.indexOf("?>")
+        if (declEnd < 0) return text.take(64)
+        val after = text.substring(declEnd + 2)
+        val tagEnd = after.indexOf('>')
+        if (tagEnd < 0) return text.substring(0, declEnd + 2)
+        return text.substring(0, declEnd + 2) + after.substring(0, tagEnd + 1)
+    }
 
     /** True when [bytes] start like a video container: an MP4 box
      *  (`ftyp` / `moov` / `moof` / `mdat` / `styp` at offset 4), a

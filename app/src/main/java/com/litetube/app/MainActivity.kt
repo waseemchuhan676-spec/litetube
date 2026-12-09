@@ -404,6 +404,13 @@ class MainActivity : AppCompatActivity() {
      *  per-video budget as the flags above; reset in playBestStream
      *  when the video changes. */
     private var playerTriedResolveOnNonVideo = false
+    /** (v1.15.8) One alternate-progressive-itag attempt per video,
+     *  on the FINAL direct-parse failure (after the one-shot
+     *  re-resolve): the Guzarish XML came back even from fresh
+     *  URLs, so the fault may be itag-specific. Auto + Single
+     *  only. Same per-video budget as the flags above; reset in
+     *  playBestStream when the video changes. */
+    private var playerTriedAltProgressiveItag = false
     /** (v1.15.7) Why the direct-parse SABR fallback missed, for
      *  the overlay: set when sabrSourceFor returns null on a
      *  direct parse failure, cleared on every fresh source
@@ -724,6 +731,11 @@ class MainActivity : AppCompatActivity() {
                     hidePlayerError()
                     val position = playerManager.player.currentPosition
                     val wasPlaying = playerManager.player.isPlaying
+                    // (v1.15.8) This call bypasses playSource: reset
+                    // the probe here, or the new attempt shows the
+                    // failed attempt's bytes and its retry opens
+                    // unguarded.
+                    PlayerManager.resetDirectProbe()
                     playerManager.playUrl(
                         fallback, listOfNotNull(currentSubtitle),
                         position, wasPlaying
@@ -749,6 +761,9 @@ class MainActivity : AppCompatActivity() {
                     hidePlayerError()
                     val position = playerManager.player.currentPosition
                     val wasPlaying = playerManager.player.isPlaying
+                    // (v1.15.8) Bypasses playSource: reset the probe
+                    // here (see the 360p fallback above).
+                    PlayerManager.resetDirectProbe()
                     playerManager.playMerged(
                         downgrade.video, downgrade.audio,
                         listOfNotNull(currentSubtitle), position, wasPlaying
@@ -777,6 +792,9 @@ class MainActivity : AppCompatActivity() {
                     hidePlayerError()
                     val position = playerManager.player.currentPosition
                     val wasPlaying = playerManager.player.isPlaying
+                    // (v1.15.8) Bypasses playSource: reset the probe
+                    // here (see the 360p fallback above).
+                    PlayerManager.resetDirectProbe()
                     playerManager.playMerged(
                         avcPair.video, avcPair.audio,
                         listOfNotNull(currentSubtitle), position, wasPlaying
@@ -811,6 +829,40 @@ class MainActivity : AppCompatActivity() {
                     if (currentStreams != null && playerReady) retryCurrentVideo()
                 }
             } else {
+                // (v1.15.8) Last direct recovery, before the overlay:
+                // one DIFFERENT progressive itag from the (fresh)
+                // set. The Guzarish XML came back even after the
+                // one-shot re-resolve, so a stale URL is not the
+                // cause — but the fault may be itag-specific (the
+                // fork's Reel fallback usually carries both itag 18
+                // and 22). Auto + Single only, once per video.
+                // A different CLIENT is deliberately not attempted
+                // here: the client is global state set once in
+                // YoutubeRepository, and the Reel fallback already
+                // IS the alternate-client path — if both its itags
+                // return XML, the overlay below names the document
+                // (body=) so the next step is fork-side, with
+                // evidence, instead of another blind retry.
+                val altUrl = if (directParseFailure && !playerTriedAltProgressiveItag &&
+                    streams != null && playerReady &&
+                    currentPlaybackSource is PlaybackSource.Single &&
+                    currentQuality == PlaybackQuality.Auto
+                ) {
+                    alternateProgressiveUrl(streams, currentPlaybackUrl)
+                } else null
+                if (altUrl != null) {
+                    playerTriedAltProgressiveItag = true
+                    Log.i("MainActivity", "onPlayerError: alternate progressive itag")
+                    hidePlayerError()
+                    val position = playerManager.player.currentPosition
+                    val wasPlaying = playerManager.player.isPlaying
+                    playSource(
+                        PlaybackSource.Single(altUrl), listOfNotNull(currentSubtitle),
+                        position, wasPlaying
+                    )
+                    PlayerManager.recordDirectBranch("auto/progressive-alt")
+                    return
+                }
                 showPlayerError(
                     getString(R.string.player_error_playback),
                     playerErrorDetail(error)
@@ -1069,6 +1121,9 @@ class MainActivity : AppCompatActivity() {
             // (v1.15.7) The manual retry restores the non-video
             // budgets too, on the same reasoning.
             playerTriedResolveOnNonVideo = false
+            // (v1.15.8) The manual retry restores the alternate-itag
+            // budget too, on the same reasoning.
+            playerTriedAltProgressiveItag = false
             lastDirectSabrMissReason = null
             Log.i("MainActivity", "player Retry: recovery budgets reset")
             retryCurrentVideo()
@@ -1320,6 +1375,9 @@ class MainActivity : AppCompatActivity() {
         hideRelatedSection()
         // First video: build the player now (v1.13.2, Issue 1).
         ensurePlayerManager()
+        // (v1.15.8) Bypasses playSource: reset the probe here, so a
+        // local file is guarded like any direct URL.
+        PlayerManager.resetDirectProbe()
         playerManager.playUrl(uriString)
     }
 
@@ -3855,6 +3913,9 @@ class MainActivity : AppCompatActivity() {
             // (v1.15.7) A new video clears the non-video re-resolve
             // with it.
             playerTriedResolveOnNonVideo = false
+            // (v1.15.8) A new video clears the alternate-itag
+            // attempt with it.
+            playerTriedAltProgressiveItag = false
             sabrExcludedCodecs.clear()
             sabrInitialCapApplied = false
             // (v1.14.3 Stage IV, item 47) A new video is a fresh
@@ -4097,6 +4158,18 @@ class MainActivity : AppCompatActivity() {
         // branch above missed them. Only after the SABR source
         // returned null, so it can never replace a working SABR path.
         return if (quality == PlaybackQuality.Auto) directVideoOnlyFallback(streams) else null
+    }
+
+    /** (v1.15.8) Best progressive stream ≤1080p whose URL is not
+     *  [excludeUrl] — the alternate itag for the last direct
+     *  recovery in onPlayerError. Uses QualitySelector.selectVideo
+     *  on the filtered list, so the pick follows the same
+     *  "tallest ≤1080p" rule as playbackSourceFor's Auto branch.
+     *  Null when the set holds no other progressive stream (a
+     *  single-itag set cannot recover this way). */
+    private fun alternateProgressiveUrl(streams: StreamSet, excludeUrl: String?): String? {
+        val others = streams.videoStreams.filter { it.url != excludeUrl }
+        return QualitySelector.selectVideo(others, DownloadQuality.P1080)?.stream?.url
     }
 
     /** (v1.14.3 Stage IV, item 47 step 4) The direct-URL branches
@@ -4718,6 +4791,14 @@ class MainActivity : AppCompatActivity() {
     private fun playerErrorDetail(error: PlaybackException): String {
         val name = PlaybackException.getErrorCodeName(error.errorCode)
             .removePrefix("ERROR_CODE_").lowercase()
+        // (v1.15.7) Why the direct-parse SABR fallback missed, when
+        // it did: the fork resolves SABR-or-direct, never both.
+        // Computed first here (v1.15.8): a direct-parse failure
+        // drops the cause message below, so the body headline fits
+        // in the visible area.
+        val directParseFailure = error.errorCode ==
+            PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED ||
+            isDirectNonVideoError(error)
         val cause = error.cause
         val causePart = if (cause == null) "" else if (cause is DirectNonVideoBytesException) {
             // (v1.15.7) The guard's message repeats facts the direct
@@ -4726,15 +4807,18 @@ class MainActivity : AppCompatActivity() {
             // screenshot ("...firstBytes=3c3f78 ht"). Name the class
             // only; the full message stays in the logcat cause chain.
             " · DirectNonVideoBytesException"
+        } else if (directParseFailure) {
+            // (v1.15.8) A 3003's cause message is the same generic
+            // text every time ("None of the available extractors
+            // (FlvExtractor, FlacExtracto...") — it eats ~90 chars
+            // of the visible area and says nothing the body
+            // headline doesn't. Name the class only; the full
+            // message stays in the logcat cause chain.
+            " · ${cause.javaClass.simpleName}"
         } else {
             val msg = cause.message?.takeIf { it.isNotBlank() }?.take(60)
             " · ${cause.javaClass.simpleName}${if (msg != null) ": $msg" else ""}"
         }
-        // (v1.15.7) Why the direct-parse SABR fallback missed, when
-        // it did: the fork resolves SABR-or-direct, never both.
-        val directParseFailure = error.errorCode ==
-            PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED ||
-            isDirectNonVideoError(error)
         val missPart = if (directParseFailure && lastDirectSabrMissReason != null) {
             " · no SABR: $lastDirectSabrMissReason"
         } else ""
@@ -5049,6 +5133,9 @@ class MainActivity : AppCompatActivity() {
         val url = streams.pageUrl
         if (url.startsWith("content://") || url.startsWith("file://")) {
             ensurePlayerManager()
+            // (v1.15.8) Bypasses playSource: reset the probe here,
+            // so a local file is guarded like any direct URL.
+            PlayerManager.resetDirectProbe()
             playerManager.playUrl(url)
             return
         }
