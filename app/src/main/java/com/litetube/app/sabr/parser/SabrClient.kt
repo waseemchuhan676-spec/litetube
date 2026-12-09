@@ -216,12 +216,19 @@ data class Segment(
  * algorithm name and the last served segment sequence only — no
  * token, no URL, no media bytes. Every field is nullable: absent
  * means unknown, never invented.
+ * (v1.15.5) [firstBytes] is the first 8 bytes (hex) of the last
+ * segment handed to the player, [segmentBytes] its byte count, and
+ * [declaredCompression] the compression flag the server declared —
+ * so a code 3003 screenshot shows what the player actually got.
  */
 data class SabrDebugInfo(
     val videoItag: Int?,
     val audioItag: Int?,
     val compression: String?,
     val lastSegmentSequence: Long?,
+    val firstBytes: String? = null,
+    val segmentBytes: Int? = null,
+    val declaredCompression: String? = null,
 )
 
 /**
@@ -344,6 +351,9 @@ class SabrClient private constructor(
         lastSelectedAudioItag = null
         lastSegmentCompression = null
         lastSegmentSequence = null
+        lastSegmentFirstBytes = null
+        lastSegmentBytes = null
+        lastSegmentDeclaredCompression = null
         // LiteTube's PoTokenGenerator returns the cached token as a String
         // ("" when there is none or it expired); upstream's PoTokenResult
         // carried the same raw string as streamingDataPoToken.
@@ -1413,15 +1423,26 @@ class SabrClient private constructor(
             Log.e(TAG, "maybeDecompress: failed for itag=${segment.header.itag} seq=${segment.sequenceNumber} algorithm=$algorithm compressed=${compressed.size}", e)
             throw e
         }
+        // (v1.15.5) Snapshot the bytes actually handed to the player
+        // (after any decompression) for the error overlay + debug
+        // line: first-bytes hex, size, and the flag the server
+        // declared. The last segment wins; reset per session in init.
+        val finalBytes = decompressed ?: compressed
+        lastSegmentFirstBytes = finalBytes.take(8)
+            .joinToString("") { "%02x".format(it.toInt() and 0xFF) }
+        lastSegmentBytes = finalBytes.size
+        lastSegmentDeclaredCompression = algorithm.name.lowercase()
         // (v1.14.3 Stage V, item 59) Record the effective segment
         // compression for the debug snapshot: the header algorithm,
-        // except a flag-unset segment that actually gunzipped (the
-        // gzip-magic sniff) and a flag-unset passthrough (genuinely
-        // uncompressed). A flagged algorithm that failed to
-        // decompress but passed through on container magic still
-        // reports the flag — that is what the server said it was.
+        // except a flag-unset segment that actually decompressed via
+        // a sniff (gzip magic or brotli-sniff) and a flag-unset
+        // passthrough (genuinely uncompressed). A flagged algorithm
+        // that failed to decompress but passed through on container
+        // magic still reports the flag — that is what the server
+        // said it was.
         lastSegmentCompression = when {
-            decompressed != null && algorithm == CompressionType.UNKNOWN -> "gzip-sniffed"
+            decompressed != null && algorithm == CompressionType.UNKNOWN ->
+                if (hasGzipMagic(compressed)) "gzip-sniffed" else "brotli-sniffed"
             algorithm == CompressionType.UNKNOWN -> "none"
             else -> algorithm.name.lowercase()
         }
@@ -1431,11 +1452,18 @@ class SabrClient private constructor(
             // a container (see maybeDecompressData).
             if (algorithm != CompressionType.UNKNOWN) {
                 Log.w(TAG, "maybeDecompress: itag=${segment.header.itag} seq=${segment.sequenceNumber} algorithm=$algorithm decompression failed, passing through raw bytes (container magic present)")
+            } else if (!startsWithSegmentMagic(compressed)) {
+                // (v1.15.5) The brotli sniff ran on these bytes and
+                // found nothing: they go to the player raw and will
+                // likely fail with code 3003. Log the first bytes so
+                // the next phone test (or logcat) can name them.
+                Log.w(TAG, "maybeDecompress: itag=${segment.header.itag} seq=${segment.sequenceNumber} init=${segment.header.isInitSeg} compression flag unset, not gzip, brotli-sniff failed, passing through raw bytes=${compressed.size} firstBytes=$lastSegmentFirstBytes")
             }
             return null
         }
         if (algorithm == CompressionType.UNKNOWN) {
-            Log.i(TAG, "maybeDecompress: itag=${segment.header.itag} seq=${segment.sequenceNumber} init=${segment.header.isInitSeg} compression flag unset but gzip magic present, gunzipped compressed=${compressed.size} -> decompressed=${decompressed.size}")
+            val sniff = if (hasGzipMagic(compressed)) "gzip magic present, gunzipped" else "brotli-sniffed"
+            Log.i(TAG, "maybeDecompress: itag=${segment.header.itag} seq=${segment.sequenceNumber} init=${segment.header.isInitSeg} compression flag unset but $sniff compressed=${compressed.size} -> decompressed=${decompressed.size}")
         } else {
             Log.i(TAG, "maybeDecompress: itag=${segment.header.itag} seq=${segment.sequenceNumber} init=${segment.header.isInitSeg} algorithm=$algorithm compressed=${compressed.size} -> decompressed=${decompressed.size}")
         }
@@ -1573,6 +1601,16 @@ class SabrClient private constructor(
         var lastSegmentCompression: String? = null
         @Volatile
         var lastSegmentSequence: Long? = null
+        /** (v1.15.5) First 8 bytes (hex), byte count and declared
+         *  compression flag of the last segment handed to the player
+         *  — the code 3003 diagnosis for the overlay detail line.
+         *  Written in maybeDecompressSegment, reset in init. */
+        @Volatile
+        var lastSegmentFirstBytes: String? = null
+        @Volatile
+        var lastSegmentBytes: Int? = null
+        @Volatile
+        var lastSegmentDeclaredCompression: String? = null
 
         /**
          * The current debug snapshot, or null when nothing has been
@@ -1583,7 +1621,10 @@ class SabrClient private constructor(
             val video = lastSelectedVideoItag
             val audio = lastSelectedAudioItag
             if (video == null && audio == null) return null
-            return SabrDebugInfo(video, audio, lastSegmentCompression, lastSegmentSequence)
+            return SabrDebugInfo(
+                video, audio, lastSegmentCompression, lastSegmentSequence,
+                lastSegmentFirstBytes, lastSegmentBytes, lastSegmentDeclaredCompression
+            )
         }
     }
 }

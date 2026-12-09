@@ -21,6 +21,82 @@ internal fun hasGzipMagic(bytes: ByteArray): Boolean =
     bytes.size >= 2 && bytes[0] == 0x1F.toByte() && bytes[1] == 0x8B.toByte()
 
 /**
+ * (v1.15.5) True when [bytes] start like a real segment the player
+ * can already use — broader than [startsWithContainerMagic], which
+ * only recognises init segments. Init segments start with an MP4
+ * `ftyp` box or a WebM EBML header (`1A 45 DF A3`); media segments
+ * start with an MP4 `moof`/`styp`/`moov` box or a WebM Cluster
+ * (`1F 43 B6 75`). A segment starting with any of these is already
+ * playable bytes and must never be fed to the brotli sniffer.
+ */
+internal fun startsWithSegmentMagic(bytes: ByteArray): Boolean {
+    if (bytes.size >= 4 &&
+        ((bytes[0] == 0x1A.toByte() && bytes[1] == 0x45.toByte() &&
+            bytes[2] == 0xDF.toByte() && bytes[3] == 0xA3.toByte()) ||
+            (bytes[0] == 0x1F.toByte() && bytes[1] == 0x43.toByte() &&
+                bytes[2] == 0xB6.toByte() && bytes[3] == 0x75.toByte()))
+    ) return true
+    return boxTypeIs(bytes, "ftyp") || boxTypeIs(bytes, "moof") ||
+        boxTypeIs(bytes, "styp") || boxTypeIs(bytes, "moov")
+}
+
+private fun boxTypeIs(bytes: ByteArray, type: String): Boolean =
+    bytes.size >= 8 &&
+        bytes[4] == type[0].code.toByte() && bytes[5] == type[1].code.toByte() &&
+        bytes[6] == type[2].code.toByte() && bytes[7] == type[3].code.toByte()
+
+/**
+ * (v1.15.5) Cap on brotli-sniff output: one segment is a few MB at
+ * most, so a decompression that expands past this is corrupt input,
+ * not a video — abort instead of ballooning memory.
+ */
+internal const val MAX_BROTLI_SNIFF_OUTPUT_BYTES = 64 * 1024 * 1024
+
+/**
+ * (v1.15.5) Brotli-decodes [bytes], or null when the input is not a
+ * valid brotli stream or the output would exceed [maxBytes]. Never
+ * throws — the sniffer treats any failure as "not brotli".
+ */
+internal fun brotliBytesCapped(bytes: ByteArray, maxBytes: Int = MAX_BROTLI_SNIFF_OUTPUT_BYTES): ByteArray? {
+    return try {
+        val output = ByteArrayOutputStream()
+        BrotliInputStream(ByteArrayInputStream(bytes)).use { input ->
+            val buffer = ByteArray(8192)
+            var read: Int
+            var total = 0
+            while (input.read(buffer).also { read = it } != -1) {
+                total += read
+                if (total > maxBytes) return null
+                output.write(buffer, 0, read)
+            }
+        }
+        output.toByteArray()
+    } catch (e: IOException) {
+        null
+    }
+}
+
+/**
+ * (v1.15.5) Brotli-sniff fallback for UNKNOWN-compression segments.
+ * Brotli has no magic, so an unflagged brotli segment cannot be
+ * detected by sniffing — except by trying: decode it and accept the
+ * result ONLY when it starts like a real segment
+ * ([startsWithSegmentMagic]). Returns the decoded bytes, or null
+ * when the input already looks like a segment, is not brotli, or
+ * decodes to something that is not a segment. Never throws; null
+ * means "pass the original bytes through", exactly as before.
+ */
+internal fun tryBrotliSniffFallback(bytes: ByteArray): ByteArray? {
+    if (bytes.isEmpty() || startsWithSegmentMagic(bytes)) return null
+    val decoded = try {
+        brotliBytesCapped(bytes)
+    } catch (e: Exception) {
+        null
+    } ?: return null
+    return if (startsWithSegmentMagic(decoded)) decoded else null
+}
+
+/**
  * True when [bytes] already look like a playable container: an MP4
  * `ftyp` box (bytes 4..7) or an EBML/WebM header (`1A 45 DF A3`).
  * Used for the item-12 fallback: decompression failure only falls back
@@ -75,13 +151,15 @@ internal fun brotliBytes(bytes: ByteArray): ByteArray {
  * null when the segment must pass through raw (the caller keeps the
  * original bytes).
  *
- * Behaviour (v1.14.2 round-2 fix + Stage I item 12):
+ * Behaviour (v1.14.2 round-2 fix + Stage I item 12 + v1.15.5
+ * brotli-sniff):
  * - `UNKNOWN` (flag unset): sniff the gzip magic `1F 8B` FIRST — a
  *   segment the server compressed without setting the flag is still
  *   gunzipped (the caller logs `compression flag unset but gzip magic
- *   present`). Brotli has no magic, so an unflagged brotli segment
- *   cannot be detected — documented limit. Anything else passes
- *   through byte-identical.
+ *   present`). Otherwise try the brotli sniff
+ *   ([tryBrotliSniffFallback]): decode and accept only when the
+ *   result starts like a real segment. Anything else passes through
+ *   byte-identical.
  * - `GZIP` / `BROTLI`: decompress; on failure fall back to the raw
  *   bytes ONLY when they start with a container signature
  *   ([startsWithContainerMagic]), otherwise rethrow — never feed
@@ -96,7 +174,10 @@ internal fun brotliBytes(bytes: ByteArray): ByteArray {
 internal fun maybeDecompressData(algorithm: CompressionType, compressed: ByteArray): ByteArray? {
     if (algorithm == CompressionType.UNKNOWN) {
         if (hasGzipMagic(compressed)) return gunzipBytes(compressed)
-        return null
+        // (v1.15.5) Unflagged brotli has no magic — try the sniff:
+        // decode and accept only when the result is a real segment.
+        // Anything else passes through byte-identical, as before.
+        return tryBrotliSniffFallback(compressed)
     }
     return when (algorithm) {
         CompressionType.GZIP -> decompressOrPassthroughRaw(compressed, ::gunzipBytes)

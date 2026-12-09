@@ -401,6 +401,11 @@ class MainActivity : AppCompatActivity() {
      *  no SABR source was attempted. Set by sabrSourceFor, read by
      *  playBestStream's no-source branch. */
     private var sabrSourceFailureReason: String? = null
+    /** (v1.15.5) True when the source currently playing came from
+     *  the direct-video-only fallback ([directVideoOnlyFallback]),
+     *  so the error detail line and the debug line can name the path
+     *  that actually played. Reset per video in playBestStream. */
+    private var directVideoOnlyFallbackUsed = false
     /** (v1.14.3 Stage IV, item 47) True once the current playback
      *  attempt has rendered its first frame. A SABR LOAD failure
      *  before this is a start-up failure (re-resolve once with a
@@ -3758,6 +3763,10 @@ class MainActivity : AppCompatActivity() {
         // (v1.15.3, P1-6) A fresh source attempt clears the previous
         // SABR failure reason; sabrSourceFor sets it when it fails.
         sabrSourceFailureReason = null
+        // (v1.15.5) A fresh source attempt clears the direct
+        // video-only fallback marker; directVideoOnlyFallback sets
+        // it when it builds a pair.
+        directVideoOnlyFallbackUsed = false
         val source = playbackSourceFor(PlaybackQuality.Auto, streams)
         if (source == null) {
             // (v1.13.13) Show the stream counts so a phone test proves
@@ -3766,11 +3775,21 @@ class MainActivity : AppCompatActivity() {
             // (v1.15.3, P1-6) Append the SABR failure reason when
             // there is one, so the overlay names the cause instead of
             // only the counts.
+            // (v1.15.5) When the set carried direct video-only
+            // streams but no pair could be built (no direct audio, or
+            // no height in range), say so — otherwise the overlay
+            // shows video=0 with no hint that video existed in
+            // another list.
+            val directVideoOnlyCount = streams.streamInfo?.videoOnlyStreams
+                ?.count { it.deliveryMethod != DeliveryMethod.SABR && !it.url.isNullOrBlank() } ?: 0
+            val directVideoOnlyNote =
+                if (directVideoOnlyCount > 0) " · direct video-only=$directVideoOnlyCount (no pair)" else ""
             showPlayerError(
                 getString(R.string.player_error_playback),
                 getString(R.string.player_error_detail_no_stream) +
                     " (video=${streams.videoStreams.size} audio=${streams.audioStreams.size}${if (streams.sabrVideoCount + streams.sabrAudioCount > 0) " sabr" else ""})" +
-                    (sabrSourceFailureReason?.let { " · $it" } ?: "")
+                    (sabrSourceFailureReason?.let { " · $it" } ?: "") +
+                    directVideoOnlyNote
             )
             return
         }
@@ -3872,7 +3891,11 @@ class MainActivity : AppCompatActivity() {
      *  (v1.14.0) The direct-URL branches run first and are unchanged;
      *  the SABR branch runs only when every one of them yields null —
      *  i.e. a SABR-only StreamSet, where every stream's URL is null.
-     *  Direct URLs therefore keep working exactly as before. */
+     *  Direct URLs therefore keep working exactly as before.
+     *  (v1.15.5) Auto only: when the SABR source also returns null,
+     *  the direct-video-only fallback ([directVideoOnlyFallback])
+     *  runs last — a set whose video lives only in
+     *  StreamInfo.videoOnlyStreams still plays. */
     private fun playbackSourceFor(quality: PlaybackQuality, streams: StreamSet): PlaybackSource? {
         val direct: PlaybackSource? = when (quality) {
             PlaybackQuality.Auto ->
@@ -3895,7 +3918,15 @@ class MainActivity : AppCompatActivity() {
                     ?.let { PlaybackSource.Single(it) }
         }
         if (direct != null) return direct
-        return sabrSourceFor(streams, audioOnly = quality == PlaybackQuality.AudioOnly)
+        val sabr = sabrSourceFor(streams, audioOnly = quality == PlaybackQuality.AudioOnly)
+        if (sabr != null) return sabr
+        // (v1.15.5) Direct-video-only fallback, Auto only: the fork
+        // can return video as direct DASH video-only streams (+
+        // direct audio) with zero SABR streams — mergeSabrVideoOnly
+        // deliberately excludes them from videoStreams, so every
+        // branch above missed them. Only after the SABR source
+        // returned null, so it can never replace a working SABR path.
+        return if (quality == PlaybackQuality.Auto) directVideoOnlyFallback(streams) else null
     }
 
     /** (v1.14.3 Stage IV, item 47 step 4) The direct-URL branches
@@ -3919,6 +3950,10 @@ class MainActivity : AppCompatActivity() {
                 ?: QualitySelector.selectMergedPair(streams.videoStreams, streams.audioStreams)
                     ?.let { PlaybackSource.Merged(it.video, it.audio) }
                 ?: streams.videoStreams.firstOrNull()?.url?.let { PlaybackSource.Single(it) }
+                // (v1.15.5) Same direct-video-only fallback as
+                // playbackSourceFor: after a SABR failure, a mixed set
+                // may still hold a direct video-only pair.
+                ?: directVideoOnlyFallback(streams)
         is PlaybackQuality.Progressive ->
             QualitySelector.selectVideo(
                 streams.videoStreams,
@@ -3930,6 +3965,34 @@ class MainActivity : AppCompatActivity() {
                 .firstOrNull()?.url
                 ?: streams.audioStreams.firstOrNull()?.url)
                 ?.let { PlaybackSource.Single(it) }
+    }
+
+    /**
+     * (v1.15.5) Direct-video-only fallback (Clyde/GNN shape): build a
+     * merged video+audio pair from the set's raw
+     * [StreamInfo.videoOnlyStreams] — the direct DASH video-only
+     * streams mergeSabrVideoOnly deliberately excludes from
+     * [StreamSet.videoStreams]. Only called after the direct branches
+     * and the SABR source both returned null, so it can never replace
+     * a working path. Returns null when there is no direct video-only
+     * stream with a URL, or no direct audio stream to pair it with
+     * ([QualitySelector.selectMergedPair] requires both URLs).
+     * Sets [directVideoOnlyFallbackUsed] so the error detail line
+     * and the debug line can name the path that played.
+     */
+    private fun directVideoOnlyFallback(streams: StreamSet): PlaybackSource.Merged? {
+        val info = streams.streamInfo ?: return null
+        val videoOnly = info.videoOnlyStreams.filter {
+            it.deliveryMethod != DeliveryMethod.SABR && !it.url.isNullOrBlank()
+        }
+        if (videoOnly.isEmpty()) return null
+        val pair = QualitySelector.selectMergedPair(videoOnly, streams.audioStreams) ?: return null
+        Log.i(
+            "MainActivity",
+            "directVideoOnlyFallback: using direct video-only itag=${pair.video.itag} (${pair.video.resolution}) + audio itag=${pair.audio.itag} for ${streams.pageUrl}"
+        )
+        directVideoOnlyFallbackUsed = true
+        return PlaybackSource.Merged(pair.video, pair.audio)
     }
 
     /** (v1.14.0) The SABR source for [streams], or null when the set
@@ -4500,12 +4563,24 @@ class MainActivity : AppCompatActivity() {
      *  invented. No new always-on overlay: this rides the existing
      *  detail line, which only shows on an error. */
     private fun sabrDetailSuffix(): String {
+        // (v1.15.5) The direct-video-only fallback is not a SABR
+        // source: name the path so a later error screenshot proves
+        // which path was playing when it failed.
+        if (currentPlaybackSource is PlaybackSource.Merged && directVideoOnlyFallbackUsed) {
+            return " · direct video-only"
+        }
         if (currentPlaybackSource !is PlaybackSource.Sabr) return ""
         val info = SabrClient.lastDebugInfo() ?: return ""
         val parts = StringBuilder(" · sabr")
         if (info.videoItag != null) parts.append(" itag=${info.videoItag}")
         if (info.audioItag != null) parts.append(" audioItag=${info.audioItag}")
         if (info.compression != null) parts.append(" compression=${info.compression}")
+        // (v1.15.5) What the player actually got: first bytes, size
+        // and the flag the server declared — the code 3003 diagnosis
+        // on the screenshot itself.
+        if (info.firstBytes != null) parts.append(" firstBytes=${info.firstBytes}")
+        if (info.segmentBytes != null) parts.append(" segBytes=${info.segmentBytes}")
+        if (info.declaredCompression != null) parts.append(" declared=${info.declaredCompression}")
         // (v1.15.3, P1-5) Codecs excluded after a decoder failure, so
         // an error screenshot shows the fallback that was tried.
         if (sabrExcludedCodecs.isNotEmpty()) parts.append(" exclCodec=${sabrExcludedCodecs.joinToString(",")}")
@@ -4527,10 +4602,17 @@ class MainActivity : AppCompatActivity() {
      *  token, which is always known. Null when the current source
      *  is not SABR or nothing has been selected yet. */
     private fun sabrDebugLine(): String? {
-        val source = currentPlaybackSource as? PlaybackSource.Sabr ?: return null
+        val source = currentPlaybackSource
+        // (v1.15.5) The direct-video-only fallback has no SABR
+        // snapshot: report its pair instead, so a long-press proves
+        // the path that played.
+        if (source is PlaybackSource.Merged && directVideoOnlyFallbackUsed) {
+            return "direct video-only · video itag ${source.video.itag} ${source.video.resolution} · audio itag ${source.audio.itag}" + RemoteConfig.diagnosticsSuffix()
+        }
+        val sabrSource = source as? PlaybackSource.Sabr ?: return null
         val info = SabrClient.lastDebugInfo() ?: return null
         val videoItag = info.videoItag ?: return null
-        val videoRep = source.manifest.adaptationSets
+        val videoRep = sabrSource.manifest.adaptationSets
             .flatMap { it.representations }
             .filterNotNull()
             .firstOrNull { it.sabrFormat.itag == videoItag }
