@@ -211,6 +211,14 @@
     <string name="player_subtitles_off">Off</string>
     <string name="player_pip">Picture in picture</string>
     <string name="player_retry">Retry</string>
+    <!-- Copy diagnostics (v1.15.10): the persisted playback
+         snapshot, copied + shared from the error overlay and
+         Settings. -->
+    <string name="player_copy_diagnostics">Copy diagnostics</string>
+    <string name="settings_diagnostics">Copy diagnostics</string>
+    <string name="share_diagnostics">Share diagnostics</string>
+    <string name="diagnostics_copied">Diagnostics copied — share or paste them to send</string>
+    <string name="diagnostics_none">No playback diagnostics yet</string>
     <string name="player_error_playback">Playback error. Check your connection and try again.</string>
     <!-- Diagnostic detail under the playback error (v1.13.11): shown
          when the resolver produced no playable stream at all. -->

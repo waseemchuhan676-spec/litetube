@@ -69,6 +69,7 @@ import androidx.recyclerview.widget.RecyclerView
 import androidx.work.WorkManager
 import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.litetube.app.sabr.manifest.SabrManifest
+import com.litetube.app.sabr.parser.PlaybackDiagnostics
 import com.litetube.app.sabr.parser.SabrClient
 import com.litetube.app.sabr.parser.SabrHttpException
 import com.litetube.app.sabr.parser.SabrProbe
@@ -536,6 +537,18 @@ class MainActivity : AppCompatActivity() {
             // playing: the overlay's last branch alone cannot show
             // how the ladder got there.
             trail("err:${error.errorCode}:${if (currentPlaybackSource is PlaybackSource.Sabr) "sabr" else "direct"}")
+            // (v1.15.10) Diagnostics: persist the error with the
+            // trail, so the copy-diagnostics button reports this
+            // failure even after the ladder rebuilds the source.
+            // The cause message is capped: a 3003's is the same
+            // generic extractor text every time.
+            val causeMsg = error.cause?.message?.takeIf { it.isNotBlank() }?.take(120)
+            PlaybackDiagnostics.recordError(
+                error.errorCode,
+                PlaybackException.getErrorCodeName(error.errorCode),
+                (error.cause?.javaClass?.simpleName ?: "") +
+                    (causeMsg?.let { ": $it" } ?: "")
+            )
             // (v1.14.0) SABR session errors FIRST, before the URL
             // fallbacks: a SABR source has no URL, so every lookup
             // below returns null and the once-per-video URL flags
@@ -1164,6 +1177,11 @@ class MainActivity : AppCompatActivity() {
             lastDirectSabrMissReason = null
             Log.i("MainActivity", "player Retry: recovery budgets reset")
             retryCurrentVideo()
+        }
+        // (v1.15.10) Copy diagnostics: the persisted snapshot for
+        // this failure, copied + shared — same text as Settings.
+        findViewById<Button>(R.id.playerDiagnosticsButton).setOnClickListener {
+            sharePlaybackDiagnostics()
         }
         endScreenOverlay = findViewById(R.id.endScreenOverlay)
         upNextTitle = findViewById(R.id.upNextTitle)
@@ -3656,6 +3674,16 @@ class MainActivity : AppCompatActivity() {
         startActivity(Intent.createChooser(intent, getString(R.string.share_video)))
     }
 
+    /** (v1.15.10) Copy the persisted playback diagnostics and open
+     *  the share sheet — same text as the Settings button. When
+     *  nothing was ever recorded, say so instead of opening an
+     *  empty share sheet. */
+    private fun sharePlaybackDiagnostics() {
+        if (!PlaybackDiagnostics.copyAndShare(this)) {
+            Toast.makeText(this, R.string.diagnostics_none, Toast.LENGTH_SHORT).show()
+        }
+    }
+
     /**
      * The one download path, shared by the quality sheet (player arrow,
      * card download icon, row ⋮ menu): legacy-storage permission first,
@@ -3967,6 +3995,13 @@ class MainActivity : AppCompatActivity() {
             clearTrackSizeConstraints()
         }
         lastPlayedPageUrl = streams.pageUrl
+        // (v1.15.10) Diagnostics: the new video owns the persisted
+        // snapshot — title + id up front, so a later error names
+        // the video even if no segment was ever recorded.
+        PlaybackDiagnostics.recordVideo(
+            WatchHistory.extractVideoId(streams.pageUrl).ifBlank { null },
+            streams.title
+        )
         hidePlayerError()
         hideEndScreen()
         // (v1.15.3, P1-6) A fresh source attempt clears the previous
@@ -4100,6 +4135,9 @@ class MainActivity : AppCompatActivity() {
         PlayerManager.recordDirectBranch(branch)
         // (v1.15.9) Trail the source that was actually played.
         trail("play:$branch")
+        // (v1.15.10) Diagnostics: the branch that played, persisted
+        // with the attempt.
+        PlaybackDiagnostics.recordBranch(branch)
         stallWatchdogJob?.cancel()
         when (source) {
             is PlaybackSource.Single -> {
@@ -4122,6 +4160,10 @@ class MainActivity : AppCompatActivity() {
                     audioOnly = source.audioOnly
                 )
                 currentPlaybackUrl = "sabr:${source.manifest.videoId}"
+                // (v1.15.10) Diagnostics: the manifest's video id
+                // (the title was recorded in playBestStream; a blank
+                // title here must not overwrite it).
+                PlaybackDiagnostics.recordVideo(source.manifest.videoId, null)
                 currentPlaybackSource = source
                 setVideoTrackDisabled(source.audioOnly)
                 // (v1.14.3 Stage V, item 59) A fresh SABR source
@@ -4306,6 +4348,30 @@ class MainActivity : AppCompatActivity() {
      *  filtering — is a null source too: never build a player on an
      *  empty adaptation set. */
     @OptIn(UnstableApi::class)
+    /** (v1.15.10) Compact manifest representation list for the
+     *  diagnostics snapshot, e.g. "video itag=137 1080p
+     *  avc1.640028, video itag=136 720p avc1.4d401f, audio
+     *  itag=140 mp4a.40.2" — the itag/codec side of the H1
+     *  init/manifest mismatch test. */
+    private fun manifestRepSummary(manifest: SabrManifest): String {
+        val parts = mutableListOf<String>()
+        for (set in manifest.adaptationSets) {
+            val kind = when (set.type) {
+                C.TRACK_TYPE_VIDEO -> "video"
+                C.TRACK_TYPE_AUDIO -> "audio"
+                else -> "other"
+            }
+            for (rep in set.representations) {
+                val r = rep ?: continue
+                val f = r.format
+                parts += "$kind itag=${r.sabrFormat.itag}" +
+                    (f.height.takeIf { it > 0 }?.let { " ${it}p" } ?: "") +
+                    (f.codecs?.takeIf { it.isNotBlank() }?.let { " $it" } ?: "")
+            }
+        }
+        return parts.joinToString(", ")
+    }
+
     private fun sabrSourceFor(streams: StreamSet, audioOnly: Boolean = false): PlaybackSource.Sabr? {
         // (v1.14.3 Stage IV, item 56 / D6, amended v1.15.3 P1-2)
         // True live streams are excluded from SABR — no DVR support
@@ -4362,6 +4428,10 @@ class MainActivity : AppCompatActivity() {
             sabrSourceFailureReason = "video has no playable audio track"
             return null
         }
+        // (v1.15.10) Diagnostics: the manifest representation list
+        // is the H1 (init/manifest mismatch) evidence — record it
+        // with the video, before the source is played.
+        PlaybackDiagnostics.recordManifestReps(manifestRepSummary(manifest))
         return PlaybackSource.Sabr(manifest, audioOnly)
     }
 
@@ -4849,6 +4919,10 @@ class MainActivity : AppCompatActivity() {
         playbackAttemptTrail += entry
         if (playbackAttemptTrail.size > 8) playbackAttemptTrail.removeAt(0)
         Log.i("MainActivity", "attemptTrail: ${playbackAttemptTrail.joinToString(">")}")
+        // (v1.15.10) Diagnostics: the full trail is persisted with
+        // every entry, so the copy button shows the whole ladder —
+        // not just the last 4 the overlay fits.
+        PlaybackDiagnostics.recordTrail(playbackAttemptTrail.joinToString(">"))
     }
 
     /** (v1.15.9) The trail tail of the error detail line: the last

@@ -16,6 +16,7 @@ import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.SwitchCompat
 import androidx.lifecycle.lifecycleScope
+import com.litetube.app.sabr.parser.PlaybackDiagnostics
 import kotlinx.coroutines.launch
 
 /**
@@ -109,6 +110,16 @@ class SettingsActivity : AppCompatActivity() {
                 // No browser at all on this device (rare, some TV boxes):
                 // say so instead of crashing.
                 Toast.makeText(this, R.string.settings_no_browser, Toast.LENGTH_SHORT).show()
+            }
+        }
+
+        // (v1.15.10) Copy diagnostics: the persisted playback
+        // snapshot (same text as the error overlay's button) —
+        // copied to the clipboard and shared, so the user can send
+        // it on WhatsApp without opening a video first.
+        findViewById<Button>(R.id.diagnosticsButton).setOnClickListener {
+            if (!PlaybackDiagnostics.copyAndShare(this)) {
+                Toast.makeText(this, R.string.diagnostics_none, Toast.LENGTH_SHORT).show()
             }
         }
     }

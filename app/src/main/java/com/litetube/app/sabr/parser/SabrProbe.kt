@@ -72,11 +72,17 @@ object SabrProbe {
         declaredCompression = null
         segmentIsInit = null
         refusedNonMedia = false
+        // (v1.15.10) Persist the cleared probe too: a new attempt
+        // must not show the previous video's facts in the
+        // diagnostics file — the fresh attempt's facts fill it in
+        // as they are recorded below.
+        PlaybackDiagnostics.persist()
     }
 
     fun recordSelectedItags(video: Int?, audio: Int?) {
         videoItag = video
         audioItag = audio
+        PlaybackDiagnostics.persist()
     }
 
     fun recordSegment(
@@ -93,15 +99,21 @@ object SabrProbe {
         segmentBytes = bytes
         declaredCompression = declared
         segmentIsInit = isInit
+        // (v1.15.10) Persist on every update: the diagnostics file
+        // is the record the copy button reads, and a later client
+        // rebuild must never wipe it.
+        PlaybackDiagnostics.persist()
     }
 
     fun recordFirstBytes(hex: String?) {
         if (hex.isNullOrBlank()) return
         val cur = firstBytes
         if (cur == null || hex.length > cur.length) firstBytes = hex
+        PlaybackDiagnostics.persist()
     }
 
     fun recordRefusedNonMedia() {
         refusedNonMedia = true
+        PlaybackDiagnostics.persist()
     }
 }

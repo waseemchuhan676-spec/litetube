@@ -1,6 +1,7 @@
 package com.litetube.app
 
 import android.app.Application
+import com.litetube.app.sabr.parser.PlaybackDiagnostics
 
 /**
  * Application-scoped update manager (see the update hub GUIDE.md, Part 4).
@@ -31,6 +32,10 @@ class LiteTubeApp : Application() {
     override fun onCreate() {
         super.onCreate()
         instance = this
+        // (v1.15.10) Diagnostics storage first: the persisted
+        // playback snapshot needs filesDir before any probe update
+        // can write it.
+        PlaybackDiagnostics.init(this)
         updateManager = UpdateManager(
             context = this,
             updateJsonUrl = "https://littletube.vercel.app/update.json",
