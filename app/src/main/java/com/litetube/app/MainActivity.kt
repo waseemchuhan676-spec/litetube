@@ -4138,6 +4138,13 @@ class MainActivity : AppCompatActivity() {
         // (v1.15.10) Diagnostics: the branch that played, persisted
         // with the attempt.
         PlaybackDiagnostics.recordBranch(branch)
+        // (v1.15.11) Diagnostics: how many subtitle sources were
+        // merged into this attempt. Every caller passes
+        // listOfNotNull(currentSubtitle), so this is 0 when
+        // subtitles are off and 1 when one is merged — it decides
+        // whether a subtitle child source was even in play when
+        // the attempt fails.
+        PlaybackDiagnostics.recordSubtitleMerged(subtitles.size)
         stallWatchdogJob?.cancel()
         when (source) {
             is PlaybackSource.Single -> {

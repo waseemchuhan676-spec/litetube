@@ -55,6 +55,7 @@ import com.litetube.app.sabr.manifest.Representation
 import com.litetube.app.sabr.manifest.SabrManifest
 import com.litetube.app.sabr.parser.PlaybackRequest
 import com.litetube.app.sabr.parser.SabrClient
+import com.litetube.app.sabr.parser.SabrProbe
 import java.time.Instant
 import kotlin.math.abs
 
@@ -232,6 +233,11 @@ class DefaultSabrChunkSource(
         queue: List<MediaChunk>,
         out: ChunkHolder,
     ) {
+        // (v1.15.11) Diagnostics: chunk loading started at all —
+        // recorded BEFORE the fatalError early-return, so a failure
+        // that never reaches selectFormat is visible in the
+        // diagnostics instead of an empty probe.
+        SabrProbe.recordChunkSourceCalled()
         if (fatalError != null) {
             return
         }

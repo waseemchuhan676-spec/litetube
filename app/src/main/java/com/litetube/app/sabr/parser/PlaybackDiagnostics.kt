@@ -16,6 +16,9 @@
  * (first bytes hex, sizes, compression, init flag, guard refusal),
  * the manifest representation list, the attempt trail, the branch
  * that played, app + config versions, Android version, timestamp.
+ * (v1.15.11) Plus three path markers: merged subtitle count,
+ * chunk-source entry, and open() attempt — so the next capture
+ * shows WHERE a failure lives, not just that it happened.
  * NO token, NO URL, NO media bytes, NO account info, NO user data.
  * No network, no analytics, no new permissions.
  */
@@ -72,6 +75,13 @@ object PlaybackDiagnostics {
     @Volatile
     var trail: String? = null
         private set
+    /** (v1.15.11) How many subtitle sources were merged into the
+     *  current attempt (0 when subtitles are off) — recorded in
+     *  playSource, so a failing attempt shows whether a subtitle
+     *  child source was even in play. */
+    @Volatile
+    var subtitleCount: Int? = null
+        private set
     @Volatile
     var lastUpdatedMs: Long = 0L
         private set
@@ -111,10 +121,17 @@ object PlaybackDiagnostics {
         persist()
     }
 
+    fun recordSubtitleMerged(count: Int) {
+        subtitleCount = count
+        persist()
+    }
+
     /** True when any playback fact has been recorded at all. */
     fun hasAnything(): Boolean = videoId != null || videoTitle != null ||
         manifestReps != null || branch != null || lastErrorCode != null ||
-        trail != null || SabrProbe.videoItag != null ||
+        trail != null || subtitleCount != null ||
+        SabrProbe.chunkSourceCalled || SabrProbe.openAttemptItag != null ||
+        SabrProbe.videoItag != null ||
         SabrProbe.audioItag != null || SabrProbe.firstBytes != null
 
     /** The full diagnostics text, built from the in-memory fields
@@ -135,6 +152,7 @@ object PlaybackDiagnostics {
         out.appendLine("time: $time")
         out.appendLine("video: ${videoTitle ?: "unknown"} (id=${videoId ?: "unknown"})")
         out.appendLine("branch: ${branch ?: "unknown"}")
+        out.appendLine("subs: ${subtitleCount ?: "unknown"}")
         out.appendLine("trail: ${trail?.takeIf { it.isNotBlank() } ?: "none"}")
         if (lastErrorCode != null) {
             out.appendLine(
@@ -158,6 +176,14 @@ object PlaybackDiagnostics {
         if (SabrProbe.segmentBytes != null) sabr.append(" segBytes=${SabrProbe.segmentBytes}")
         if (SabrProbe.segmentIsInit == true) sabr.append(" init=true")
         if (SabrProbe.refusedNonMedia) sabr.append(" refused=non-media")
+        // (v1.15.11) Path markers: did chunk loading start at all,
+        // and was an open() attempted — shown only when they fired,
+        // so their absence stays readable as "never reached".
+        if (SabrProbe.chunkSourceCalled) sabr.append(" chunkSource=true")
+        if (SabrProbe.openAttemptItag != null) {
+            sabr.append(" openItag=${SabrProbe.openAttemptItag}")
+            if (SabrProbe.openAttemptSeq != null) sabr.append(" openSeq=${SabrProbe.openAttemptSeq}")
+        }
         out.appendLine(if (sabr.length > "sabr:".length) sabr.toString() else "sabr: no facts recorded")
         out.appendLine("manifest: ${manifestReps?.takeIf { it.isNotBlank() } ?: "none"}")
         return out.toString().trimEnd()

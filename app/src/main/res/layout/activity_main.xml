@@ -600,49 +600,69 @@
 
                 <!-- Playback error overlay (v1.13.3): a dead stream shows
                      this with a Retry button instead of a black player.
-                     Clickable so taps do not reach the player beneath it. -->
+                     Clickable so taps do not reach the player beneath it.
+                     (v1.15.11) The content is in a ScrollView: the
+                     player frame is only 220dp tall and a long error
+                     (3003 + trail) plus two buttons is taller, so the
+                     old centred column pushed both buttons below the
+                     visible area — on v1.15.10 the user saw only the
+                     error text and the ×, no Retry, no diagnostics
+                     button. fillViewport keeps short errors centred;
+                     long errors scroll to the buttons. -->
                 <LinearLayout
                     android:id="@+id/playerErrorOverlay"
                     android:layout_width="match_parent"
                     android:layout_height="match_parent"
                     android:background="#CC000000"
                     android:clickable="true"
-                    android:gravity="center"
                     android:orientation="vertical"
-                    android:padding="16dp"
                     android:visibility="gone">
 
-                    <TextView
-                        android:id="@+id/playerErrorText"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:focusable="false"
-                        android:gravity="center"
-                        android:text="@string/player_error_playback"
-                        android:textColor="@color/lt_surface"
-                        android:textSize="15sp" />
+                    <ScrollView
+                        android:layout_width="match_parent"
+                        android:layout_height="match_parent"
+                        android:fillViewport="true">
 
-                    <Button
-                        android:id="@+id/playerRetryButton"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="12dp"
-                        android:focusable="true"
-                        android:focusableInTouchMode="true"
-                        android:text="@string/player_retry" />
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="match_parent"
+                            android:gravity="center"
+                            android:orientation="vertical"
+                            android:padding="16dp">
 
-                    <!-- Copy diagnostics (v1.15.10): copies the
-                         persisted playback snapshot and opens the
-                         share sheet, so a failing play can be
-                         reported without logcat. -->
-                    <Button
-                        android:id="@+id/playerDiagnosticsButton"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="8dp"
-                        android:focusable="true"
-                        android:focusableInTouchMode="true"
-                        android:text="@string/player_copy_diagnostics" />
+                            <TextView
+                                android:id="@+id/playerErrorText"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:focusable="false"
+                                android:gravity="center"
+                                android:text="@string/player_error_playback"
+                                android:textColor="@color/lt_surface"
+                                android:textSize="15sp" />
+
+                            <Button
+                                android:id="@+id/playerRetryButton"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="12dp"
+                                android:focusable="true"
+                                android:focusableInTouchMode="true"
+                                android:text="@string/player_retry" />
+
+                            <!-- Copy diagnostics (v1.15.10): copies the
+                                 persisted playback snapshot and opens the
+                                 share sheet, so a failing play can be
+                                 reported without logcat. -->
+                            <Button
+                                android:id="@+id/playerDiagnosticsButton"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="8dp"
+                                android:focusable="true"
+                                android:focusableInTouchMode="true"
+                                android:text="@string/player_copy_diagnostics" />
+                        </LinearLayout>
+                    </ScrollView>
                 </LinearLayout>
 
                 <!-- End screen (v1.13.3): when a video ends, the next

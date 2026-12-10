@@ -59,6 +59,22 @@ object SabrProbe {
     @Volatile
     var refusedNonMedia: Boolean = false
         private set
+    /** (v1.15.11) True once DefaultSabrChunkSource.getNextChunk has
+     *  been entered for the current attempt — recorded BEFORE the
+     *  fatalError early-return, so a failure that never reaches
+     *  selectFormat is visible instead of an empty probe. */
+    @Volatile
+    var chunkSourceCalled: Boolean = false
+        private set
+    /** (v1.15.11) The itag/sequence of the last SabrDataSource.open()
+     *  attempt — recorded BEFORE getNextSegment, so a failure
+     *  between selectFormat and open() is visible. */
+    @Volatile
+    var openAttemptItag: Int? = null
+        private set
+    @Volatile
+    var openAttemptSeq: Long? = null
+        private set
 
     /** A new source attempt owns a fresh probe: called from
      *  MainActivity.playSource, next to resetDirectProbe. */
@@ -72,6 +88,11 @@ object SabrProbe {
         declaredCompression = null
         segmentIsInit = null
         refusedNonMedia = false
+        // (v1.15.11) Same for the path markers: a new attempt owns
+        // fresh "did loading start at all" facts.
+        chunkSourceCalled = false
+        openAttemptItag = null
+        openAttemptSeq = null
         // (v1.15.10) Persist the cleared probe too: a new attempt
         // must not show the previous video's facts in the
         // diagnostics file — the fresh attempt's facts fill it in
@@ -114,6 +135,22 @@ object SabrProbe {
 
     fun recordRefusedNonMedia() {
         refusedNonMedia = true
+        PlaybackDiagnostics.persist()
+    }
+
+    /** (v1.15.11) Chunk loading started: called at the top of
+     *  DefaultSabrChunkSource.getNextChunk, before the fatalError
+     *  early-return. */
+    fun recordChunkSourceCalled() {
+        chunkSourceCalled = true
+        PlaybackDiagnostics.persist()
+    }
+
+    /** (v1.15.11) A SabrDataSource.open() was attempted for this
+     *  itag/sequence: called before getNextSegment. */
+    fun recordOpenAttempt(itag: Int?, seq: Long?) {
+        openAttemptItag = itag
+        openAttemptSeq = seq
         PlaybackDiagnostics.persist()
     }
 }

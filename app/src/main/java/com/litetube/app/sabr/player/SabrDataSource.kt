@@ -49,6 +49,11 @@ class SabrDataSource(
 
         transferInitializing(dataSpec)
         transferStarted(dataSpec)
+        // (v1.15.11) Diagnostics: an open() was attempted for this
+        // itag/sequence — recorded BEFORE getNextSegment, so a
+        // failure between selectFormat and open() is visible in
+        // the diagnostics instead of an empty probe.
+        SabrProbe.recordOpenAttempt(playbackRequest.format.itag, playbackRequest.segment)
         val segment = try {
             sabrClient.getNextSegment(playbackRequest)
         } catch (e: Exception) {
