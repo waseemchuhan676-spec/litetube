@@ -254,9 +254,10 @@ class PlayerManager(context: Context, private val okHttpClientForSubtitles: OkHt
      *  (v1.15.6) Both factories go through the recording wrapper, so
      *  a Single and a Merged direct source get the same first-bytes
      *  capture and non-video guard. */
+    @OptIn(UnstableApi::class)
     private val mediaSourceFactory = DefaultMediaSourceFactory(
         recordingDataSourceFactory(okHttpClientForSubtitles)
-    )
+    ).setLoadErrorHandlingPolicy(attestationLoadErrorPolicy())
 
     /** One shared player factory (v1.13.0, §1): the Activity player
      *  and the background service must sound identical, so both build
@@ -433,6 +434,39 @@ class PlayerManager(context: Context, private val okHttpClientForSubtitles: OkHt
                 )
             }
 
+        /** (v1.15.14) Attestation refusal is fatal for this SABR
+         *  session: no loader retries, no track fallback (247 -> 278
+         *  on-device) delaying the error — it must reach
+         *  onPlayerError at once so the direct-client fallback
+         *  fires. All other errors keep defaults. */
+        @OptIn(UnstableApi::class)
+        fun attestationLoadErrorPolicy(): LoadErrorHandlingPolicy =
+            object : DefaultLoadErrorHandlingPolicy() {
+                override fun getRetryDelayMsFor(
+                    loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo
+                ): Long =
+                    if (isAttestation(loadErrorInfo.exception)) C.TIME_UNSET
+                    else super.getRetryDelayMsFor(loadErrorInfo)
+
+                override fun getFallbackSelectionFor(
+                    fallbackOptions: LoadErrorHandlingPolicy.FallbackOptions,
+                    loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo
+                ): LoadErrorHandlingPolicy.FallbackSelection? =
+                    if (isAttestation(loadErrorInfo.exception)) null
+                    else super.getFallbackSelectionFor(fallbackOptions, loadErrorInfo)
+
+                private fun isAttestation(e: Throwable?): Boolean {
+                    var cause = e
+                    while (cause != null) {
+                        if (cause.message?.contains("Attestation required") == true) {
+                            return true
+                        }
+                        cause = cause.cause
+                    }
+                    return false
+                }
+            }
+
         /** [trackSelector] is only used by the background service
          *  (§1), which disables the video renderer for audio-only. */
         @OptIn(UnstableApi::class)
@@ -456,37 +490,15 @@ class PlayerManager(context: Context, private val okHttpClientForSubtitles: OkHt
                 .build()
             val builder = ExoPlayer.Builder(context)
                 .setLoadControl(loadControl)
-                // (v1.15.14) Attestation refusal is fatal for this
-                // SABR session: no loader retries, no track fallback
-                // (247 -> 278 on-device) delaying the error — it must
-                // reach onPlayerError at once so the direct-client
-                // fallback fires. All other errors keep defaults.
-                .setLoadErrorHandlingPolicy(object : DefaultLoadErrorHandlingPolicy() {
-                    override fun getRetryDelayMsFor(
-                        loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo
-                    ): Long =
-                        if (isAttestation(loadErrorInfo.exception)) C.TIME_UNSET
-                        else super.getRetryDelayMsFor(loadErrorInfo)
-
-                    override fun getFallbackSelectionFor(
-                        fallbackOptions: LoadErrorHandlingPolicy.FallbackOptions,
-                        loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo
-                    ): LoadErrorHandlingPolicy.FallbackSelection? =
-                        if (isAttestation(loadErrorInfo.exception)) null
-                        else super.getFallbackSelectionFor(fallbackOptions, loadErrorInfo)
-
-                    private fun isAttestation(e: Throwable?): Boolean {
-                        var cause = e
-                        while (cause != null) {
-                            if (cause.message?.contains("Attestation required") == true) {
-                                return true
-                            }
-                            cause = cause.cause
-                        }
-                        return false
-                    }
-                })
-                .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+                // (v1.15.14) Media3 1.3.1: LoadErrorHandlingPolicy
+                // lives on MediaSource.Factory, NOT ExoPlayer.Builder
+                // (CI #70 unresolved reference). SABR sources bypass
+                // this factory (setMediaSource in playSabr), so the
+                // same policy is set on SabrMediaSource.Factory there.
+                .setMediaSourceFactory(
+                    DefaultMediaSourceFactory(dataSourceFactory)
+                        .setLoadErrorHandlingPolicy(attestationLoadErrorPolicy())
+                )
             if (trackSelector != null) builder.setTrackSelector(trackSelector)
             val player = builder.build()
             // No wake mode here (v1.13.8): setWakeMode must run on the
@@ -640,7 +652,12 @@ class PlayerManager(context: Context, private val okHttpClientForSubtitles: OkHt
         val mediaItem = MediaItem.Builder()
             .setUri("https://www.youtube.com/watch?v=${manifest.videoId}")
             .build()
-        val sabrSource = SabrMediaSource.Factory(manifest).createMediaSource(mediaItem)
+        // (v1.15.14) Policy on the SABR factory itself: this source
+        // is handed to setMediaSource(), so the player's
+        // DefaultMediaSourceFactory policy never sees its errors.
+        val sabrSource = SabrMediaSource.Factory(manifest)
+            .setLoadErrorHandlingPolicy(attestationLoadErrorPolicy())
+            .createMediaSource(mediaItem)
         val source: MediaSource = if (subtitles.isEmpty()) {
             sabrSource
         } else {
