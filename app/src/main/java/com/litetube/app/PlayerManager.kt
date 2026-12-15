@@ -16,6 +16,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.MergingMediaSource
+import androidx.media3.exoplayer.source.SingleSampleMediaSource
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.ui.PlayerView
 import com.litetube.app.sabr.manifest.SabrManifest
@@ -239,9 +240,9 @@ private class RecordingDataSource(
  * WebView in the app is PoTokenWebView (Phase 1), which mints poTokens
  * headlessly and never renders video.
  */
-class PlayerManager(context: Context, okHttpClient: OkHttpClient) {
+class PlayerManager(context: Context, private val okHttpClientForSubtitles: OkHttpClient) {
 
-    val player: ExoPlayer = createPlayer(context, okHttpClient)
+    val player: ExoPlayer = createPlayer(context, okHttpClientForSubtitles)
 
     /** Media-source factory for merged playback (v1.13.11): the
      *  player built by createPlayer() keeps its own factory for
@@ -252,7 +253,7 @@ class PlayerManager(context: Context, okHttpClient: OkHttpClient) {
      *  a Single and a Merged direct source get the same first-bytes
      *  capture and non-video guard. */
     private val mediaSourceFactory = DefaultMediaSourceFactory(
-        recordingDataSourceFactory(okHttpClient)
+        recordingDataSourceFactory(okHttpClientForSubtitles)
     )
 
     /** One shared player factory (v1.13.0, §1): the Activity player
@@ -610,12 +611,27 @@ class PlayerManager(context: Context, okHttpClient: OkHttpClient) {
         val source: MediaSource = if (subtitles.isEmpty()) {
             sabrSource
         } else {
+            // (v1.15.12) Subtitles MUST ride as SingleSampleMediaSource,
+            // never as a DefaultMediaSourceFactory item with the VTT
+            // mime on the MediaItem: that builds a ProgressiveMediaSource
+            // which sniffs the subtitle text with the container
+            // extractors and dies with 3003
+            // (UnrecognizedInputFormatException) before SABR chunk
+            // loading ever starts — Guzarish v1.15.11 diagnostics:
+            // branch=sabr, subs=1, probe completely empty (no
+            // chunkSource/openItag), error 3003. SingleSampleMediaSource
+            // is Media3's side-loaded subtitle source: it parses the
+            // sample with the subtitle parser named by the
+            // configuration's mime type, no container sniffing.
+            val subtitleFactory = SingleSampleMediaSource.Factory(
+                recordingDataSourceFactory(okHttpClientForSubtitles)
+            )
             val subtitleSources = subtitles.map { subtitle ->
                 val subtitleItem = MediaItem.Builder()
                     .setUri(subtitle.uri)
-                    .setMimeType(subtitle.mimeType)
+                    .setSubtitleConfigurations(listOf(subtitle))
                     .build()
-                mediaSourceFactory.createMediaSource(subtitleItem)
+                subtitleFactory.createMediaSource(subtitleItem, C.TIME_UNSET)
             }
             MergingMediaSource(sabrSource, *subtitleSources.toTypedArray())
         }

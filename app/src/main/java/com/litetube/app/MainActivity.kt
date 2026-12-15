@@ -397,6 +397,11 @@ class MainActivity : AppCompatActivity() {
      *  per-video budget as the flags above; reset in playBestStream
      *  when the video changes. */
     private var playerTriedSabrAfterDirectFail = false
+    /** (v1.15.12) One subtitle-off SABR retry per video: a merged
+     *  subtitle source must never kill playback (Guzarish v1.15.11:
+     *  subs=1, SABR probe empty, 3003 from the subtitle child's
+     *  container sniffing). Same per-video budget as above. */
+    private var playerTriedSabrNoSubtitles = false
     /** (v1.15.9) Per-video attempt trail: compact branch
      *  transitions + reasons, so the error overlay shows the WHOLE
      *  ladder — not only the last branch. On v1.15.8 Guzarish
@@ -603,6 +608,27 @@ class MainActivity : AppCompatActivity() {
                         }
                         return
                     }
+                }
+                // (v1.15.12) Subtitle child failure FIRST: when a
+                // subtitle was merged and the SABR probe is empty
+                // (chunk loading never started), the 3003 came from
+                // the subtitle source, not SABR. Retry the same SABR
+                // source without subtitles before spending refresh /
+                // low-quality budgets on the wrong culprit.
+                if (!playerTriedSabrNoSubtitles && currentSubtitle != null &&
+                    !SabrProbe.chunkSourceCalled
+                ) {
+                    playerTriedSabrNoSubtitles = true
+                    trail("sabr:${kind}>nosubs")
+                    Log.i("MainActivity", "onPlayerError: SABR retry without subtitles (probe empty, subs merged)")
+                    hidePlayerError()
+                    val position = playerManager.player.currentPosition
+                    val wasPlaying = playerManager.player.isPlaying
+                    playSource(
+                        currentPlaybackSource!!, emptyList(), position, wasPlaying
+                    )
+                    applyQualityTrackConstraints(currentQuality)
+                    return
                 }
                 if (!playerTriedSabrRefresh &&
                     (kind == SabrFailureKind.ATTESTATION ||
@@ -3975,6 +4001,7 @@ class MainActivity : AppCompatActivity() {
             // (v1.15.6) A new video clears the direct-parse SABR
             // retry with it.
             playerTriedSabrAfterDirectFail = false
+            playerTriedSabrNoSubtitles = false
             // (v1.15.7) A new video clears the non-video re-resolve
             // with it.
             playerTriedResolveOnNonVideo = false
