@@ -626,12 +626,12 @@ class PlayerManager(context: Context, private val okHttpClientForSubtitles: OkHt
             val subtitleFactory = SingleSampleMediaSource.Factory(
                 recordingDataSourceFactory(okHttpClientForSubtitles)
             )
+            // Media3 1.3.1: SingleSampleMediaSource.Factory
+            // .createMediaSource takes the SubtitleConfiguration
+            // itself (its uri + mimeType drive the load/parse),
+            // not a MediaItem wrapping it.
             val subtitleSources = subtitles.map { subtitle ->
-                val subtitleItem = MediaItem.Builder()
-                    .setUri(subtitle.uri)
-                    .setSubtitleConfigurations(listOf(subtitle))
-                    .build()
-                subtitleFactory.createMediaSource(subtitleItem, C.TIME_UNSET)
+                subtitleFactory.createMediaSource(subtitle, C.TIME_UNSET)
             }
             MergingMediaSource(sabrSource, *subtitleSources.toTypedArray())
         }
