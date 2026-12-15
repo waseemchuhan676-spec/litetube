@@ -14,6 +14,8 @@ import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.SingleSampleMediaSource
@@ -433,6 +435,7 @@ class PlayerManager(context: Context, private val okHttpClientForSubtitles: OkHt
 
         /** [trackSelector] is only used by the background service
          *  (§1), which disables the video renderer for audio-only. */
+        @OptIn(UnstableApi::class)
         fun createPlayer(
             context: Context,
             okHttpClient: OkHttpClient,
@@ -453,6 +456,36 @@ class PlayerManager(context: Context, private val okHttpClientForSubtitles: OkHt
                 .build()
             val builder = ExoPlayer.Builder(context)
                 .setLoadControl(loadControl)
+                // (v1.15.14) Attestation refusal is fatal for this
+                // SABR session: no loader retries, no track fallback
+                // (247 -> 278 on-device) delaying the error — it must
+                // reach onPlayerError at once so the direct-client
+                // fallback fires. All other errors keep defaults.
+                .setLoadErrorHandlingPolicy(object : DefaultLoadErrorHandlingPolicy() {
+                    override fun getRetryDelayMsFor(
+                        loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo
+                    ): Long =
+                        if (isAttestation(loadErrorInfo.exception)) C.TIME_UNSET
+                        else super.getRetryDelayMsFor(loadErrorInfo)
+
+                    override fun getFallbackSelectionFor(
+                        fallbackOptions: LoadErrorHandlingPolicy.FallbackOptions,
+                        loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo
+                    ): LoadErrorHandlingPolicy.FallbackSelection? =
+                        if (isAttestation(loadErrorInfo.exception)) null
+                        else super.getFallbackSelectionFor(fallbackOptions, loadErrorInfo)
+
+                    private fun isAttestation(e: Throwable?): Boolean {
+                        var cause = e
+                        while (cause != null) {
+                            if (cause.message?.contains("Attestation required") == true) {
+                                return true
+                            }
+                            cause = cause.cause
+                        }
+                        return false
+                    }
+                })
                 .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
             if (trackSelector != null) builder.setTrackSelector(trackSelector)
             val player = builder.build()

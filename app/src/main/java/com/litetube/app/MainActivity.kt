@@ -635,6 +635,35 @@ class MainActivity : AppCompatActivity() {
                     applyQualityTrackConstraints(currentQuality)
                     return
                 }
+                // (v1.15.14) Attestation refusal -> direct-client
+                // (visionos) fallback FIRST, no SABR refresh: the
+                // fresh-minter refresh was proven futile on-device
+                // (v1.15.12 + v1.15.13, same trail), and Media3's
+                // loader retries + track fallback (247 -> 278)
+                // delayed the second error so long the fallback
+                // behind the refresh never visibly fired. One SABR
+                // try, then direct. If the visionos set is also
+                // SABR-only, its attestation error falls through to
+                // the refresh below (flag already spent), so the
+                // ladder stays bounded: <=2 SABR tries + 1 direct.
+                if (kind == SabrFailureKind.ATTESTATION &&
+                    !playerTriedDirectClientFallback && currentStreams != null
+                ) {
+                    playerTriedDirectClientFallback = true
+                    trail("sabr:${kind}>visionos")
+                    Log.i("MainActivity", "onPlayerError: attestation refused, re-resolving via visionos direct client")
+                    PoTokenGenerator.invalidateMinter()
+                    showPlayerError(
+                        sabrErrorHeadline(kind, error),
+                        playerErrorDetail(error)
+                    )
+                    val url = currentStreams!!.pageUrl
+                    if (playerReady) pendingSeekMs = playerManager.player.currentPosition
+                    lifecycleScope.launch {
+                        repository.loadStreamWithClient(url, "visionos")
+                    }
+                    return
+                }
                 if (!playerTriedSabrRefresh &&
                     (kind == SabrFailureKind.ATTESTATION ||
                         kind == SabrFailureKind.RELOAD ||
@@ -1217,6 +1246,11 @@ class MainActivity : AppCompatActivity() {
             // the same reasoning) before retrying. The automatic path
             // keeps its per-video budget — only this button resets it.
             playerTriedSabrRefresh = false
+            // (v1.15.14) Manual retry also restores the direct-
+            // client fallback budget (was missing: a manual retry
+            // after a spent visionos attempt could never fall
+            // back again).
+            playerTriedDirectClientFallback = false
             playerTriedSabrLowQuality = false
             playerAutoRetried = false
             playerTried360pFallback = false
