@@ -105,7 +105,7 @@ class PlaybackService : MediaSessionService() {
             if (pageUrl != null && !serviceTriedSabrRefresh) {
                 serviceTriedSabrRefresh = true
                 Log.i(TAG, "PlaybackService onPlayerError: SABR refresh — re-resolving with fresh poToken")
-                PoTokenGenerator.invalidateCachedToken()
+                PoTokenGenerator.invalidateMinter()
                 playSabrAudio(
                     pageUrl, currentSabrTitle,
                     player?.currentPosition ?: currentSabrStartPositionMs

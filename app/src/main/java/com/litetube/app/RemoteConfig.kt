@@ -532,7 +532,7 @@ object RemoteConfig {
 
     /** Known YouTube player clients. Anything else keeps the current
      *  client — the app only wires values it already supports. */
-    val KNOWN_CLIENTS = setOf("mweb", "web", "android", "ios", "tv")
+    val KNOWN_CLIENTS = setOf("mweb", "web", "android", "ios", "tv", "visionos", "tv_samsung")
 
     /** SABR timeout bounds for config values (ms). Outside this
      *  range a value is ignored, not fatal. */

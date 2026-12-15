@@ -381,6 +381,11 @@ class MainActivity : AppCompatActivity() {
      *  per-video budget as the flags above; reset in playBestStream
      *  when the video changes. */
     private var playerTriedSabrRefresh = false
+    /** (v1.15.13) One direct-client (visionos) re-resolve per video
+     *  when SABR attestation still fails after the refresh: visionos
+     *  returns direct URLs with no PO token, so playback can proceed
+     *  even while SABR attestation is refused. */
+    private var playerTriedDirectClientFallback = false
     /** (v1.14.0) One SABR low-quality re-request per video, on other
      *  SABR load failures — a new SABR source at 480p (track pin) at
      *  the same position. Same per-video budget as above. */
@@ -638,7 +643,10 @@ class MainActivity : AppCompatActivity() {
                     playerTriedSabrRefresh = true
                     trail("sabr:${kind}>refresh")
                     Log.i("MainActivity", "onPlayerError: SABR refresh — re-resolving with fresh poToken")
-                    PoTokenGenerator.invalidateCachedToken()
+                    // (v1.15.13) Attestation refusal poisons the
+                    // whole minter: discard it, don't just clear
+                    // the cached token.
+                    PoTokenGenerator.invalidateMinter()
                     // (Stage IV, item 50) The 403 / reload headline
                     // says "Retrying…" — shown DURING the refresh,
                     // not only after it fails. retryCurrentVideo()
@@ -703,6 +711,26 @@ class MainActivity : AppCompatActivity() {
                         position, wasPlaying
                     )
                     applyQualityTrackConstraints(currentQuality)
+                    return
+                }
+                // (v1.15.13) SABR budget spent (attestation still
+                // refused after a fresh-minter refresh): one
+                // re-resolve through the visionos client, which
+                // returns direct URLs and needs no PO token. The
+                // repository restores the configured client after.
+                if (!playerTriedDirectClientFallback && currentStreams != null) {
+                    playerTriedDirectClientFallback = true
+                    trail("sabr:${kind}>visionos")
+                    Log.i("MainActivity", "onPlayerError: SABR failed, re-resolving via visionos direct client")
+                    showPlayerError(
+                        sabrErrorHeadline(kind, error),
+                        playerErrorDetail(error)
+                    )
+                    val url = currentStreams!!.pageUrl
+                    if (playerReady) pendingSeekMs = playerManager.player.currentPosition
+                    lifecycleScope.launch {
+                        repository.loadStreamWithClient(url, "visionos")
+                    }
                     return
                 }
                 Log.i("MainActivity", "onPlayerError: SABR showing error overlay (budget spent)")
@@ -3994,6 +4022,7 @@ class MainActivity : AppCompatActivity() {
             playerTriedAvcFallback = false
             playerTriedResolveOn403 = false
             playerTriedSabrRefresh = false
+            playerTriedDirectClientFallback = false
             playerTriedSabrLowQuality = false
             // (v1.15.3, P1-5/P1-4) A new video clears the codec
             // exclusion and the first-play cap with it.

@@ -609,6 +609,24 @@ class YoutubeRepository {
         }
     }
 
+    /**
+     * (v1.15.13) Resolve once through an alternate player client
+     * (visionos = direct URLs, no PO token), then restore the
+     * configured client. Used when SABR attestation is refused even
+     * after a fresh-minter refresh, so playback still proceeds.
+     */
+    suspend fun loadStreamWithClient(pageUrl: String, client: String) {
+        val previous = NewPipe.getYoutubePlayerClient()
+        try {
+            NewPipe.setYoutubePlayerClient(client)
+            Log.i(TAG, "loadStreamWithClient: $previous -> $client for $pageUrl")
+            loadStream(pageUrl)
+        } finally {
+            NewPipe.setYoutubePlayerClient(previous)
+            Log.i(TAG, "loadStreamWithClient: restored client=$previous")
+        }
+    }
+
     suspend fun loadStream(pageUrl: String) {
         _state.value = VideoState.Loading
         _state.value = try {

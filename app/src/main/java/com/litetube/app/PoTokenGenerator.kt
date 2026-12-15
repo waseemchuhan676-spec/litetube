@@ -113,6 +113,23 @@ object PoTokenGenerator {
         Log.i(TAG, "invalidateCachedToken: cached poToken cleared")
     }
 
+    /**
+     * (v1.15.13) Attestation refusal: discard the whole minter, not
+     * just the cached token. When YouTube refuses a token, every
+     * token from the same BotGuard minter is refused too, so
+     * re-minting from the kept WebView (the old invalidateCachedToken
+     * path) cannot recover — PipePipe's SabrAttestationRetryHandler
+     * throws the minter away and resets the session. Here: close the
+     * WebView, clear the token AND the visitorData, so the next mint
+     * builds a fresh minter in a fresh session.
+     */
+    fun invalidateMinter() {
+        invalidateCachedToken()
+        visitorData = null
+        closeWebView()
+        Log.i(TAG, "invalidateMinter: BotGuard minter discarded, session reset")
+    }
+
     // (v1.14.0) Public, not private: SabrClient.generatePoToken()
     // calls this (Stage 2 merge blocker — the private visibility
     // broke the SABR client build). Same behaviour as before.

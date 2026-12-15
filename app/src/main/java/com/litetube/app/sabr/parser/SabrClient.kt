@@ -955,13 +955,21 @@ class SabrClient private constructor(
                 StreamerContext.newBuilder()
                     .setPoToken(poToken ?: ByteString.empty())
                     .setClientInfo(
+                        // (v1.15.13) Identify as MWEB (client id 2),
+                        // the client whose player response issued
+                        // this SABR session and whose poToken this
+                        // request carries. The old visionOS identity
+                        // (101 / RealityDevice) mismatched the MWEB
+                        // ustreamer config + token, and the server
+                        // answered STREAM_PROTECTION attestation-
+                        // required (diagnostics 15 Dec v1.15.12).
+                        // PipePipe's SABR helper sends MWEB id 2 +
+                        // client version + en-US/US.
                         StreamerContext.ClientInfo.newBuilder()
-                            .setClientName(101)
-                            .setClientVersion("1.02")
-                            .setDeviceMake("Apple")
-                            .setDeviceModel("RealityDevice14,1")
-                            .setOsName("visionOS")
-                            .setOsVersion("25.6.0.23O471")
+                            .setClientName(2)
+                            .setClientVersion(mwebClientVersion())
+                            .setAcceptLanguage("en-US")
+                            .setAcceptRegion("US")
                             .build()
                     )
                     .addAllSabrContexts(activeSabrContexts.mapNotNull { sabrContexts[it] })
@@ -1522,7 +1530,7 @@ class SabrClient private constructor(
     fun generatePoToken(forceRefresh: Boolean = false): ByteString? {
         if (forceRefresh) {
             Log.i(TAG, "attestation regen: invalidated cached token, minting fresh")
-            PoTokenGenerator.invalidateCachedToken()
+            PoTokenGenerator.invalidateMinter()
         }
         // LiteTube's PoTokenGenerator returns the raw token String ("" when
         // minting failed); upstream's PoTokenResult.streamingDataPoToken was
@@ -1564,10 +1572,23 @@ class SabrClient private constructor(
         // (v1.14.3 Stage I, item 22) One TAG for the whole SABR layer:
         // was "SabrStream" here; SabrDataSource uses this same constant.
         const val TAG = "SabrClient"
+
+        /** MWEB client version from the extractor (same value the
+         *  player request used); a safe fallback if it throws. */
+        private fun mwebClientVersion(): String = try {
+            org.schabi.newpipe.extractor.services.youtube.YoutubeParsingHelper
+                .getClientVersion()
+        } catch (e: Exception) {
+            "2.20250101.00.00"
+        }
         private const val CONTENT_TYPE = "application/x-protobuf"
         private const val ENCODING = "identity"
         private const val ACCEPT = "application/vnd.yt-ump"
-        private const val USER_AGENT = "com.google.visionos.youtube/1.02(RealityDevice14,1; U; CPU visionOS 25_6_0 like Mac OS X; GB)";
+        // (v1.15.13) MWEB user agent, matching the MWEB player
+        // request that issued this session (was the visionOS UA,
+        // mismatched with the MWEB config/token).
+        private const val USER_AGENT =
+            "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
         // LiteTube has no ShareDialog.YOUTUBE_FRONTEND_URL constant; the
         // value is the same string upstream uses for Origin/Referer.
