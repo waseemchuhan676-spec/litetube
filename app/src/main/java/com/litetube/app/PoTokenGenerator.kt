@@ -41,15 +41,27 @@ object PoTokenGenerator {
 
     // token expires after 5 min (same as LibreTube's WEB_PO_TOKEN_EXPIRATION_MS)
     private const val WEB_PO_TOKEN_EXPIRATION_MS = 300_000L
+    private const val MAX_CACHED_TOKENS = 8
 
     private var webPoTokenGenerator: PoTokenWebView? = null
     private var visitorData: String? = null
-    private var poToken: String? = null
-    private var poTokenExpirationTime: Long = 0L
-    /** (v1.14.3 Stage II, item 26/D10) The WebView's own token expiry
-     *  (epoch ms) for the cached token; 0 when unknown. The cached
-     *  token expires at min(now+5min, this instant). */
-    private var poTokenWebViewExpirationTime: Long = 0L
+
+    /** (Phase 1, v1.15.15) Tokens are content-bound to the videoId
+     *  they were minted for (PoTokenWebView passes it as the
+     *  BotGuard identifier), so the cache is keyed by videoId —
+     *  the old single global token was reused across videos.
+     *  Small LRU (access-ordered), each entry with its own expiry:
+     *  min(mint+5min, the WebView's expirationInstant). Guarded by
+     *  [cacheLock]; minting itself stays under webPoTokenGenLock. */
+    private data class CachedToken(val token: String, val expiresAtMs: Long)
+
+    private val cacheLock = Any()
+    private val tokenCache =
+        object : LinkedHashMap<String, CachedToken>(16, 0.75f, true) {
+            override fun removeEldestEntry(
+                eldest: MutableMap.MutableEntry<String, CachedToken>
+            ): Boolean = size > MAX_CACHED_TOKENS
+        }
 
     private val webPoTokenGenLock = WebPoTokenGenLock()
 
@@ -88,14 +100,28 @@ object PoTokenGenerator {
      * the token was minted in [getWebClientPoToken]; the check
      * itself is unchanged.
      */
-    fun getCachedWebClientPoToken(): String {
-        val token = poToken
-        return if (token != null && poTokenExpirationTime > System.currentTimeMillis()) {
-            token
-        } else {
-            ""
+    /** Cached token for exactly this [videoId], or "" — never a
+     *  token minted for a different video. */
+    fun getCachedWebClientPoToken(videoId: String): String =
+        synchronized(cacheLock) {
+            val entry = tokenCache[videoId] ?: return ""
+            if (entry.expiresAtMs > System.currentTimeMillis()) {
+                entry.token
+            } else {
+                tokenCache.remove(videoId)
+                ""
+            }
         }
-    }
+
+    /** Presence check only (diagnostics / retry logging): any
+     *  unexpired cached token. Callers that will SEND a token must
+     *  use the per-video overload above. */
+    fun getCachedWebClientPoToken(): String =
+        synchronized(cacheLock) {
+            val now = System.currentTimeMillis()
+            tokenCache.entries.removeAll { it.value.expiresAtMs <= now }
+            tokenCache.values.lastOrNull()?.token ?: ""
+        }
 
     /**
      * (v1.14.3 Stage I, spec item 2) Drops the cached token and its
@@ -107,10 +133,8 @@ object PoTokenGenerator {
      * session token-less.
      */
     fun invalidateCachedToken() {
-        poToken = null
-        poTokenExpirationTime = 0L
-        poTokenWebViewExpirationTime = 0L
-        Log.i(TAG, "invalidateCachedToken: cached poToken cleared")
+        synchronized(cacheLock) { tokenCache.clear() }
+        Log.i(TAG, "invalidateCachedToken: cached poTokens cleared")
     }
 
     /**
@@ -134,7 +158,7 @@ object PoTokenGenerator {
     // calls this (Stage 2 merge blocker — the private visibility
     // broke the SABR client build). Same behaviour as before.
     fun getWebClientPoToken(videoId: String): String {
-        val cached = getCachedWebClientPoToken()
+        val cached = getCachedWebClientPoToken(videoId)
         // (v1.14.3 Stage V, item 58b) Cached-vs-fresh, length only —
         // never the token value.
         if (cached.isNotEmpty()) {
@@ -150,12 +174,15 @@ object PoTokenGenerator {
                 // retry below too, so the lock is never held across
                 // an unbounded wait.
                 withTimeout(PoTokenWebView.MINT_TIMEOUT_MS) {
-                    if (webPoTokenGenerator?.isExpired() == true) {
-                        closeWebView()
-                        webPoTokenGenerator = null
-                    }
                     webPoTokenGenLock.lock()
                     try {
+                        // (Phase 1, v1.15.15) Expiry check INSIDE the
+                        // lock: outside it, two minters could both
+                        // close/replace the WebView concurrently.
+                        if (webPoTokenGenerator?.isExpired() == true) {
+                            closeWebView()
+                            webPoTokenGenerator = null
+                        }
                         val generator = webPoTokenGenerator ?: run {
                             if (!supportsWebView()) {
                                 throw PoTokenException("WebView is not supported on this device")
@@ -193,19 +220,23 @@ object PoTokenGenerator {
             invalidateCachedToken()
             throw PoTokenException("mint timed out")
         }
-        poToken = token
         // (v1.14.3 Stage II, item 26/D10) Unified token clock: the
         // cached token expires at min(now+5min, the WebView's
         // expirationInstant), so a token the WebView considers dead is
         // never served from cache. Unknown WebView expiry (0) keeps
-        // the old 5-minute behaviour.
+        // the old 5-minute behaviour. (Phase 1) Stored under this
+        // videoId only.
         val webViewExpiry = webPoTokenGenerator?.expirationInstantMillis() ?: 0L
-        poTokenWebViewExpirationTime = webViewExpiry
         val now = System.currentTimeMillis()
-        poTokenExpirationTime = if (webViewExpiry > 0L) {
+        val expiresAtMs = if (webViewExpiry > 0L) {
             minOf(now + WEB_PO_TOKEN_EXPIRATION_MS, webViewExpiry)
         } else {
             now + WEB_PO_TOKEN_EXPIRATION_MS
+        }
+        if (token.isNotEmpty()) {
+            synchronized(cacheLock) {
+                tokenCache[videoId] = CachedToken(token, expiresAtMs)
+            }
         }
         if (webViewExpiry > 0L && webViewExpiry < now + WEB_PO_TOKEN_EXPIRATION_MS) {
             Log.i(TAG, "poToken cached until WebView expiry (webViewExpiryMs=$webViewExpiry)")

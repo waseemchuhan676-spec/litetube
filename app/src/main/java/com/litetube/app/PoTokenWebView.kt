@@ -166,8 +166,15 @@ class PoTokenWebView private constructor(
             )
             val (integrityToken, expirationTimeInSeconds) = parseIntegrityTokenData(response)
 
-            // leave 10 minutes of margin just to be sure
-            expirationInstant = Instant.now().plusSeconds(expirationTimeInSeconds - 600)
+            // Leave 10 minutes of margin just to be sure — but
+            // (Phase 1, v1.15.15) never let the margin eat the whole
+            // lifetime: a short-lived integrity token (<= 600 s)
+            // used to be born already expired.
+            val marginSeconds = maxOf(
+                expirationTimeInSeconds - 600,
+                expirationTimeInSeconds / 2
+            )
+            expirationInstant = Instant.now().plusSeconds(marginSeconds)
 
             withContext(Dispatchers.Main) {
                 webView.evaluateJavascript(
@@ -202,11 +209,15 @@ class PoTokenWebView private constructor(
                 }
                 poTokenContinuations[identifier] = continuation
                 val u8Identifier = stringToU8(identifier)
+                // (Phase 1, v1.15.15) JSON-escape the identifier before
+                // interpolating it into JS: a quote/backslash in it
+                // must never break (or inject into) the snippet.
+                val jsIdentifier = org.json.JSONObject.quote(identifier)
 
                 Handler(Looper.getMainLooper()).post {
                     webView.evaluateJavascript(
                         """try {
-                        identifier = "$identifier"
+                        identifier = $jsIdentifier
                         u8Identifier = $u8Identifier
                         poTokenU8 = obtainPoToken(webPoSignalOutput, integrityToken, u8Identifier)
                         poTokenU8String = ""

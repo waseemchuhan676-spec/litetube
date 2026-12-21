@@ -28,7 +28,10 @@ import java.util.concurrent.TimeUnit
 object DownloadEngine {
 
     sealed interface EngineResult {
-        data object Success : EngineResult
+        /** [fileName] is the name actually published — it can
+         *  differ from the requested name when the muxer container
+         *  fallback changed the extension (Phase 2). */
+        data class Success(val fileName: String? = null) : EngineResult
         /** Paused or removed mid-download: the .part file stays for resume. */
         data object Cancelled : EngineResult
         data class Failed(val reason: String) : EngineResult
@@ -66,7 +69,7 @@ object DownloadEngine {
                     .publishTempFile(tempFile, fileName, mimeType, isAudio, subfolder)
                 tempFile.delete()
                 if (published) {
-                    EngineResult.Success
+                    EngineResult.Success(fileName)
                 } else {
                     EngineResult.Failed("Could not save file")
                 }
@@ -182,18 +185,36 @@ object DownloadEngine {
         // Both halves are staged: combine into one file (MP4 for
         // AVC+AAC, WebM for VP9+Opus — see [outputFormat]).
         if (isCancelled()) return EngineResult.Cancelled
+        var finalFileName = fileName
+        var finalMimeType = mimeType
         when (val muxedResult = DashMuxer.mux(videoDone, audioDone, muxed, outputFormat)) {
-            DashMuxer.MuxResult.Success -> Unit
+            is DashMuxer.MuxResult.Success -> {
+                // (Phase 2) Container fallback: publish under the
+                // extension/MIME actually written, never a lie.
+                val isWebm = muxedResult.outputFormat ==
+                    android.media.MediaMuxer.OutputFormat.MUXER_OUTPUT_WEBM
+                val lower = fileName.lowercase()
+                when {
+                    isWebm && lower.endsWith(".mp4") -> {
+                        finalFileName = fileName.dropLast(4) + ".webm"
+                        finalMimeType = "video/webm"
+                    }
+                    !isWebm && lower.endsWith(".webm") -> {
+                        finalFileName = fileName.dropLast(5) + ".mp4"
+                        finalMimeType = "video/mp4"
+                    }
+                }
+            }
             is DashMuxer.MuxResult.Failed -> {
                 cleanup()
                 return EngineResult.Failed(muxedResult.reason)
             }
         }
         val published = GalleryDownloader(context, okHttpClient)
-            .publishTempFile(muxed, fileName, mimeType, isAudio = false, subfolder)
+            .publishTempFile(muxed, finalFileName, finalMimeType, isAudio = false, subfolder)
         cleanup()
         return if (published) {
-            EngineResult.Success
+            EngineResult.Success(finalFileName)
         } else {
             EngineResult.Failed("Could not save file")
         }
@@ -252,8 +273,9 @@ object DownloadEngine {
             try {
                 val requestBuilder = Request.Builder()
                     .url(url)
-                    .header("User-Agent", "Mozilla/5.0 (Linux; Android 10) LittleTube/1.0")
-                    .header("Referer", "https://www.youtube.com/")
+                    .header("User-Agent", YoutubeHeaders.USER_AGENT)
+                    .header("Origin", YoutubeHeaders.ORIGIN)
+                    .header("Referer", YoutubeHeaders.REFERER)
                 if (start > 0) {
                     requestBuilder.header("Range", "bytes=$start-")
                 }

@@ -429,7 +429,10 @@ class PlayerManager(context: Context, private val okHttpClientForSubtitles: OkHt
             DataSource.Factory {
                 RecordingDataSource(
                     OkHttpDataSource.Factory(okHttpClient)
-                        .setUserAgent("Mozilla/5.0 (Linux; Android 10) LittleTube/1.0")
+                        .setUserAgent(YoutubeHeaders.USER_AGENT)
+                        .setDefaultRequestProperties(
+                            YoutubeHeaders.defaultRequestProperties
+                        )
                         .createDataSource()
                 )
             }
@@ -438,26 +441,31 @@ class PlayerManager(context: Context, private val okHttpClientForSubtitles: OkHt
          *  session: no loader retries, no track fallback (247 -> 278
          *  on-device) delaying the error — it must reach
          *  onPlayerError at once so the direct-client fallback
-         *  fires. All other errors keep defaults. */
+         *  fires. (Phase 1, v1.15.15) A direct stream that returned
+         *  non-video bytes is fatal for that URL for the same
+         *  reason: retrying the same broken URL only delays the
+         *  re-resolve / SABR fallback in onPlayerError. All other
+         *  errors keep defaults. */
         @OptIn(UnstableApi::class)
         fun attestationLoadErrorPolicy(): LoadErrorHandlingPolicy =
             object : DefaultLoadErrorHandlingPolicy() {
                 override fun getRetryDelayMsFor(
                     loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo
                 ): Long =
-                    if (isAttestation(loadErrorInfo.exception)) C.TIME_UNSET
+                    if (isFatal(loadErrorInfo.exception)) C.TIME_UNSET
                     else super.getRetryDelayMsFor(loadErrorInfo)
 
                 override fun getFallbackSelectionFor(
                     fallbackOptions: LoadErrorHandlingPolicy.FallbackOptions,
                     loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo
                 ): LoadErrorHandlingPolicy.FallbackSelection? =
-                    if (isAttestation(loadErrorInfo.exception)) null
+                    if (isFatal(loadErrorInfo.exception)) null
                     else super.getFallbackSelectionFor(fallbackOptions, loadErrorInfo)
 
-                private fun isAttestation(e: Throwable?): Boolean {
+                private fun isFatal(e: Throwable?): Boolean {
                     var cause = e
                     while (cause != null) {
+                        if (cause is DirectNonVideoBytesException) return true
                         if (cause.message?.contains("Attestation required") == true) {
                             return true
                         }

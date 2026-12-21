@@ -68,6 +68,12 @@ class DownloadWorker(
         }
 
         // Resolve the stream for the queued quality (fresh URLs).
+        // (Phase 2) Downloads pick from progressive + direct
+        // video-only + SABR streams (downloadableVideoStreams);
+        // when no direct URL exists for the queued quality, the
+        // SABR segment downloader takes over instead of failing
+        // with "No stream for this quality".
+        val downloadable = streams.downloadableVideoStreams()
         val isAudio = item.quality == DownloadQuality.AUDIO
         val isDash = item.quality == DownloadQuality.DASH_1080 ||
             item.quality == DownloadQuality.DASH_1440 ||
@@ -75,30 +81,68 @@ class DownloadWorker(
             item.quality == DownloadQuality.DASH_WEBM_1080 ||
             item.quality == DownloadQuality.DASH_WEBM_1440 ||
             item.quality == DownloadQuality.DASH_WEBM_2160
-        val isWebm = item.quality == DownloadQuality.DASH_WEBM_1080 ||
+        var isWebm = item.quality == DownloadQuality.DASH_WEBM_1080 ||
             item.quality == DownloadQuality.DASH_WEBM_1440 ||
             item.quality == DownloadQuality.DASH_WEBM_2160
-        val url: String?
-        val extension: String
-        val mimeType: String
-        val estimatedBytes: Long
+        var url: String? = null
+        var extension = "mp4"
+        var mimeType = "video/mp4"
+        var estimatedBytes = -1L
         // DASH pair, resolved here so the engine call below can use it.
         var dashAudioUrl: String? = null
+        // SABR fallback state (Phase 2).
+        var sabrHeight = 0
+        var sabrVideoItag: Int? = null
+        var sabrAudioItag: Int? = null
+        var isSabrDash = false
+        var isSabrAudio = false
+
+        fun useSabrDash(
+            pair: QualitySelector.DashSelection,
+            height: Int,
+            webm: Boolean
+        ) {
+            isSabrDash = true
+            isWebm = webm
+            sabrHeight = height
+            sabrVideoItag = pair.video.itag
+            sabrAudioItag = pair.audio.itag
+            extension = if (webm) "webm" else "mp4"
+            mimeType = if (webm) "video/webm" else "video/mp4"
+            estimatedBytes = QualitySelector.estimateDashSizeBytes(
+                pair.video, pair.audio, streams.durationSeconds
+            )
+        }
+
         if (isAudio) {
-            val audio = QualitySelector.selectAudio(streams.audioStreams)
-            url = audio?.url
-            extension = if (audio != null) QualitySelector.audioExtension(audio) else "m4a"
-            mimeType = QualitySelector.audioMimeType(extension)
-            estimatedBytes = if (audio != null) {
-                QualitySelector.estimateAudioSizeBytes(audio, streams.durationSeconds)
+            val audio = QualitySelector.selectAudio(
+                streams.audioStreams.filter { !it.url.isNullOrBlank() }
+            )
+            if (audio != null) {
+                url = audio.url
+                extension = QualitySelector.audioExtension(audio)
+                mimeType = QualitySelector.audioMimeType(extension)
+                estimatedBytes = QualitySelector.estimateAudioSizeBytes(
+                    audio, streams.durationSeconds
+                )
             } else {
-                -1L
+                val sabrAudio = QualitySelector.selectSabrAudio(
+                    streams.audioStreams
+                )
+                if (sabrAudio != null) {
+                    isSabrAudio = true
+                    sabrAudioItag = sabrAudio.itag
+                    extension = QualitySelector.audioExtension(sabrAudio)
+                    mimeType = QualitySelector.audioMimeType(extension)
+                    estimatedBytes = QualitySelector.estimateAudioSizeBytes(
+                        sabrAudio, streams.durationSeconds
+                    )
+                }
             }
         } else if (isDash) {
             // DASH pair (v1.13.2): real 1080p/1440p MP4, or (v1.13.10)
             // 1080p/1440p/2160p WebM — VP9 video + Opus audio, the only
-            // HD+ download path on VP9-only videos. Either half
-            // missing means no honest download at this height.
+            // HD+ download path on VP9-only videos.
             val wantedHeight = when (item.quality) {
                 DownloadQuality.DASH_1440 -> 1440
                 DownloadQuality.DASH_2160 -> 2160
@@ -109,40 +153,75 @@ class DownloadWorker(
             }
             val dash = if (isWebm) {
                 QualitySelector.selectDashWebm(
-                    streams.videoStreams, streams.audioStreams, wantedHeight
+                    downloadable, streams.audioStreams, wantedHeight
                 )
             } else {
                 QualitySelector.selectDash(
-                    streams.videoStreams, streams.audioStreams, wantedHeight
+                    downloadable, streams.audioStreams, wantedHeight
                 )
             }
-            url = dash?.video?.url
-            dashAudioUrl = dash?.audio?.url
-            extension = if (isWebm) "webm" else "mp4"
-            mimeType = if (isWebm) "video/webm" else "video/mp4"
-            estimatedBytes = if (dash != null) {
-                QualitySelector.estimateDashSizeBytes(
+            if (dash != null) {
+                url = dash.video.url
+                dashAudioUrl = dash.audio.url
+                extension = if (isWebm) "webm" else "mp4"
+                mimeType = if (isWebm) "video/webm" else "video/mp4"
+                estimatedBytes = QualitySelector.estimateDashSizeBytes(
                     dash.video, dash.audio, streams.durationSeconds
                 )
             } else {
-                -1L
+                // No direct pair: SABR pair at the same height,
+                // requested container family first.
+                val sabr = QualitySelector.selectSabrDash(
+                    downloadable, streams.audioStreams, wantedHeight, isWebm
+                )?.let { it to isWebm }
+                    ?: QualitySelector.selectSabrDash(
+                        downloadable, streams.audioStreams, wantedHeight, !isWebm
+                    )?.let { it to !isWebm }
+                if (sabr != null) {
+                    useSabrDash(sabr.first, wantedHeight, sabr.second)
+                }
             }
         } else {
-            val video = QualitySelector.selectVideo(streams.videoStreams, item.quality)
-            url = video?.stream?.url
-            extension = if (video != null) {
-                QualitySelector.videoExtension(video.stream)
+            val video = QualitySelector.selectVideo(
+                streams.videoStreams, item.quality
+            )
+            if (video?.stream?.url.isNullOrBlank()) {
+                // SABR-only video queued at a progressive quality
+                // (e.g. playlist BEST): take the best SABR pair at
+                // or below the requested cap instead of failing.
+                val cap = when (item.quality) {
+                    DownloadQuality.P1080 -> 1080
+                    DownloadQuality.P720 -> 720
+                    DownloadQuality.P480 -> 480
+                    DownloadQuality.P360 -> 360
+                    DownloadQuality.P144 -> 144
+                    else -> 2160
+                }
+                for (height in listOf(2160, 1440, 1080, 720, 480, 360)) {
+                    if (height > cap) continue
+                    val sabr = QualitySelector.selectSabrDash(
+                        downloadable, streams.audioStreams, height, webm = false
+                    )?.let { it to false }
+                        ?: QualitySelector.selectSabrDash(
+                            downloadable, streams.audioStreams, height, webm = true
+                        )?.let { it to true }
+                    if (sabr != null) {
+                        useSabrDash(sabr.first, height, sabr.second)
+                        break
+                    }
+                }
             } else {
-                "mp4"
-            }
-            mimeType = QualitySelector.videoMimeType(extension)
-            estimatedBytes = if (video != null) {
-                QualitySelector.estimateVideoSizeBytes(video.stream, streams.durationSeconds)
-            } else {
-                -1L
+                url = video!!.stream.url
+                extension = QualitySelector.videoExtension(video.stream)
+                mimeType = QualitySelector.videoMimeType(extension)
+                estimatedBytes = QualitySelector.estimateVideoSizeBytes(
+                    video.stream, streams.durationSeconds
+                )
             }
         }
-        if (url.isNullOrBlank() || (isDash && dashAudioUrl.isNullOrBlank())) {
+        val hasDirect = !url.isNullOrBlank() &&
+            (!isDash || !dashAudioUrl.isNullOrBlank())
+        if (!hasDirect && !isSabrDash && !isSabrAudio) {
             queue.update(item.id) {
                 it.copy(
                     status = QueueStatus.FAILED,
@@ -200,7 +279,36 @@ class DownloadWorker(
             current == null || current.status != QueueStatus.DOWNLOADING
         }
         val result = withContext(Dispatchers.IO) {
-            if (isDash) {
+            if (isSabrDash) {
+                lastPersistedBytes = 0L
+                SabrDownloader.downloadDash(
+                    context = applicationContext,
+                    streams = streams,
+                    wantedHeight = sabrHeight,
+                    webm = isWebm,
+                    videoItag = sabrVideoItag,
+                    audioItag = sabrAudioItag,
+                    fileName = fileName,
+                    mimeType = mimeType,
+                    subfolder = item.subfolder,
+                    estimatedBytes = estimatedBytes,
+                    onProgress = reportProgress,
+                    isCancelled = isCancelled
+                )
+            } else if (isSabrAudio) {
+                lastPersistedBytes = 0L
+                SabrDownloader.downloadAudio(
+                    context = applicationContext,
+                    streams = streams,
+                    audioItag = sabrAudioItag,
+                    fileName = fileName,
+                    mimeType = mimeType,
+                    subfolder = item.subfolder,
+                    estimatedBytes = estimatedBytes,
+                    onProgress = reportProgress,
+                    isCancelled = isCancelled
+                )
+            } else if (isDash) {
                 // DASH parts resume from the part files on disk, not
                 // from the stored byte count — report from 0 so the
                 // combined progress persists from the first buffer.
@@ -208,7 +316,7 @@ class DownloadWorker(
                 DownloadEngine.downloadDash(
                     context = applicationContext,
                     okHttpClient = okHttpClient,
-                    videoUrl = url,
+                    videoUrl = url!!,
                     audioUrl = dashAudioUrl!!,
                     fileName = fileName,
                     mimeType = mimeType,
@@ -225,7 +333,7 @@ class DownloadWorker(
                 DownloadEngine.download(
                     context = applicationContext,
                     okHttpClient = okHttpClient,
-                    url = url,
+                    url = url!!,
                     fileName = fileName,
                     mimeType = mimeType,
                     isAudio = isAudio,
@@ -239,9 +347,13 @@ class DownloadWorker(
 
         when (result) {
             is DownloadEngine.EngineResult.Success -> {
+                // Actual published name (container fallback may
+                // have changed the extension — Phase 2).
+                val actualFileName = result.fileName ?: fileName
                 queue.update(item.id) {
                     it.copy(
                         status = QueueStatus.DONE,
+                        fileName = actualFileName,
                         bytesDownloaded = it.totalBytes.coerceAtLeast(it.bytesDownloaded),
                         error = null
                     )
@@ -251,7 +363,7 @@ class DownloadWorker(
                 DownloadIndex(applicationContext).record(
                     pageUrl = item.pageUrl,
                     title = streams.title,
-                    fileName = fileName,
+                    fileName = actualFileName,
                     isAudio = isAudio
                 )
             }

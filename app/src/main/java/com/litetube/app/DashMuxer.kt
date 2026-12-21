@@ -33,7 +33,11 @@ import java.nio.ByteBuffer
 object DashMuxer {
 
     sealed interface MuxResult {
-        data object Success : MuxResult
+        /** [outputFormat] is the container actually written — it
+         *  differs from the requested one when the codec fallback
+         *  below kicked in, so the caller can fix the file
+         *  extension/MIME instead of lying about the contents. */
+        data class Success(val outputFormat: Int) : MuxResult
         data class Failed(val reason: String) : MuxResult
     }
 
@@ -49,7 +53,6 @@ object DashMuxer {
         if (!audioFile.exists() || audioFile.length() <= 0) {
             return MuxResult.Failed("Audio part is missing")
         }
-        var muxer: MediaMuxer? = null
         var videoExtractor: MediaExtractor? = null
         var audioExtractor: MediaExtractor? = null
         try {
@@ -63,27 +66,49 @@ object DashMuxer {
                 ?: return MuxResult.Failed("No video track in video part")
             val audioTrack = selectTrack(audioExtractor, "audio/")
                 ?: return MuxResult.Failed("No audio track in audio part")
-            muxer = MediaMuxer(
-                outputFile.absolutePath,
-                outputFormat
-            )
-            val videoOut = muxer.addTrack(videoExtractor.getTrackFormat(videoTrack))
-            val audioOut = muxer.addTrack(audioExtractor.getTrackFormat(audioTrack))
-            muxer.start()
-            copyTrack(videoExtractor, videoTrack, muxer, videoOut)
-            copyTrack(audioExtractor, audioTrack, muxer, audioOut)
-            muxer.stop()
+            val videoMime = videoExtractor.getTrackFormat(videoTrack)
+                .getString(MediaFormat.KEY_MIME).orEmpty()
+            val audioMime = audioExtractor.getTrackFormat(audioTrack)
+                .getString(MediaFormat.KEY_MIME).orEmpty()
+            // (Phase 2) Codec/container fallback: VP9/VP8/Opus can
+            // never go into MP4 and AVC/AAC can never go into WebM —
+            // MediaMuxer.addTrack would throw a bare
+            // IllegalArgumentException. Pick the container the
+            // codecs actually fit (VP9+Opus / AV1+Opus -> WebM,
+            // AVC/HEVC/AV1+AAC -> MP4) and report it in Success so
+            // the caller renames the file honestly. A pair that
+            // fits neither (e.g. AVC+Opus) fails with the codecs
+            // named instead of a cryptic muxer error.
+            val actualFormat = containerFor(videoMime, audioMime, outputFormat)
+                ?: return MuxResult.Failed(
+                    "Cannot combine $videoMime video with $audioMime audio " +
+                        "into one file on this device"
+                )
+            val muxer = MediaMuxer(outputFile.absolutePath, actualFormat)
+            try {
+                val videoOut = muxer.addTrack(
+                    videoExtractor.getTrackFormat(videoTrack)
+                )
+                val audioOut = muxer.addTrack(
+                    audioExtractor.getTrackFormat(audioTrack)
+                )
+                muxer.start()
+                copyTrack(videoExtractor, videoTrack, muxer, videoOut)
+                copyTrack(audioExtractor, audioTrack, muxer, audioOut)
+                muxer.stop()
+            } finally {
+                try {
+                    muxer.release()
+                } catch (_: Exception) {
+                }
+            }
             if (!outputFile.exists() || outputFile.length() <= 0) {
                 return MuxResult.Failed("Combined file is empty")
             }
-            return MuxResult.Success
+            return MuxResult.Success(actualFormat)
         } catch (e: Exception) {
             return MuxResult.Failed(e.message ?: "Could not combine video and audio")
         } finally {
-            try {
-                muxer?.release()
-            } catch (_: Exception) {
-            }
             try {
                 videoExtractor?.release()
             } catch (_: Exception) {
@@ -92,6 +117,40 @@ object DashMuxer {
                 audioExtractor?.release()
             } catch (_: Exception) {
             }
+        }
+    }
+
+    /**
+     * (Phase 2) The MediaMuxer container that can hold this codec
+     * pair, preferring [requested] when it fits. MP4 takes
+     * AVC/HEVC/AV1/MPEG-4 video + AAC audio; WebM takes VP8/VP9/AV1
+     * video + Opus/Vorbis audio. Null when neither fits.
+     */
+    internal fun containerFor(
+        videoMime: String,
+        audioMime: String,
+        requested: Int
+    ): Int? {
+        val mp4Video = videoMime in setOf(
+            "video/avc", "video/hevc", "video/av01", "video/mp4v-es"
+        )
+        val mp4Audio = audioMime in setOf(
+            "audio/mp4a-latm", "audio/3gpp", "audio/amr-wb", "audio/amr-nb"
+        )
+        val webmVideo = videoMime in setOf(
+            "video/x-vnd.on2.vp8", "video/x-vnd.on2.vp9", "video/av01"
+        )
+        val webmAudio = audioMime in setOf("audio/opus", "audio/vorbis")
+        val mp4Fits = mp4Video && mp4Audio
+        val webmFits = webmVideo && webmAudio
+        return when {
+            requested == MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4 && mp4Fits ->
+                MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4
+            requested == MediaMuxer.OutputFormat.MUXER_OUTPUT_WEBM && webmFits ->
+                MediaMuxer.OutputFormat.MUXER_OUTPUT_WEBM
+            mp4Fits -> MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4
+            webmFits -> MediaMuxer.OutputFormat.MUXER_OUTPUT_WEBM
+            else -> null
         }
     }
 
@@ -106,9 +165,14 @@ object DashMuxer {
         return null
     }
 
-    /** Copies one track's samples, in order, into the muxer. Each
-     *  track's timestamps are its own and monotonically increasing,
-     *  which is all MediaMuxer requires per track. */
+    /** Copies one track's samples, in order, into the muxer.
+     *  (Phase 2 hardening) The buffer is sized from the track's
+     *  KEY_MAX_INPUT_SIZE with a 4 MB floor (4K keyframes overflow
+     *  the old hardcoded 1 MB) and a 16 MB cap for low-RAM boxes.
+     *  Samples with a negative timestamp are skipped, and
+     *  non-monotonic timestamps are clamped to last+1us —
+     *  MediaMuxer throws on either, which used to fail the whole
+     *  download for one bad sample. */
     private fun copyTrack(
         extractor: MediaExtractor,
         trackIndex: Int,
@@ -116,16 +180,41 @@ object DashMuxer {
         outTrack: Int
     ) {
         extractor.selectTrack(trackIndex)
-        val buffer = ByteBuffer.allocate(1024 * 1024)
+        val declaredMax = try {
+            extractor.getTrackFormat(trackIndex)
+                .getInteger(MediaFormat.KEY_MAX_INPUT_SIZE)
+        } catch (_: Exception) {
+            0
+        }
+        val bufferSize = declaredMax.coerceIn(4 * 1024 * 1024, 16 * 1024 * 1024)
+        val buffer = ByteBuffer.allocate(bufferSize)
         val info = MediaCodec.BufferInfo()
+        var lastPresentationTimeUs = -1L
         while (true) {
+            buffer.clear()
             val size = extractor.readSampleData(buffer, 0)
             if (size < 0) break
-            info.offset = 0
-            info.size = size
-            info.presentationTimeUs = extractor.sampleTime
-            info.flags = extractor.sampleFlags
-            muxer.writeSampleData(outTrack, buffer, info)
+            val sampleTimeUs = extractor.sampleTime
+            if (size > 0 && sampleTimeUs >= 0) {
+                // MediaMuxer requires strictly increasing
+                // timestamps per track.
+                val presentationTimeUs =
+                    if (sampleTimeUs > lastPresentationTimeUs) {
+                        sampleTimeUs
+                    } else {
+                        lastPresentationTimeUs + 1
+                    }
+                lastPresentationTimeUs = presentationTimeUs
+                info.offset = 0
+                info.size = size
+                info.presentationTimeUs = presentationTimeUs
+                // Only the keyframe flag is meaningful for a copied
+                // sample; drop END_OF_STREAM / codec-config bits the
+                // extractor may report.
+                info.flags = extractor.sampleFlags and
+                    MediaCodec.BUFFER_FLAG_KEY_FRAME
+                muxer.writeSampleData(outTrack, buffer, info)
+            }
             extractor.advance()
         }
         extractor.unselectTrack(trackIndex)

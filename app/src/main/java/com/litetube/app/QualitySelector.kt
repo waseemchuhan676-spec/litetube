@@ -113,14 +113,18 @@ object QualitySelector {
         audioStreams: List<AudioStream>,
         wantedHeight: Int
     ): DashSelection? {
+        // (Phase 2) Direct pair only: a SABR stream has no URL to
+        // fetch — selectSabrDash() is its path. Picking one here
+        // made the sheet drop the row / the worker fail with
+        // "No stream for this quality".
         val video = videoStreams
             .filter {
                 it.isVideoOnly && heightOf(it) == wantedHeight &&
-                    videoExtension(it) == "mp4"
+                    videoExtension(it) == "mp4" && !it.url.isNullOrBlank()
             }
             .maxByOrNull { it.bitrate } ?: return null
         val audio = audioStreams
-            .filter { audioExtension(it) == "m4a" }
+            .filter { audioExtension(it) == "m4a" && !it.url.isNullOrBlank() }
             .maxByOrNull { it.averageBitrate } ?: return null
         return DashSelection(video, audio, video.resolution)
     }
@@ -151,14 +155,62 @@ object QualitySelector {
         val video = videoStreams
             .filter {
                 it.isVideoOnly && heightOf(it) == wantedHeight &&
-                    videoExtension(it) == "webm"
+                    videoExtension(it) == "webm" && !it.url.isNullOrBlank()
             }
             .maxByOrNull { it.bitrate } ?: return null
         val audio = audioStreams
-            .filter { audioExtension(it) == "webm" }
+            .filter { audioExtension(it) == "webm" && !it.url.isNullOrBlank() }
             .maxByOrNull { it.averageBitrate } ?: return null
         return DashSelection(video, audio, video.resolution)
     }
+
+    /**
+     * (Phase 2, v1.15.16) SABR pair for a real height: a SABR
+     * video-only stream at exactly [wantedHeight] plus the best SABR
+     * audio stream in the matching container family — AVC+AAC for
+     * MP4 ([webm] = false), VP9+Opus for WebM ([webm] = true), the
+     * same container rules as the direct selectors, because the
+     * downloaded segments are muxed by the same DashMuxer. Neither
+     * half has a URL; SabrDownloader fetches init + media segments
+     * through the SABR session. Returns null when either half is
+     * missing — never a lower height under this height's name.
+     */
+    fun selectSabrDash(
+        videoStreams: List<VideoStream>,
+        audioStreams: List<AudioStream>,
+        wantedHeight: Int,
+        webm: Boolean
+    ): DashSelection? {
+        val videoExt = if (webm) "webm" else "mp4"
+        val audioExt = if (webm) "webm" else "m4a"
+        val video = videoStreams
+            .filter {
+                it.isVideoOnly && it.deliveryMethod == DeliveryMethod.SABR &&
+                    heightOf(it) == wantedHeight &&
+                    videoExtension(it).lowercase() == videoExt
+            }
+            .maxByOrNull { it.bitrate } ?: return null
+        val audio = audioStreams
+            .filter {
+                it.deliveryMethod == DeliveryMethod.SABR &&
+                    audioExtension(it).lowercase() == audioExt
+            }
+            .maxByOrNull { it.averageBitrate } ?: return null
+        return DashSelection(video, audio, video.resolution)
+    }
+
+    /** Best SABR audio stream (Phase 2): the audio-only download
+     *  path when YouTube gave no direct audio URL. AAC preferred
+     *  (plays everywhere), then bitrate. Null when no SABR audio. */
+    fun selectSabrAudio(streams: List<AudioStream>): AudioStream? =
+        streams
+            .filter { it.deliveryMethod == DeliveryMethod.SABR }
+            .sortedWith(
+                compareByDescending<AudioStream> {
+                    audioExtension(it).lowercase() == "m4a"
+                }.thenByDescending { it.averageBitrate }
+            )
+            .firstOrNull()
 
     /**
      * Best video-only + audio-only pair for merged playback
@@ -313,8 +365,9 @@ object QualitySelector {
                 val request = Request.Builder()
                     .url(url)
                     .head()
-                    .header("User-Agent", "Mozilla/5.0 (Linux; Android 10) LittleTube/1.0")
-                    .header("Referer", "https://www.youtube.com/")
+                    .header("User-Agent", YoutubeHeaders.USER_AGENT)
+                    .header("Origin", YoutubeHeaders.ORIGIN)
+                    .header("Referer", YoutubeHeaders.REFERER)
                     .build()
                 client.newCall(request).execute().use { response ->
                     if (!response.isSuccessful) return@withContext -1L

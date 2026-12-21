@@ -60,6 +60,13 @@ data class StreamSet(
     val dashMpdUrl: String?,
     val videoStreams: List<VideoStream>,
     val audioStreams: List<AudioStream>,
+    /** (Phase 2, v1.15.16) Direct + SABR video-only streams exactly
+     *  as the extractor returned them. [videoStreams] deliberately
+     *  excludes DIRECT video-only streams (playback firstOrNull
+     *  semantics), which hid real 1080p/1440p/2160p DASH downloads
+     *  from the quality sheet and the queue worker. Download code
+     *  reads [downloadableVideoStreams] instead. */
+    val videoOnlyStreams: List<VideoStream> = emptyList(),
     /** SABR streams among [videoStreams]/[audioStreams] (Phase 1):
      *  count of streams whose delivery method is SABR. The overlay
      *  shows "(sabr)" when either count is > 0; 0 means the
@@ -443,6 +450,7 @@ class YoutubeRepository {
                 dashMpdUrl = info.dashMpdUrl.takeIf { it.isNotBlank() },
                 videoStreams = videoStreams,
                 audioStreams = info.audioStreams,
+                videoOnlyStreams = info.videoOnlyStreams.orEmpty(),
                 sabrVideoCount = videoStreams.count { it.deliveryMethod == DeliveryMethod.SABR },
                 sabrAudioCount = info.audioStreams.count { it.deliveryMethod == DeliveryMethod.SABR },
                 subtitles = info.subtitles.orEmpty(),
@@ -661,6 +669,7 @@ class YoutubeRepository {
                     dashMpdUrl = info.dashMpdUrl.takeIf { it.isNotBlank() },
                     videoStreams = videoStreams,
                     audioStreams = info.audioStreams,
+                    videoOnlyStreams = info.videoOnlyStreams.orEmpty(),
                     sabrVideoCount = videoStreams.count { it.deliveryMethod == DeliveryMethod.SABR },
                     sabrAudioCount = info.audioStreams.count { it.deliveryMethod == DeliveryMethod.SABR },
                     subtitles = info.subtitles.orEmpty(),
@@ -915,3 +924,15 @@ internal fun sabrInfoOf(streams: StreamSet): YoutubeSabrInfo? =
         .filter { it.deliveryMethod == DeliveryMethod.SABR }
         .mapNotNull { it.deliveryMethodInfo as? YoutubeSabrInfo }
         .firstOrNull()
+
+/**
+ * (Phase 2, v1.15.16) Every video stream a download may pick from:
+ * progressive + SABR-merged ([StreamSet.videoStreams]) plus the
+ * direct video-only DASH streams mergeSabrVideoOnly keeps out of
+ * playback. De-duplicated by itag + delivery + URL so the SABR
+ * video-only streams present in both lists appear once.
+ */
+internal fun StreamSet.downloadableVideoStreams(): List<VideoStream> =
+    (videoStreams + videoOnlyStreams).distinctBy {
+        "${it.itag}|${it.deliveryMethod}|${it.url.orEmpty()}"
+    }

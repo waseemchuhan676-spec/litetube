@@ -56,6 +56,9 @@
 package com.litetube.app.sabr.parser
 
 import android.content.Context
+import android.media.MediaCodecInfo
+import android.media.MediaCodecList
+import android.os.Build
 import android.hardware.display.DisplayManager
 import android.util.Base64
 import android.util.Log
@@ -363,7 +366,7 @@ class SabrClient private constructor(
         // first, fork padBase64 style) instead of sending the UTF-8
         // bytes of the string as v1.14.0–v1.14.2 did. Only the byte
         // count and the encoding choice are logged — never the value.
-        val cached = PoTokenGenerator.getCachedWebClientPoToken()
+        val cached = PoTokenGenerator.getCachedWebClientPoToken(videoId)
         if (cached.isNotEmpty()) {
             val (bytes, encoding) = decodePoTokenBytes(cached)
             poToken = ByteString.copyFrom(bytes)
@@ -400,6 +403,10 @@ class SabrClient private constructor(
     private val metadataDurationsMs = ConcurrentHashMap<Int, Long>()
     /** itag -> short init-segment description (bytes + first bytes hex). */
     private val initSegmentDescriptions = ConcurrentHashMap<Int, String>()
+    /** (Phase 2) itag -> last segment number snapshot, so the SABR
+     *  downloader can read it off the dispatcher thread safely
+     *  (initializedFormats itself is dispatcher-confined). */
+    private val endSegmentNumbers = ConcurrentHashMap<Int, Long>()
 
     /**
      * (item 45) The session-level fatal error, if the server killed
@@ -600,6 +607,70 @@ class SabrClient private constructor(
         }
     }
 
+    /**
+     * (Phase 1, v1.15.15) VideoFormatCapability list from the real
+     * hardware decoders (MediaCodecList, same source SabrManifest
+     * filters representations with): a codec is advertised only
+     * when a decoder for its mime exists, `efficient` only when
+     * that decoder is hardware-accelerated (API 29+; older devices
+     * report false rather than guess), and 10-bit only when a
+     * decoder profile level says so (HEVC Main10, VP9 Profile 2/3,
+     * AV1 Main10). The protobuf enum NUMBER is sent, not the
+     * Kotlin ordinal. Computed once per session; a MediaCodecList
+     * failure advertises nothing rather than everything.
+     */
+    private val cachedCapabilities:
+        List<VideoFormatCapability> by lazy { queryDeviceCapabilities() }
+
+    private fun deviceVideoFormatCapabilities(): List<VideoFormatCapability> =
+        cachedCapabilities
+
+    private fun queryDeviceCapabilities(): List<VideoFormatCapability> {
+        val mimeByCodec = mapOf(
+            VideoFormatCapability.VideoCodec.H263 to "video/3gpp",
+            VideoFormatCapability.VideoCodec.H264 to "video/avc",
+            VideoFormatCapability.VideoCodec.VP8 to "video/x-vnd.on2.vp8",
+            VideoFormatCapability.VideoCodec.VP9 to "video/x-vnd.on2.vp9",
+            VideoFormatCapability.VideoCodec.MPEG4 to "video/mp4v-es",
+            VideoFormatCapability.VideoCodec.AV1 to "video/av01",
+            VideoFormatCapability.VideoCodec.H265 to "video/hevc"
+        )
+        val tenBitProfiles = setOf(
+            MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10,
+            MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10HDR10,
+            MediaCodecInfo.CodecProfileLevel.VP9Profile2,
+            MediaCodecInfo.CodecProfileLevel.VP9Profile3,
+            MediaCodecInfo.CodecProfileLevel.AV1ProfileMain10,
+            MediaCodecInfo.CodecProfileLevel.AV1ProfileMain10HDR10
+        )
+        val decoders = runCatching {
+            MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
+                .filter { !it.isEncoder }
+        }.getOrElse {
+            Log.w(TAG, "MediaCodecList unavailable; advertising no video capabilities")
+            return emptyList()
+        }
+        return mimeByCodec.mapNotNull { (codec, mime) ->
+            val supporting = decoders.filter { info ->
+                runCatching { mime in info.supportedTypes }.getOrDefault(false)
+            }
+            if (supporting.isEmpty()) return@mapNotNull null
+            val efficient = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+                supporting.any { it.isHardwareAccelerated }
+            val tenBit = supporting.any { info ->
+                runCatching {
+                    info.getCapabilitiesForType(mime).profileLevels
+                        .any { it.profile in tenBitProfiles }
+                }.getOrDefault(false)
+            }
+            VideoFormatCapability.newBuilder()
+                .setVideoCodec(codec.number)
+                .setIs10BitSupported(tenBit)
+                .setEfficient(efficient)
+                .build()
+        }
+    }
+
     @OptIn(UnstableApi::class)
     fun selectFormat(representation: Representation) {
         if (videoFormat == representation || audioFormat == representation) {
@@ -648,7 +719,7 @@ class SabrClient private constructor(
      * Calling [getNextSegment] with [PlaybackRequest.segment] set to a value larger than the last
      * segment number will crash the client.
      */
-    fun getEndSegmentNumber(formatId: FormatId): Long? = initializedFormats[formatId.itag]?.endSegmentNumber
+    fun getEndSegmentNumber(formatId: FormatId): Long? = endSegmentNumbers[formatId.itag]
 
     /**
      * Returns the segment specified in [playbackRequest].
@@ -680,12 +751,15 @@ class SabrClient private constructor(
             "getNextSegment: loading media data for $itag at position ${playbackRequest.playerPosition}"
         )
 
-        // synchronize buffered segments with the actually buffered segments from the player
-        initializedFormats[itag]?.bufferedSegments?.keys?.retainAll(playbackRequest.bufferedSegments)
-
         return runBlocking {
             // ensure that the data is only ever accessed by a single thread
             withContext(dispatcher) {
+                // (Phase 1, v1.15.15) Synchronize buffered segments
+                // INSIDE the dispatcher: this retainAll used to mutate
+                // the plain MutableMap from the caller thread while
+                // media() wrote it on the dispatcher — a data race.
+                initializedFormats[itag]?.bufferedSegments?.keys
+                    ?.retainAll(playbackRequest.bufferedSegments)
                 var format = initializedFormats[itag]
                 if (format == null || !format.hasSegment(playbackRequest.segment)) {
                     // remove segments that where downloaded, but never requested by the player
@@ -912,15 +986,11 @@ class SabrClient private constructor(
             .setMediaCapabilities(
                 MediaCapabilities.newBuilder()
                     .setHdrModeBitmask(if (supportsHdr(LiteTubeApp.instance)) 3 else 0)
-                    .addAllVideoFormatCapabilities(
-                        VideoFormatCapability.VideoCodec.entries.map {
-                            VideoFormatCapability.newBuilder()
-                                .setVideoCodec(it.ordinal)
-                                .setIs10BitSupported(true)
-                                .setEfficient(true)
-                                .build()
-                        }
-                    )
+                    // (Phase 1, v1.15.15) Real device capabilities
+                    // (MediaCodecList), not "every codec, 10-bit,
+                    // efficient" — claiming codecs the box cannot
+                    // decode invites formats that then fail.
+                    .addAllVideoFormatCapabilities(deviceVideoFormatCapabilities())
                     .build()
             )
             .setEnabledTrackTypesBitfield(if (videoFormat == null) 1 else 0)
@@ -1250,6 +1320,7 @@ class SabrClient private constructor(
                     duration = duration
                 )
                 initializedFormats[itag] = format
+                endSegmentNumbers[itag] = endSegmentNumber
                 // (v1.14.3 Stage III, item 36) Snapshot the metadata
                 // duration for the chunk source's period-duration
                 // reconciliation (read from the loading thread).

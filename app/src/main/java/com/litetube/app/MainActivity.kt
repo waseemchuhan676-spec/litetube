@@ -859,16 +859,15 @@ class MainActivity : AppCompatActivity() {
                     hidePlayerError()
                     val position = playerManager.player.currentPosition
                     val wasPlaying = playerManager.player.isPlaying
-                    // (v1.15.8) This call bypasses playSource: reset
-                    // the probe here, or the new attempt shows the
-                    // failed attempt's bytes and its retry opens
-                    // unguarded.
-                    PlayerManager.resetDirectProbe()
-                    playerManager.playUrl(
-                        fallback, listOfNotNull(currentSubtitle),
+                    // (Phase 1, v1.15.15) Through playSource so
+                    // currentPlaybackSource/Url stay in sync for
+                    // the next error's recovery + diagnostics
+                    // (playSource also resets the direct probe).
+                    playSource(
+                        PlaybackSource.Single(fallback),
+                        listOfNotNull(currentSubtitle),
                         position, wasPlaying
                     )
-                    currentPlaybackUrl = fallback
                     return
                 }
                 // (v1.13.12) Merged playback has no progressive stream
@@ -889,14 +888,10 @@ class MainActivity : AppCompatActivity() {
                     hidePlayerError()
                     val position = playerManager.player.currentPosition
                     val wasPlaying = playerManager.player.isPlaying
-                    // (v1.15.8) Bypasses playSource: reset the probe
-                    // here (see the 360p fallback above).
-                    PlayerManager.resetDirectProbe()
-                    playerManager.playMerged(
-                        downgrade.video, downgrade.audio,
+                    playSource(
+                        PlaybackSource.Merged(downgrade.video, downgrade.audio),
                         listOfNotNull(currentSubtitle), position, wasPlaying
                     )
-                    currentPlaybackUrl = downgrade.video.url
                     return
                 }
             }
@@ -920,14 +915,10 @@ class MainActivity : AppCompatActivity() {
                     hidePlayerError()
                     val position = playerManager.player.currentPosition
                     val wasPlaying = playerManager.player.isPlaying
-                    // (v1.15.8) Bypasses playSource: reset the probe
-                    // here (see the 360p fallback above).
-                    PlayerManager.resetDirectProbe()
-                    playerManager.playMerged(
-                        avcPair.video, avcPair.audio,
+                    playSource(
+                        PlaybackSource.Merged(avcPair.video, avcPair.audio),
                         listOfNotNull(currentSubtitle), position, wasPlaying
                     )
-                    currentPlaybackUrl = avcPair.video.url
                     return
                 }
             }
@@ -1400,6 +1391,7 @@ class MainActivity : AppCompatActivity() {
         // A downloaded file tapped in My Files (§2) plays immediately.
         handleLocalFileIntent(intent)
         statusText.text = getString(R.string.status_idle)
+        handleSharedLinkIntent(intent)
         // TV first focus (v1.13.2, Issue 2 + 3 — TV only): the remote
         // starts on the search field. On a phone the field must stay
         // unfocused until the user taps it — auto-focus at launch used
@@ -1480,6 +1472,7 @@ class MainActivity : AppCompatActivity() {
         // My Files (§2) brings the existing Activity forward with a
         // file URI instead of starting a second one.
         handleLocalFileIntent(intent)
+        handleSharedLinkIntent(intent)
     }
 
     /**
@@ -2869,11 +2862,15 @@ class MainActivity : AppCompatActivity() {
     private fun qualitySheetOptions(streams: StreamSet): List<QualityOption> {
         val options = mutableListOf<QualityOption>()
         val seenUrls = mutableSetOf<String>()
+        // (Phase 2) Downloads pick from progressive + direct
+        // video-only + SABR streams; streams.videoStreams alone
+        // hid every direct 1080p/1440p/2160p DASH pair.
+        val downloadable = streams.downloadableVideoStreams()
         // DASH (v1.13.2 MP4; v1.13.10 WebM): real 2160p / 1440p /
         // 1080p — video-only + audio, muxed into one file.
         for (height in listOf(2160, 1440, 1080)) {
             val dash = QualitySelector.selectDash(
-                streams.videoStreams, streams.audioStreams, height
+                downloadable, streams.audioStreams, height
             )
             if (dash != null) {
                 val videoUrl = dash.video.url ?: continue
@@ -2904,7 +2901,7 @@ class MainActivity : AppCompatActivity() {
             // (v1.13.10). Most modern HD uploads are VP9-only, so
             // this is the row that actually unlocks the height.
             val webm = QualitySelector.selectDashWebm(
-                streams.videoStreams, streams.audioStreams, height
+                downloadable, streams.audioStreams, height
             )
             if (webm != null) {
                 val videoUrl = webm.video.url ?: continue
@@ -2931,11 +2928,61 @@ class MainActivity : AppCompatActivity() {
                 )
                 continue
             }
+            // (Phase 2) No direct pair: a SABR pair at this height
+            // downloads through the SABR session instead (segments
+            // + mux) — SABR-only videos get real rows, not greyed
+            // ones. MP4 family first, then WebM, same order as the
+            // direct pairs above.
+            val sabrMp4 = QualitySelector.selectSabrDash(
+                downloadable, streams.audioStreams, height, webm = false
+            )
+            val sabrWebm = if (sabrMp4 == null) {
+                QualitySelector.selectSabrDash(
+                    downloadable, streams.audioStreams, height, webm = true
+                )
+            } else {
+                null
+            }
+            val sabr = sabrMp4 ?: sabrWebm
+            if (sabr != null) {
+                val size = QualitySelector.estimateDashSizeBytes(
+                    sabr.video, sabr.audio, streams.durationSeconds
+                )
+                options.add(
+                    QualityOption(
+                        quality = when {
+                            sabrWebm != null && height == 2160 ->
+                                DownloadQuality.DASH_WEBM_2160
+                            sabrWebm != null && height == 1440 ->
+                                DownloadQuality.DASH_WEBM_1440
+                            sabrWebm != null -> DownloadQuality.DASH_WEBM_1080
+                            height == 2160 -> DownloadQuality.DASH_2160
+                            height == 1440 -> DownloadQuality.DASH_1440
+                            else -> DownloadQuality.DASH_1080
+                        },
+                        label = if (sabrWebm != null) {
+                            "${sabr.actualLabel} · " +
+                                getString(R.string.download_format_webm)
+                        } else {
+                            "${sabr.actualLabel} · MP4"
+                        },
+                        sublabel = formatEstimatedSize(size),
+                        sublabelPrefix = "",
+                        estimatedSizeBytes = size,
+                        // No URL exists; the pair itself routes the
+                        // tap to the SABR downloader.
+                        streamUrl = null,
+                        dashVideo = sabr.video,
+                        dashAudio = sabr.audio
+                    )
+                )
+                continue
+            }
             // Neither pair exists at this height (v1.13.6, §4): show
             // the row greyed out instead of hiding it — the cap is
             // per video, and the user can see it.
             val extensions = QualitySelector.videoOnlyExtensionsAtHeight(
-                streams.videoStreams, height
+                downloadable, height
             )
             val reason = if (extensions.contains("webm")) {
                 getString(R.string.download_unavailable_vp9, height)
@@ -2980,8 +3027,18 @@ class MainActivity : AppCompatActivity() {
         }
         // Audio: one row per distinct native stream (v1.13.0, §3) —
         // "Audio only · M4A 128 kbps", never a fake MP3 row.
-        for (audio in QualitySelector.selectAudioOptions(streams.audioStreams)) {
-            val url = audio.url ?: continue
+        // (Phase 2) When no direct audio URL exists, SABR audio
+        // rows appear instead and download via the SABR session.
+        val directAudio = QualitySelector.selectAudioOptions(streams.audioStreams)
+        val audioOptions = if (directAudio.isNotEmpty()) {
+            directAudio
+        } else {
+            QualitySelector.selectAudioOptions(
+                streams.audioStreams, requireUrl = false
+            ).filter { it.deliveryMethod == DeliveryMethod.SABR }
+        }
+        for (audio in audioOptions) {
+            val url = audio.url
             val ext = QualitySelector.audioExtension(audio).uppercase()
             val bitrate = if (audio.averageBitrate > 0) {
                 getString(R.string.download_audio_bitrate, audio.averageBitrate / 1000)
@@ -3816,9 +3873,39 @@ class MainActivity : AppCompatActivity() {
                 val audio = audioStream ?: QualitySelector.selectAudio(streams.audioStreams)
                 val audioUrl = audio?.url
                 if (audioUrl == null) {
-                    val text = getString(R.string.status_download_failed)
-                    statusText.text = text
-                    Toast.makeText(this@MainActivity, text, Toast.LENGTH_SHORT).show()
+                    // (Phase 2) SABR-only audio: segments via the
+                    // SABR session instead of failing.
+                    val sabrAudio = audio?.takeIf {
+                        it.deliveryMethod == DeliveryMethod.SABR
+                    } ?: QualitySelector.selectSabrAudio(streams.audioStreams)
+                    if (sabrAudio == null) {
+                        val text = getString(R.string.status_download_failed)
+                        statusText.text = text
+                        Toast.makeText(this@MainActivity, text, Toast.LENGTH_SHORT).show()
+                        return@launch
+                    }
+                    if (!checkDownloadGate(
+                            QualitySelector.estimateAudioSizeBytes(
+                                sabrAudio, streams.durationSeconds
+                            )
+                        )
+                    ) {
+                        return@launch
+                    }
+                    Toast.makeText(
+                        this@MainActivity, R.string.status_downloading,
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    downloader.downloadSabrAudio(
+                        streams = streams,
+                        audioItag = sabrAudio.itag,
+                        extension = QualitySelector.audioExtension(sabrAudio),
+                        fileNameOverride = fileNameOverride,
+                        subfolderOverride = subfolderOverride,
+                        estimatedBytes = QualitySelector.estimateAudioSizeBytes(
+                            sabrAudio, streams.durationSeconds
+                        )
+                    )
                     return@launch
                 }
                 if (!checkDownloadGate(
@@ -3903,9 +3990,50 @@ class MainActivity : AppCompatActivity() {
             val videoUrl = video.url
             val audioUrl = audio.url
             if (videoUrl.isNullOrBlank() || audioUrl.isNullOrBlank()) {
-                val text = getString(R.string.status_download_failed)
-                statusText.text = text
-                Toast.makeText(this@MainActivity, text, Toast.LENGTH_SHORT).show()
+                // (Phase 2) SABR pair (no URLs): download segments
+                // through the SABR session and mux, instead of
+                // failing the tap.
+                if (video.deliveryMethod != DeliveryMethod.SABR ||
+                    audio.deliveryMethod != DeliveryMethod.SABR
+                ) {
+                    val text = getString(R.string.status_download_failed)
+                    statusText.text = text
+                    Toast.makeText(this@MainActivity, text, Toast.LENGTH_SHORT).show()
+                    return@launch
+                }
+                if (!checkDownloadGate(
+                        QualitySelector.estimateDashSizeBytes(
+                            video, audio, streams.durationSeconds
+                        )
+                    )
+                ) {
+                    return@launch
+                }
+                Toast.makeText(
+                    this@MainActivity, R.string.status_downloading,
+                    Toast.LENGTH_SHORT
+                ).show()
+                downloader.downloadSabrDashVideo(
+                    streams = streams,
+                    wantedHeight = when (quality) {
+                        DownloadQuality.DASH_1440,
+                        DownloadQuality.DASH_WEBM_1440 -> 1440
+                        DownloadQuality.DASH_2160,
+                        DownloadQuality.DASH_WEBM_2160 -> 2160
+                        else -> 1080
+                    },
+                    webm = isWebm,
+                    videoItag = video.itag,
+                    audioItag = audio.itag,
+                    actualLabel = video.resolution,
+                    fileNameOverride = fileNameOverride,
+                    subfolderOverride = subfolderOverride,
+                    extension = if (isWebm) "webm" else "mp4",
+                    mimeType = if (isWebm) "video/webm" else "video/mp4",
+                    estimatedBytes = QualitySelector.estimateDashSizeBytes(
+                        video, audio, streams.durationSeconds
+                    )
+                )
                 return@launch
             }
             if (!checkDownloadGate(
@@ -4937,6 +5065,53 @@ class MainActivity : AppCompatActivity() {
      * Ready branch then plays them; the Error branch shows the retry
      * overlay over the poster.
      */
+
+    /** Phase 3: shared/deep-linked YouTube or direct-media link. */
+    private fun handleSharedLinkIntent(intent: Intent) {
+        val text = when (intent.action) {
+            Intent.ACTION_SEND -> intent.getStringExtra(Intent.EXTRA_TEXT)
+            Intent.ACTION_VIEW -> intent.dataString
+            else -> null
+        } ?: return
+        val parsed = VideoLinkParser.parse(text) ?: return
+        openParsedLink(parsed)
+    }
+
+    private fun openParsedLink(parsed: VideoLinkParser.ParsedLink) {
+        if (parsed.isDirectMedia) {
+            // Direct media: reuse the local-file player path.
+            val title = parsed.url.substringAfterLast("/").substringBefore("?")
+            handleLocalFileIntent(Intent().apply {
+                putExtra(EXTRA_LOCAL_URI, parsed.url)
+                putExtra(EXTRA_LOCAL_TITLE, title)
+            })
+        } else {
+            loadVideo(VideoItem(title = "", uploader = "", durationSeconds = 0, url = parsed.url))
+        }
+    }
+
+    /**
+     * Phase 3: clipboard auto-detect. Prompts once per distinct URL
+     * (remembered in prefs) so returning to the app never nags.
+     */
+    private fun checkClipboardForLink() {
+        if (isTelevision || isVideoLoaded()) return
+        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE)
+            as? android.content.ClipboardManager ?: return
+        val text = clipboard.primaryClip?.takeIf { it.itemCount > 0 }
+            ?.getItemAt(0)?.coerceToText(this)?.toString() ?: return
+        val parsed = VideoLinkParser.parse(text) ?: return
+        val prefs = getSharedPreferences("phase3", Context.MODE_PRIVATE)
+        if (prefs.getString("lastClipboardUrl", null) == parsed.url) return
+        prefs.edit().putString("lastClipboardUrl", parsed.url).apply()
+        AlertDialog.Builder(this)
+            .setTitle("Video link detected")
+            .setMessage(parsed.url)
+            .setPositiveButton("Play") { _, _ -> openParsedLink(parsed) }
+            .setNegativeButton("Dismiss", null)
+            .show()
+    }
+
     private fun loadVideo(item: VideoItem) {
         // The card's thumbnail is what the history entry shows, and
         // the poster while the streams resolve.
@@ -5728,6 +5903,7 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
+        checkClipboardForLink()
     }
 
     override fun onPause() {

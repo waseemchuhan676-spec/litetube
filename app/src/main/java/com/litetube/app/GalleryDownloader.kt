@@ -12,6 +12,9 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -148,13 +151,147 @@ class GalleryDownloader(
                     outputFormat = outputFormat
                 )
                 when (result) {
-                    DownloadEngine.EngineResult.Success -> {
+                    is DownloadEngine.EngineResult.Success -> {
                         _state.value = DownloadState.Done(fileName, actualLabel)
                         return
                     }
                     DownloadEngine.EngineResult.Cancelled -> {
                         // Single downloads have no pause: a cancel here
                         // means the activity went away mid-download.
+                        _state.value = DownloadState.Failed("Download cancelled")
+                        return
+                    }
+                    is DownloadEngine.EngineResult.Failed -> {
+                        lastError = IllegalStateException(result.reason)
+                        if (attempt == 0) _state.value = DownloadState.Running(0)
+                    }
+                }
+            } catch (e: Exception) {
+                lastError = e
+                if (attempt == 0) _state.value = DownloadState.Running(0)
+            }
+        }
+        _state.value = DownloadState.Failed(lastError?.message ?: "Download failed")
+    }
+
+    /** SABR DASH download (Phase 2): same state-flow contract as
+     *  [downloadDashVideo] — Running %, Done, Failed, one automatic
+     *  retry — but the segments come from the SABR session
+     *  (SabrDownloader) because the streams have no URL. The retry
+     *  resumes from the saved segment state instead of restarting. */
+    suspend fun downloadSabrDashVideo(
+        streams: StreamSet,
+        wantedHeight: Int,
+        webm: Boolean,
+        videoItag: Int?,
+        audioItag: Int?,
+        actualLabel: String,
+        fileNameOverride: String? = null,
+        subfolderOverride: String? = null,
+        extension: String = "mp4",
+        mimeType: String = "video/mp4",
+        estimatedBytes: Long = -1L
+    ) {
+        val fileName = QualitySelector.fileNameFor(
+            streams.title, fileNameOverride, extension
+        )
+        val sub = subfolderOverride ?: settings.downloadSubfolder
+        _state.value = DownloadState.Running(0)
+        var lastError: Exception? = null
+        repeat(2) { attempt ->
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    SabrDownloader.downloadDash(
+                        context = context,
+                        streams = streams,
+                        wantedHeight = wantedHeight,
+                        webm = webm,
+                        videoItag = videoItag,
+                        audioItag = audioItag,
+                        fileName = fileName,
+                        mimeType = mimeType,
+                        subfolder = sub,
+                        estimatedBytes = estimatedBytes,
+                        onProgress = { downloaded, total ->
+                            if (total > 0) {
+                                _state.value = DownloadState.Running(
+                                    (downloaded * 100 / total).toInt()
+                                        .coerceIn(0, 100)
+                                )
+                            }
+                        }
+                    )
+                }
+                when (result) {
+                    is DownloadEngine.EngineResult.Success -> {
+                        _state.value = DownloadState.Done(
+                            result.fileName ?: fileName, actualLabel
+                        )
+                        return
+                    }
+                    DownloadEngine.EngineResult.Cancelled -> {
+                        _state.value = DownloadState.Failed("Download cancelled")
+                        return
+                    }
+                    is DownloadEngine.EngineResult.Failed -> {
+                        lastError = IllegalStateException(result.reason)
+                        if (attempt == 0) _state.value = DownloadState.Running(0)
+                    }
+                }
+            } catch (e: Exception) {
+                lastError = e
+                if (attempt == 0) _state.value = DownloadState.Running(0)
+            }
+        }
+        _state.value = DownloadState.Failed(lastError?.message ?: "Download failed")
+    }
+
+    /** SABR audio-only download (Phase 2): no direct audio URL
+     *  exists, so segments come from the SABR session. Same
+     *  state-flow contract and resume-on-retry as above. */
+    suspend fun downloadSabrAudio(
+        streams: StreamSet,
+        audioItag: Int?,
+        extension: String,
+        fileNameOverride: String? = null,
+        subfolderOverride: String? = null,
+        estimatedBytes: Long = -1L
+    ) {
+        val fileName = QualitySelector.fileNameFor(
+            streams.title, fileNameOverride, extension
+        )
+        val sub = subfolderOverride ?: settings.downloadSubfolder
+        _state.value = DownloadState.Running(0)
+        var lastError: Exception? = null
+        repeat(2) { attempt ->
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    SabrDownloader.downloadAudio(
+                        context = context,
+                        streams = streams,
+                        audioItag = audioItag,
+                        fileName = fileName,
+                        mimeType = QualitySelector.audioMimeType(extension),
+                        subfolder = sub,
+                        estimatedBytes = estimatedBytes,
+                        onProgress = { downloaded, total ->
+                            if (total > 0) {
+                                _state.value = DownloadState.Running(
+                                    (downloaded * 100 / total).toInt()
+                                        .coerceIn(0, 100)
+                                )
+                            }
+                        }
+                    )
+                }
+                when (result) {
+                    is DownloadEngine.EngineResult.Success -> {
+                        _state.value = DownloadState.Done(
+                            result.fileName ?: fileName, "Audio"
+                        )
+                        return
+                    }
+                    DownloadEngine.EngineResult.Cancelled -> {
                         _state.value = DownloadState.Failed("Download cancelled")
                         return
                     }
@@ -267,8 +404,9 @@ class GalleryDownloader(
             withContext(Dispatchers.IO) {
                 val request = Request.Builder()
                     .url(subtitleUrl)
-                    .header("User-Agent", "Mozilla/5.0 (Linux; Android 10) LittleTube/1.0")
-                    .header("Referer", "https://www.youtube.com/")
+                    .header("User-Agent", YoutubeHeaders.USER_AGENT)
+                    .header("Origin", YoutubeHeaders.ORIGIN)
+                    .header("Referer", YoutubeHeaders.REFERER)
                     .build()
                 val text = okHttpClient.newCall(request).execute().use { response ->
                     if (!response.isSuccessful) return@withContext false
@@ -411,8 +549,9 @@ class GalleryDownloader(
                 // User-Agent the thumbnails already use, plus Referer.
                 val request = Request.Builder()
                     .url(streamUrl)
-                    .header("User-Agent", "Mozilla/5.0 (Linux; Android 10) LittleTube/1.0")
-                    .header("Referer", "https://www.youtube.com/")
+                    .header("User-Agent", YoutubeHeaders.USER_AGENT)
+                    .header("Origin", YoutubeHeaders.ORIGIN)
+                    .header("Referer", YoutubeHeaders.REFERER)
                     .build()
                 okHttpClient.newCall(request).execute().use { response ->
                     if (!response.isSuccessful) {
@@ -451,7 +590,18 @@ class GalleryDownloader(
 
     // ---- API 21–28: DownloadManager + MediaScanner ----
 
-    private fun downloadViaDownloadManager(
+    /**
+     * (Phase 2) API 24–28 path, now honest: the old code emitted
+     * Done immediately after enqueue() — before a single byte had
+     * downloaded — never checked COLUMN_STATUS, and leaked the
+     * receiver when the completion broadcast never matched. This
+     * suspends until DownloadManager reports STATUS_SUCCESSFUL
+     * (then MediaScanner indexes the file) or STATUS_FAILED (then
+     * it throws with the failure reason, so download()'s one
+     * automatic retry applies). The receiver is unregistered on
+     * completion, failure AND coroutine cancellation.
+     */
+    private suspend fun downloadViaDownloadManager(
         streamUrl: String,
         fileName: String,
         mimeType: String,
@@ -465,8 +615,9 @@ class GalleryDownloader(
             setTitle(fileName)
             setDescription("LittleTube download")
             // Same browser-like headers as the MediaStore path (v1.7.0).
-            addRequestHeader("User-Agent", "Mozilla/5.0 (Linux; Android 10) LittleTube/1.0")
-            addRequestHeader("Referer", "https://www.youtube.com/")
+            addRequestHeader("User-Agent", YoutubeHeaders.USER_AGENT)
+            addRequestHeader("Origin", YoutubeHeaders.ORIGIN)
+            addRequestHeader("Referer", YoutubeHeaders.REFERER)
             setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
             setDestinationInExternalPublicDir(
                 publicDir,
@@ -476,22 +627,88 @@ class GalleryDownloader(
             setAllowedOverRoaming(false)
         }
         val downloadId = manager.enqueue(request)
-
-        val receiver = object : BroadcastReceiver() {
-            override fun onReceive(ctx: Context, intent: Intent) {
-                val completedId =
-                    intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1L)
-                if (completedId != downloadId) return
-                context.unregisterReceiver(this)
-                val path = queryLocalPath(manager, downloadId, isAudio, sub)
-                if (path != null) {
-                    MediaScannerConnection.scanFile(context, arrayOf(path), arrayOf(mimeType), null)
-                } else {
-                    _state.value = DownloadState.Failed("Download finished but file not found")
+        suspendCancellableCoroutine { continuation ->
+            val receiver = object : BroadcastReceiver() {
+                override fun onReceive(ctx: Context, intent: Intent) {
+                    val completedId =
+                        intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1L)
+                    if (completedId != downloadId) return
+                    unregisterSafely(this)
+                    if (!continuation.isActive) return
+                    val (status, reason) = queryStatus(manager, downloadId)
+                    when (status) {
+                        DownloadManager.STATUS_SUCCESSFUL -> {
+                            val path = queryLocalPath(manager, downloadId, isAudio, sub)
+                            if (path != null) {
+                                MediaScannerConnection.scanFile(
+                                    context, arrayOf(path), arrayOf(mimeType), null
+                                )
+                            }
+                            continuation.resume(Unit)
+                        }
+                        DownloadManager.STATUS_FAILED -> {
+                            continuation.resumeWithException(
+                                IllegalStateException(
+                                    "Download failed (reason $reason)"
+                                )
+                            )
+                        }
+                        else -> {
+                            // Broadcast fired but the row is not in a
+                            // terminal state (some firmwares): treat
+                            // as failure rather than hanging forever.
+                            continuation.resumeWithException(
+                                IllegalStateException(
+                                    "Download ended in state $status"
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+            context.registerReceiver(
+                receiver, IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE)
+            )
+            continuation.invokeOnCancellation {
+                unregisterSafely(receiver)
+                // Best effort: stop the system download too, so a
+                // cancelled coroutine does not leave a file
+                // downloading behind the user's back.
+                try {
+                    manager.remove(downloadId)
+                } catch (_: Exception) {
                 }
             }
         }
-        context.registerReceiver(receiver, IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE))
+    }
+
+    private fun unregisterSafely(receiver: BroadcastReceiver) {
+        try {
+            context.unregisterReceiver(receiver)
+        } catch (_: IllegalArgumentException) {
+            // Already unregistered — completion and cancellation
+            // can race; either way it is gone now.
+        }
+    }
+
+    /** (status, reason) for a DownloadManager row; (-1, -1) when
+     *  the row is gone. */
+    private fun queryStatus(
+        manager: DownloadManager,
+        downloadId: Long
+    ): Pair<Int, Int> {
+        manager.query(DownloadManager.Query().setFilterById(downloadId))?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val status = cursor.getInt(
+                    cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS)
+                )
+                val reason = cursor.getInt(
+                    cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_REASON)
+                )
+                return status to reason
+            }
+        }
+        return -1 to -1
     }
 
     private fun queryLocalPath(

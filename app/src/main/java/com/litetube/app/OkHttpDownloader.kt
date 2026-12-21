@@ -42,13 +42,17 @@ class OkHttpDownloader(
             for (name in response.headers.names()) {
                 headers[name] = response.headers.values(name)
             }
-            val body = response.body?.string() ?: ""
+            // (Phase 1, v1.15.15) Read the raw bytes ONCE and derive
+            // the text form from them. body.string() + toByteArray()
+            // corrupted binary responses (protobuf/gzip) through a
+            // charset round-trip.
+            val rawBytes = response.body?.bytes() ?: ByteArray(0)
             return Response(
                 response.code,
                 response.message,
                 headers,
-                body,
-                body.toByteArray(),
+                String(rawBytes, Charsets.UTF_8),
+                rawBytes,
                 response.request.url.toString()
             )
         }
@@ -97,13 +101,13 @@ class OkHttpDownloader(
                     for (name in it.headers.names()) {
                         headers[name] = it.headers.values(name)
                     }
-                    val body = it.body?.string() ?: ""
+                    val rawBytes = it.body?.bytes() ?: ByteArray(0)
                     val result = Response(
                         it.code,
                         it.message,
                         headers,
-                        body,
-                        body.toByteArray(),
+                        String(rawBytes, Charsets.UTF_8),
+                        rawBytes,
                         it.request.url.toString()
                     )
                     try {

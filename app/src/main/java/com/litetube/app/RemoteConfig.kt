@@ -67,8 +67,9 @@ import kotlin.concurrent.thread
  * - notes: human-readable only, never shown to users.
  *
  * minSdk is 24: Signature.getInstance("Ed25519") exists only from
- * API 28, so verification is wrapped — on older APIs it throws and
- * the remote config is rejected (fail closed), cached/defaults win.
+ * API 28 — on older APIs the pure-Kotlin Ed25519Verifier checks
+ * the same signature instead (Phase 2), so old TV boxes are no
+ * longer locked out of signed config. Either path fails closed.
  * Base64 uses android.util.Base64, NOT java.util.Base64 (API 26).
  */
 
@@ -795,9 +796,9 @@ object RemoteConfig {
      * Verifies an envelope end to end: parse + structural checks
      * (RemoteConfigJson) + Ed25519 signature over the canonical
      * config bytes. Returns the parsed config on success, null on
-     * any failure (with the distinct reason logged). Fail closed:
-     * on API < 28 Signature.getInstance("Ed25519") throws and the
-     * config is rejected — cached/defaults keep working.
+     * any failure (with the distinct reason logged). Fail closed
+     * on both paths: platform Ed25519 (API 28+) or the built-in
+     * Ed25519Verifier (API 24–27, Phase 2).
      * The signature VALUE is never logged.
      */
     fun verifyEnvelope(envelopeText: String): RemoteConfigJson.ParsedConfig? {
@@ -816,22 +817,28 @@ object RemoteConfig {
             reject("signature is not valid base64")
             return null
         }
+        val canonicalBytes = canonical.toByteArray(Charsets.UTF_8)
         val ok = try {
             val publicKeyBytes = PUBLIC_KEY_X509_PREFIX + PUBLIC_KEY_RAW
             val publicKey = KeyFactory.getInstance("Ed25519")
                 .generatePublic(X509EncodedKeySpec(publicKeyBytes))
             val verifier = Signature.getInstance("Ed25519")
             verifier.initVerify(publicKey)
-            verifier.update(canonical.toByteArray(Charsets.UTF_8))
+            verifier.update(canonicalBytes)
             verifier.verify(signatureBytes)
         } catch (e: Exception) {
-            // NoSuchAlgorithmException (API < 28: no Ed25519), bad
-            // key spec, bad signature length — all fail CLOSED.
-            reject(
-                "signature verification unavailable/failed: " +
-                    "${e.javaClass.simpleName}: ${e.message}"
+            // (Phase 2) API < 28 has no platform Ed25519
+            // (NoSuchAlgorithmException): fall back to the
+            // pure-Kotlin verifier instead of rejecting every
+            // config on old TV boxes. A bad signature length or
+            // malformed key fails closed there too — verify()
+            // returns false, never throws.
+            Log.i(
+                TAG,
+                "RemoteConfig: platform Ed25519 unavailable " +
+                    "(${e.javaClass.simpleName}), using built-in verifier"
             )
-            return null
+            Ed25519Verifier.verify(PUBLIC_KEY_RAW, canonicalBytes, signatureBytes)
         }
         if (!ok) {
             reject("signature mismatch")

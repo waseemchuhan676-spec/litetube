@@ -100,7 +100,7 @@ class ThumbnailLoader(
         return try {
             val request = Request.Builder()
                 .url(url)
-                .header("User-Agent", "Mozilla/5.0 (Linux; Android 10) LittleTube/1.0")
+                .header("User-Agent", YoutubeHeaders.USER_AGENT)
                 .build()
             client.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) return null

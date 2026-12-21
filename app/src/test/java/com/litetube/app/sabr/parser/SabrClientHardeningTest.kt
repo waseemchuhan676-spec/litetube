@@ -34,16 +34,16 @@ class SabrClientHardeningTest {
         return when {
             value < 128 -> byteArrayOf(value.toByte())
             value <= 16_383 -> byteArrayOf(
-                (0x80 or (value and 0x3F)).toByte(),
+                (0x80 or (value and 0x3F).toInt()).toByte(),
                 ((value shr 6) and 0xFF).toByte()
             )
             value <= 2_097_151 -> byteArrayOf(
-                (0xC0 or (value and 0x1F)).toByte(),
+                (0xC0 or (value and 0x1F).toInt()).toByte(),
                 ((value shr 5) and 0xFF).toByte(),
                 ((value shr 13) and 0xFF).toByte()
             )
             value <= 268_435_455 -> byteArrayOf(
-                (0xE0 or (value and 0x0F)).toByte(),
+                (0xE0 or (value and 0x0F).toInt()).toByte(),
                 ((value shr 4) and 0xFF).toByte(),
                 ((value shr 12) and 0xFF).toByte(),
                 ((value shr 20) and 0xFF).toByte()
@@ -300,10 +300,14 @@ class SabrClientHardeningTest {
     }
 
     @Test
-    fun unknownCompressionAlgorithmThrows() {
-        assertThrows(SabrProtocolException::class.java) {
-            maybeDecompressData(CompressionType.UNRECOGNIZED, ftypBytes)
-        }
+    fun unknownCompressionFlagPassesRawContainerThrough() {
+        // UNKNOWN (0) is "unflagged", not an unsupported algorithm:
+        // raw container bytes pass through byte-identical. (The old
+        // UNRECOGNIZED case does not exist in the lite enum.)
+        assertArrayEquals(
+            ftypBytes,
+            requireNotNull(maybeDecompressData(CompressionType.UNKNOWN, ftypBytes))
+        )
     }
 
     @Test

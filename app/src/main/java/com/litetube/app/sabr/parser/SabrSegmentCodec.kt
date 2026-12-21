@@ -86,8 +86,40 @@ internal fun brotliBytesCapped(bytes: ByteArray, maxBytes: Int = MAX_BROTLI_SNIF
  * decodes to something that is not a segment. Never throws; null
  * means "pass the original bytes through", exactly as before.
  */
+/**
+ * (Phase 2, v1.15.16) True when [bytes] clearly start as a text
+ * error document — XML/HTML (`<`), JSON (`{`/`[`) — optionally
+ * after whitespace or a UTF-8 BOM. Such payloads are never brotli
+ * media; feeding them to the sniffer only burns CPU (up to the
+ * 64 MB output cap) before requireSegmentMagic rejects them with
+ * the real reason. Pure — unit-tested.
+ */
+internal fun looksLikeTextErrorPayload(bytes: ByteArray): Boolean {
+    var i = 0
+    // UTF-8 BOM
+    if (bytes.size >= 3 &&
+        bytes[0] == 0xEF.toByte() && bytes[1] == 0xBB.toByte() &&
+        bytes[2] == 0xBF.toByte()
+    ) i = 3
+    while (i < bytes.size &&
+        (bytes[i] == ' '.code.toByte() || bytes[i] == '\t'.code.toByte() ||
+            bytes[i] == '\n'.code.toByte() || bytes[i] == '\r'.code.toByte())
+    ) i++
+    if (i >= bytes.size) return false
+    val first = bytes[i]
+    return first == '<'.code.toByte() || first == '{'.code.toByte() ||
+        first == '['.code.toByte()
+}
+
 internal fun tryBrotliSniffFallback(bytes: ByteArray): ByteArray? {
     if (bytes.isEmpty() || startsWithSegmentMagic(bytes)) return null
+    // (Phase 2) Never sniff a text error document, and never sniff
+    // an input larger than the output cap — a real segment is a
+    // few MB, so either is corrupt/error bytes, not unflagged
+    // brotli. Null = pass through; requireSegmentMagic then names
+    // the failure honestly.
+    if (looksLikeTextErrorPayload(bytes)) return null
+    if (bytes.size > MAX_BROTLI_SNIFF_OUTPUT_BYTES) return null
     val decoded = try {
         brotliBytesCapped(bytes)
     } catch (e: Exception) {
