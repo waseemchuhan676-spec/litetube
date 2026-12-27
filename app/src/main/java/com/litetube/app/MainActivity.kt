@@ -1937,14 +1937,16 @@ class MainActivity : AppCompatActivity() {
             seekBy(10_000, seekForwardLabel); playerView.showController()
         }
         // Centre row follows controller visibility (natural player).
-        playerView.setControllerVisibilityListener { visibility ->
-            centerTransportRow.visibility = visibility
-            if (visibility == View.VISIBLE) {
-                if (::playerManager.isInitialized) {
-                    updateCenterPlayPauseButton(playerManager.player.isPlaying)
+        playerView.setControllerVisibilityListener(
+            PlayerView.ControllerVisibilityListener { visibility ->
+                centerTransportRow.visibility = visibility
+                if (visibility == View.VISIBLE) {
+                    if (::playerManager.isInitialized) {
+                        updateCenterPlayPauseButton(playerManager.player.isPlaying)
+                    }
                 }
             }
-        }
+        )
         val playerGestures = GestureDetector(this,
             object : GestureDetector.SimpleOnGestureListener() {
                 // (v1.15.19) Instant tap, no double-tap timeout wait:
