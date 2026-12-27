@@ -20,8 +20,8 @@ android {
         applicationId = "com.litetube.app"
         minSdk = 24
         targetSdk = 34
-        versionCode = 49
-        versionName = "1.15.17"
+        versionCode = 51
+        versionName = "1.15.19"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -113,6 +113,7 @@ dependencies {
     implementation("androidx.media3:media3-session:$media3Version")
     // OkHttp-backed data source so stream URLs can carry a User-Agent header.
     implementation("androidx.media3:media3-datasource-okhttp:$media3Version")
+    implementation("androidx.media3:media3-datasource:$media3Version")
 
     // WorkManager for the download queue (v1.13.0, §5): sequential
     // one-file-at-a-time downloads that survive the app being killed,
