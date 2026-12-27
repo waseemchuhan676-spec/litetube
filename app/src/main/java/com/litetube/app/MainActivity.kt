@@ -70,6 +70,7 @@ import androidx.media3.ui.PlayerView
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import androidx.work.WorkManager
+import com.google.android.material.bottomsheet.BottomSheetBehavior
 import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.litetube.app.sabr.manifest.SabrManifest
 import com.litetube.app.sabr.parser.PlaybackDiagnostics
@@ -290,10 +291,13 @@ class MainActivity : AppCompatActivity() {
     /** (v1.15.24) Smooth header collapse: per-view height animator,
      *  generation token (a reversed animation must not apply the
      *  old end state) and the natural height/margin to restore. */
-    private val topAnimators = mutableMapOf<Int, ValueAnimator>()
-    private val topAnimTokens = mutableMapOf<Int, Int>()
-    private val topNaturalHeights = mutableMapOf<Int, Int>()
-    private val topNaturalMargins = mutableMapOf<Int, Int>()
+    /** (v1.15.25) Sliding header overlay blocks + feed content. */
+    private lateinit var feedContent: View
+    private lateinit var headerSearchBlock: View
+    private lateinit var headerChromeBlock: View
+    private lateinit var playerDownloadOverlay: ImageButton
+    private var headerAnimator: ValueAnimator? = null
+    private var headerAnimToken = 0
     /** Accumulated scroll in one direction; the header only reacts
      *  past a threshold, so tiny wobbles never flicker it. */
     private var scrollAccumDy = 0
@@ -1330,6 +1334,19 @@ class MainActivity : AppCompatActivity() {
         topSearchRow = findViewById(R.id.topSearchRow)
         chipsScroll = findViewById(R.id.chipsScroll)
         shortcutsRow = findViewById(R.id.shortcutsRow)
+        feedContent = findViewById(R.id.feedContent)
+        headerSearchBlock = findViewById(R.id.headerSearchBlock)
+        headerChromeBlock = findViewById(R.id.headerChromeBlock)
+        // Suggestions expand the search block: chrome + feed padding
+        // follow its real height (only while header is shown).
+        headerSearchBlock.addOnLayoutChangeListener { _, _, top, _, bottom, _, oldTop, _, oldBottom ->
+            if (bottom - top != oldBottom - oldTop && headerAnimator == null &&
+                !topSectionHidden
+            ) {
+                syncHeaderLayout()
+            }
+        }
+        feedSection.post { syncHeaderLayout() }
         resultsList.addOnScrollListener(object : RecyclerView.OnScrollListener() {
             override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
                 // (v1.15.24) Endless scroll: near the bottom, fetch
@@ -1490,6 +1507,7 @@ class MainActivity : AppCompatActivity() {
             playerView.visibility = View.VISIBLE
             feedSection.visibility = View.GONE
             playerSection.visibility = View.VISIBLE
+            refreshDownloadOverlay()
             showPlayerPoster(currentThumbnailUrl)
             // (v1.15.2, P0-7) Same tracking as loadVideo(): BACK / ×
             // while this re-resolve is in flight cancels it.
@@ -1570,7 +1588,9 @@ class MainActivity : AppCompatActivity() {
         playerView.visibility = View.VISIBLE
         feedSection.visibility = View.GONE
         playerSection.visibility = View.VISIBLE
+            refreshDownloadOverlay()
         playerView.findViewById<View>(R.id.playerDownloadButton)?.visibility = View.GONE
+        refreshDownloadOverlay()
         hidePlayerPoster()
         hidePlayerError()
         hideEndScreen()
@@ -1924,6 +1944,9 @@ class MainActivity : AppCompatActivity() {
         findViewById<ImageButton>(R.id.playerDownloadButton).setOnClickListener {
             showDownloadQualitySheet()
         }
+        // (v1.15.25) Always-visible VidMate download overlay.
+        playerDownloadOverlay = findViewById(R.id.playerDownloadOverlay)
+        playerDownloadOverlay.setOnClickListener { showDownloadQualitySheet() }
 
         // Playback speed (v1.11.0, P0-2; 0.25×–3× + custom in v1.13.0,
         // §6a): tap cycles, long-press opens the custom-speed dialog.
@@ -2313,6 +2336,7 @@ class MainActivity : AppCompatActivity() {
     @SuppressLint("SourceLockedOrientationActivity")
     private fun togglePlayerLock() {
         isControllerLocked = !isControllerLocked
+        refreshDownloadOverlay()
         if (isControllerLocked) {
             if (!isTelevision) {
                 requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LOCKED
@@ -2343,6 +2367,7 @@ class MainActivity : AppCompatActivity() {
     private fun clearPlayerLockQuietly() {
         if (!isControllerLocked) return
         isControllerLocked = false
+        refreshDownloadOverlay()
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         playerView.setControllerShowTimeoutMs(CONTROLLER_TIMEOUT_MS)
         if (::playerLockButton.isInitialized) {
@@ -2517,6 +2542,7 @@ class MainActivity : AppCompatActivity() {
         videoTitle.text = ""
         videoMeta.text = ""
         playerSection.visibility = View.GONE
+        refreshDownloadOverlay()
         setTopSectionHidden(false)
         feedSection.visibility = View.VISIBLE
         // TV only (v1.13.2, Issue 2): the remote returns to the search
@@ -2756,106 +2782,138 @@ class MainActivity : AppCompatActivity() {
         // thi); a height animation grows the list gradually, and
         // only the three header views relayout — the RecyclerView
         // just gets taller, its rows are not rebound.
-        animateTopView(topSearchRow, show = !hidden)
+        animateHeader(searchShow = !hidden, chromeShow = !hidden && !searchMode)
         // Search mode (v1.13.4): bringing the top back restores only
         // the search row — the chips and shortcuts stay hidden until
         // the user clears the search (showHome) or picks a category
         // (loadCategory), so search results keep the full screen.
-        val chromeShow = !hidden && !searchMode
-        animateTopView(chipsScroll, show = chromeShow)
-        animateTopView(shortcutsRow, show = chromeShow)
+        // (chrome visibility is part of animateHeader above)
     }
 
-    /** Animates one header view open/closed by height (v1.15.24).
-     *  Reversing mid-animation continues from the current height;
-     *  the generation token stops a cancelled animator's end
-     *  callback from applying the stale final state. */
-    private fun animateTopView(view: View, show: Boolean) {
-        val id = view.id
-        val token = (topAnimTokens[id] ?: 0) + 1
-        topAnimTokens[id] = token
-        topAnimators.remove(id)?.cancel()
-        val params = view.layoutParams as? ViewGroup.MarginLayoutParams
-            ?: return
-        // Already in the target state and not mid-animation: no-op,
-        // so repeated show calls from the scroll listener are free.
-        if (id !in topAnimators &&
-            ((show && view.visibility == View.VISIBLE &&
-                params.height == ViewGroup.LayoutParams.WRAP_CONTENT &&
-                view.alpha == 1f) ||
-                (!show && view.visibility == View.GONE))
+    /** (v1.15.25) Slide the header overlay blocks up/down as one
+     *  piece: translationY only, alpha stays 1, no height shrink —
+     *  so icons never blur/squash. Feed top padding animates in
+     *  the same animator, so the list moves with the header and
+     *  never jumps (jhatka). Chrome slides under the search block
+     *  in search mode. Reversing mid-animation continues from the
+     *  current positions; the token stops stale end callbacks. */
+    private fun animateHeader(searchShow: Boolean, chromeShow: Boolean) {
+        if (!::headerSearchBlock.isInitialized) return
+        val searchH = headerSearchBlock.height.takeIf { it > 0 }
+            ?: dpToPx(48)
+        val chromeH = headerChromeBlock.height.takeIf { it > 0 }
+            ?: dpToPx(116)
+        val gap = dpToPx(10)
+        // Chrome sits below the (possibly suggestions-expanded)
+        // search block.
+        (headerChromeBlock.layoutParams as? ViewGroup.MarginLayoutParams)
+            ?.let { it.topMargin = searchH + gap; headerChromeBlock.layoutParams = it }
+        val targetSearchTy = if (searchShow) 0f else -searchH.toFloat()
+        val targetChromeTy = when {
+            chromeShow -> 0f
+            searchShow -> -chromeH.toFloat()
+            else -> -(chromeH + searchH + gap).toFloat()
+        }
+        val targetPadding = when {
+            searchShow && chromeShow -> searchH + gap + chromeH
+            searchShow -> searchH
+            else -> 0
+        }
+        val startSearchTy = headerSearchBlock.translationY
+        val startChromeTy = headerChromeBlock.translationY
+        val startPadding = feedContent.paddingTop
+        if (headerAnimator == null &&
+            startSearchTy == targetSearchTy &&
+            startChromeTy == targetChromeTy &&
+            startPadding == targetPadding
         ) return
-        if (params.topMargin > 0 && id !in topNaturalMargins) {
-            topNaturalMargins[id] = params.topMargin
-        }
-        val naturalMargin = topNaturalMargins[id] ?: 0
-        // Natural height: current height when laid out open, else
-        // the remembered one, else measure wrap-content.
-        if (view.visibility == View.VISIBLE && view.height > 0 &&
-            params.height == ViewGroup.LayoutParams.WRAP_CONTENT
-        ) {
-            topNaturalHeights[id] = view.height
-        }
-        val naturalHeight = topNaturalHeights[id] ?: run {
-            view.measure(
-                View.MeasureSpec.makeMeasureSpec(
-                    (view.parent as? View)?.width ?: 0,
-                    View.MeasureSpec.AT_MOST
-                ),
-                View.MeasureSpec.makeMeasureSpec(
-                    0, View.MeasureSpec.UNSPECIFIED
-                )
-            )
-            view.measuredHeight.also { topNaturalHeights[id] = it }
-        }
-        if (naturalHeight <= 0) {
-            view.visibility = if (show) View.VISIBLE else View.GONE
-            return
-        }
-        val startHeight = when {
-            view.visibility != View.VISIBLE -> 0
-            params.height >= 0 -> params.height
-            else -> naturalHeight
-        }
-        val startMargin = params.topMargin
-        val endHeight = if (show) naturalHeight else 0
-        val endMargin = if (show) naturalMargin else 0
-        if (startHeight == endHeight && startMargin == endMargin) {
-            view.visibility = if (show) View.VISIBLE else View.GONE
-            view.alpha = 1f
-            params.height = ViewGroup.LayoutParams.WRAP_CONTENT
-            params.topMargin = naturalMargin
-            view.layoutParams = params
-            return
-        }
-        view.visibility = View.VISIBLE
+        val token = ++headerAnimToken
+        headerAnimator?.cancel()
+        headerSearchBlock.alpha = 1f
+        headerChromeBlock.alpha = 1f
+        if (searchShow) headerSearchBlock.visibility = View.VISIBLE
+        if (chromeShow) headerChromeBlock.visibility = View.VISIBLE
         val animator = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = 220
             interpolator = DecelerateInterpolator()
             addUpdateListener { anim ->
-                if (topAnimTokens[id] != token) return@addUpdateListener
+                if (headerAnimToken != token) return@addUpdateListener
                 val f = anim.animatedValue as Float
-                params.height =
-                    (startHeight + (endHeight - startHeight) * f).toInt()
-                params.topMargin =
-                    (startMargin + (endMargin - startMargin) * f).toInt()
-                view.alpha = if (show) f else 1f - f
-                view.layoutParams = params
+                headerSearchBlock.translationY =
+                    startSearchTy + (targetSearchTy - startSearchTy) * f
+                headerChromeBlock.translationY =
+                    startChromeTy + (targetChromeTy - startChromeTy) * f
+                feedContent.setPadding(
+                    feedContent.paddingLeft,
+                    (startPadding + (targetPadding - startPadding) * f).toInt(),
+                    feedContent.paddingRight,
+                    feedContent.paddingBottom
+                )
             }
             addListener(object : AnimatorListenerAdapter() {
                 override fun onAnimationEnd(animation: Animator) {
-                    if (topAnimTokens[id] != token) return
-                    topAnimators.remove(id)
-                    params.height = ViewGroup.LayoutParams.WRAP_CONTENT
-                    params.topMargin = naturalMargin
-                    view.alpha = 1f
-                    view.visibility = if (show) View.VISIBLE else View.GONE
-                    view.layoutParams = params
+                    if (headerAnimToken != token) return
+                    headerAnimator = null
+                    headerSearchBlock.translationY = targetSearchTy
+                    headerChromeBlock.translationY = targetChromeTy
+                    headerSearchBlock.visibility =
+                        if (searchShow) View.VISIBLE else View.INVISIBLE
+                    headerChromeBlock.visibility =
+                        if (chromeShow) View.VISIBLE else View.INVISIBLE
+                    feedContent.setPadding(
+                        feedContent.paddingLeft, targetPadding,
+                        feedContent.paddingRight, feedContent.paddingBottom
+                    )
                 }
             })
         }
-        topAnimators[id] = animator
+        headerAnimator = animator
         animator.start()
+    }
+
+    /** Snap header overlay + feed padding to the current state
+     *  (first layout / suggestions expanded). No animation. */
+    private fun syncHeaderLayout() {
+        if (!::headerSearchBlock.isInitialized) return
+        if (headerSearchBlock.height <= 0) return
+        val searchH = headerSearchBlock.height
+        val chromeH = headerChromeBlock.height
+        val gap = dpToPx(10)
+        (headerChromeBlock.layoutParams as? ViewGroup.MarginLayoutParams)
+            ?.let { it.topMargin = searchH + gap; headerChromeBlock.layoutParams = it }
+        val chromeShow = !topSectionHidden && !searchMode
+        headerSearchBlock.translationY =
+            if (topSectionHidden) -searchH.toFloat() else 0f
+        headerChromeBlock.translationY = when {
+            chromeShow -> 0f
+            !topSectionHidden -> -chromeH.toFloat()
+            else -> -(chromeH + searchH + gap).toFloat()
+        }
+        headerSearchBlock.visibility =
+            if (topSectionHidden) View.INVISIBLE else View.VISIBLE
+        headerChromeBlock.visibility =
+            if (chromeShow) View.VISIBLE else View.INVISIBLE
+        val padding = when {
+            topSectionHidden -> 0
+            searchMode -> searchH
+            else -> searchH + gap + chromeH
+        }
+        feedContent.setPadding(
+            feedContent.paddingLeft, padding,
+            feedContent.paddingRight, feedContent.paddingBottom
+        )
+    }
+
+    /** (v1.15.25) Download overlay: visible while a (non-local)
+     *  video is on the player, hidden in lock mode. */
+    private fun refreshDownloadOverlay() {
+        if (!::playerDownloadOverlay.isInitialized) return
+        val local = playerView.findViewById<View>(R.id.playerDownloadButton)
+            ?.visibility == View.GONE
+        playerDownloadOverlay.visibility = if (
+            playerSection.visibility == View.VISIBLE &&
+            currentStreams != null && !isControllerLocked && !local
+        ) View.VISIBLE else View.GONE
     }
 
     /** Fresh list = fresh endless scroll (v1.15.24). */
@@ -2973,8 +3031,7 @@ class MainActivity : AppCompatActivity() {
     private fun setSearchChromeHidden(hidden: Boolean) {
         // (v1.15.24) Same naram height animation as the scroll
         // collapse, instead of the AutoTransition relayout.
-        animateTopView(chipsScroll, show = !hidden)
-        animateTopView(shortcutsRow, show = !hidden)
+        animateHeader(searchShow = !topSectionHidden, chromeShow = !hidden)
     }
 
     /** Empty-state watermark (v1.13.4, VidMate reference): a faint
@@ -3151,10 +3208,10 @@ class MainActivity : AppCompatActivity() {
             val headerRow = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = android.view.Gravity.CENTER_VERTICAL
-                setPadding(0, 20, 0, 8)
+                setPadding(0, dpToPx(10), 0, dpToPx(4))
             }
             val headerIcon = ImageView(this).apply {
-                layoutParams = LinearLayout.LayoutParams(56, 56)
+                layoutParams = LinearLayout.LayoutParams(dpToPx(24), dpToPx(24))
                 setBackgroundResource(R.drawable.sheet_icon_bg)
                 setImageResource(
                     if (section == "MUSIC") R.drawable.ic_music_note
@@ -3163,7 +3220,7 @@ class MainActivity : AppCompatActivity() {
                 imageTintList = ColorStateList.valueOf(
                     android.graphics.Color.WHITE
                 )
-                setPadding(12, 12, 12, 12)
+                setPadding(dpToPx(5), dpToPx(5), dpToPx(5), dpToPx(5))
             }
             val header = TextView(this).apply {
                 text = getString(
@@ -3173,10 +3230,10 @@ class MainActivity : AppCompatActivity() {
                         else -> R.string.sheet_video
                     }
                 )
-                textSize = 17f
+                textSize = 15f
                 setTypeface(typeface, android.graphics.Typeface.BOLD)
                 setTextColor(ContextCompat.getColor(this@MainActivity, R.color.lt_text_primary))
-                setPadding(24, 0, 0, 0)
+                setPadding(dpToPx(8), 0, 0, 0)
             }
             headerRow.addView(headerIcon)
             headerRow.addView(header)
@@ -3264,6 +3321,11 @@ class MainActivity : AppCompatActivity() {
             refreshDownloadsBadge()
         }
         dialog.setContentView(sheetView)
+        // (v1.15.25) Open fully expanded: whole sheet on one screen.
+        dialog.setOnShowListener {
+            dialog.behavior.state = BottomSheetBehavior.STATE_EXPANDED
+            dialog.behavior.skipCollapsed = true
+        }
         dialog.setOnDismissListener { if (qualitySheetDialog === dialog) qualitySheetDialog = null }
         qualitySheetDialog = dialog
         dialog.show()
@@ -3359,6 +3421,7 @@ class MainActivity : AppCompatActivity() {
     private fun qualitySheetOptions(streams: StreamSet): List<QualityOption> {
         val options = mutableListOf<QualityOption>()
         val seenUrls = mutableSetOf<String>()
+        val dashHeights = mutableSetOf<Int>()
         // (Phase 2) Downloads pick from progressive + direct
         // video-only + SABR streams; streams.videoStreams alone
         // hid every direct 1080p/1440p/2160p DASH pair.
@@ -3388,6 +3451,7 @@ class MainActivity : AppCompatActivity() {
                         dashAudio = dash.audio
                     )
                 )
+                dashHeights.add(height)
                 continue
             }
             // No AVC+AAC pair at this height: try VP9+Opus → WebM
@@ -3415,6 +3479,7 @@ class MainActivity : AppCompatActivity() {
                         dashAudio = webm.audio
                     )
                 )
+                dashHeights.add(height)
                 continue
             }
             // (Phase 2) No direct pair: a SABR pair at this height
@@ -3456,6 +3521,7 @@ class MainActivity : AppCompatActivity() {
                         dashAudio = sabr.audio
                     )
                 )
+                dashHeights.add(height)
                 continue
             }
             // Lower heights with no pair are skipped silently —
@@ -3490,6 +3556,10 @@ class MainActivity : AppCompatActivity() {
             DownloadQuality.P480, DownloadQuality.P360, DownloadQuality.P144
         )) {
             val selected = QualitySelector.selectVideo(streams.videoStreams, quality) ?: continue
+            // (v1.15.25) No duplicate height: DASH row already covers it.
+            val progHeight = Regex("""(\d+)p""").find(selected.actualLabel)
+                ?.groupValues?.get(1)?.toIntOrNull()
+            if (progHeight != null && progHeight in dashHeights) continue
             val url = selected.stream.url ?: continue
             if (!seenUrls.add(url)) continue
             val size = QualitySelector.estimateVideoSizeBytes(selected.stream, streams.durationSeconds)
@@ -3517,7 +3587,9 @@ class MainActivity : AppCompatActivity() {
             ).filter { it.deliveryMethod == DeliveryMethod.SABR }
         }
         val seenAudio = mutableSetOf<String>()
+        var musicCount = 0
         for (audio in audioOptions) {
+            if (musicCount >= 4) break
             val url = audio.url
             val ext = QualitySelector.audioExtension(audio).uppercase()
             // Bitrate may already be kbps (128) or bps (128000);
@@ -3528,6 +3600,7 @@ class MainActivity : AppCompatActivity() {
                 else -> audio.averageBitrate / 1000
             }
             if (!seenAudio.add("$kbps-$ext")) continue
+            musicCount++
             val label = if (kbps > 0) "${kbps}K ($ext)" else "Audio ($ext)"
             val size = QualitySelector.estimateAudioSizeBytes(audio, streams.durationSeconds)
             val sublabel = formatEstimatedSize(size)
@@ -3547,7 +3620,7 @@ class MainActivity : AppCompatActivity() {
         // Subtitles (v1.13.0, §6b): one row per language, real
         // captions first (auto-generated last).
         val seenLanguages = mutableSetOf<String>()
-        for (sub in streams.subtitles.sortedBy { it.isAutoGenerated }) {
+        for (sub in streams.subtitles.sortedBy { it.isAutoGenerated }.take(2)) {
             val lang = sub.languageTag
             if (!seenLanguages.add(lang)) continue
             val prefix = if (sub.isAutoGenerated) "$lang · auto-generated" else lang
@@ -3720,6 +3793,7 @@ class MainActivity : AppCompatActivity() {
                         // section; the bottom nav stays visible outside it.
                         feedSection.visibility = View.GONE
                         playerSection.visibility = View.VISIBLE
+            refreshDownloadOverlay()
                         playBestStream(state.streams)
                         // Related videos (v1.13.3): already resolved with
                         // the streams — submit them under the player;
@@ -4442,7 +4516,10 @@ class MainActivity : AppCompatActivity() {
                         subfolderOverride = subfolderOverride,
                         estimatedBytes = QualitySelector.estimateAudioSizeBytes(
                             sabrAudio, streams.durationSeconds
-                        )
+                        ),
+                        refreshStreams = { attempt ->
+                            repository.resolveStreamFresh(streams.pageUrl, attempt)
+                        }
                     )
                     return@launch
                 }
@@ -4458,7 +4535,14 @@ class MainActivity : AppCompatActivity() {
                     streamUrl = audioUrl,
                     extension = QualitySelector.audioExtension(audio),
                     fileNameOverride = fileNameOverride,
-                    subfolderOverride = subfolderOverride
+                    subfolderOverride = subfolderOverride,
+                    refreshUrl = { attempt ->
+                        repository.resolveStreamFresh(streams.pageUrl, attempt)
+                            ?.audioStreams
+                            ?.firstOrNull { it.itag == audio.itag }?.url
+                            ?: repository.resolveStreamFresh(streams.pageUrl, attempt)
+                                ?.let { QualitySelector.selectAudio(it.audioStreams)?.url }
+                    }
                 )
             } else {
                 val selected = QualitySelector.selectVideo(streams.videoStreams, quality)
@@ -4485,7 +4569,14 @@ class MainActivity : AppCompatActivity() {
                     actualLabel = selected.actualLabel,
                     extension = QualitySelector.videoExtension(selected.stream),
                     fileNameOverride = fileNameOverride,
-                    subfolderOverride = subfolderOverride
+                    subfolderOverride = subfolderOverride,
+                    refreshUrl = { attempt ->
+                        repository.resolveStreamFresh(streams.pageUrl, attempt)
+                            ?.let {
+                                QualitySelector.selectVideo(it.videoStreams, quality)
+                                    ?.stream?.url
+                            }
+                    }
                 )
             }
         }
@@ -4563,7 +4654,10 @@ class MainActivity : AppCompatActivity() {
                     mimeType = if (isWebm) "video/webm" else "video/mp4",
                     estimatedBytes = QualitySelector.estimateDashSizeBytes(
                         video, audio, streams.durationSeconds
-                    )
+                    ),
+                    refreshStreams = { attempt ->
+                        repository.resolveStreamFresh(streams.pageUrl, attempt)
+                    }
                 )
                 return@launch
             }
@@ -4589,6 +4683,27 @@ class MainActivity : AppCompatActivity() {
                     android.media.MediaMuxer.OutputFormat.MUXER_OUTPUT_WEBM
                 } else {
                     android.media.MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4
+                },
+                refreshUrls = { attempt ->
+                    val fresh = repository.resolveStreamFresh(
+                        streams.pageUrl, attempt
+                    ) ?: return@downloadDashVideo null
+                    val height = quality.name.substringAfterLast('_')
+                        .toIntOrNull() ?: 1080
+                    val pair = if (isWebm) {
+                        QualitySelector.selectDashWebm(
+                            fresh.downloadableVideoStreams(),
+                            fresh.audioStreams, height
+                        )
+                    } else {
+                        QualitySelector.selectDash(
+                            fresh.downloadableVideoStreams(),
+                            fresh.audioStreams, height
+                        )
+                    }
+                    val v = pair?.video?.url
+                    val a = pair?.audio?.url
+                    if (!v.isNullOrBlank() && !a.isNullOrBlank()) v to a else null
                 }
             )
         }
@@ -5664,6 +5779,7 @@ class MainActivity : AppCompatActivity() {
         playerView.visibility = View.VISIBLE
         feedSection.visibility = View.GONE
         playerSection.visibility = View.VISIBLE
+            refreshDownloadOverlay()
         showPlayerPoster(item.thumbnailUrl)
         // (v1.15.2, P0-7) Track the resolve so closePlayer() can
         // cancel it if the user taps × / BACK while it is in flight.

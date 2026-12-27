@@ -587,6 +587,17 @@ class YoutubeRepository {
     suspend fun resolveStream(pageUrl: String): StreamSet? {
         return try {
             val info = fetchWithLadder(pageUrl)
+            buildStreamSet(info, pageUrl)
+        } catch (e: Exception) {
+            // v1.13.9: log the real cause — the caller only ever saw
+            // a null, so no report was ever diagnosable.
+            Log.e(TAG, "resolveStream failed for $pageUrl: ${e.javaClass.simpleName}: ${e.message}", e)
+            null
+        }
+    }
+
+    /** StreamSet from extractor info (shared by resolve paths). */
+    private fun buildStreamSet(info: StreamInfo, pageUrl: String): StreamSet {
             // (v1.13.13) Log the stream counts — a phone test proves
             // whether the extractor returned anything at all.
             // (Phase 1) Also log the SABR breakdown so the phone test
@@ -608,7 +619,7 @@ class YoutubeRepository {
             if (tokenMissingVideoId != null) {
                 Log.w(TAG, "resolveStream: SABR-only set with missing poToken for videoId=$tokenMissingVideoId (pageUrl=$pageUrl)")
             }
-            StreamSet(
+            return StreamSet(
                 title = info.name,
                 uploader = info.uploaderName,
                 durationSeconds = info.duration,
@@ -629,12 +640,41 @@ class YoutubeRepository {
                 sabrTokenMissing = tokenMissingVideoId != null,
                 streamType = info.streamType
             )
-        } catch (e: Exception) {
-            // v1.13.9: log the real cause — the caller only ever saw
-            // a null, so no report was ever diagnosable.
-            Log.e(TAG, "resolveStream failed for $pageUrl: ${e.javaClass.simpleName}: ${e.message}", e)
-            null
+    }
+
+    /** (v1.15.25) Fresh re-resolve for a failed download: start at
+     *  the NEXT ladder client (attempt 1 = second client, wrapping)
+     *  so the retry gets URLs minted by a different client, then
+     *  fall through the rest of the ladder. Null when all fail. */
+    suspend fun resolveStreamFresh(pageUrl: String, attempt: Int): StreamSet? {
+        val clients = RemoteConfig.ladderClients()
+        if (clients.isEmpty()) return resolveStream(pageUrl)
+        val previous = NewPipe.getYoutubePlayerClient()
+        var sabrOnly: StreamInfo? = null
+        try {
+            for (i in clients.indices) {
+                val client = clients[(attempt + i) % clients.size]
+                try {
+                    NewPipe.setYoutubePlayerClient(client)
+                    val info = fetchStreamInfo(pageUrl)
+                    val hasDirect = (info.videoStreams + info.videoOnlyStreams +
+                        info.audioStreams).any {
+                        it.deliveryMethod != DeliveryMethod.SABR &&
+                            !it.url.isNullOrBlank()
+                    }
+                    Log.i(TAG, "download re-resolve client=$client direct=$hasDirect")
+                    if (hasDirect) return buildStreamSet(info, pageUrl)
+                    if (sabrOnly == null) sabrOnly = info
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(TAG, "download re-resolve $client failed: ${e.message}")
+                }
+            }
+        } finally {
+            NewPipe.setYoutubePlayerClient(previous)
         }
+        return sabrOnly?.let { buildStreamSet(it, pageUrl) }
     }
 
     /**

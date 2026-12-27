@@ -48,169 +48,101 @@
          weight=1 here — a RecyclerView with weight inside a ScrollView
          would measure all ~30 cards and kill recycling, which is why the
          feed is NOT inside the scroll container below. -->
-    <LinearLayout
+    <FrameLayout
         android:id="@+id/feedSection"
         android:layout_width="match_parent"
         android:layout_height="0dp"
-        android:layout_weight="1"
-        android:orientation="vertical">
+        android:layout_weight="1">
 
-        <!-- Search row: ONE clean row — a wide rounded grey pill (magnifier
-             + "Search or enter url"), a mic button and a gear button. No
-             separate SEARCH button (the reference has none; Enter on the
-             keyboard searches, as do the suggestions). The pill has NO red
-             border: its background is @drawable/search_pill (light grey,
-             grey border on focus only). -->
+        <!-- Feed content under the sliding header overlay (v1.15.25):
+             top padding is animated in step with the header slide. -->
         <LinearLayout
-            android:id="@+id/topSearchRow"
+            android:id="@+id/feedContent"
             android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:orientation="vertical"
+            android:paddingTop="172dp">
+        <!-- Loading / status line (not focusable). -->
+        <ProgressBar
+            android:id="@+id/loadingBar"
+            android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:gravity="center_vertical"
-            android:orientation="horizontal">
-
-            <EditText
-                android:id="@+id/searchInput"
-                android:layout_width="0dp"
-                android:layout_height="48dp"
-                android:layout_weight="1"
-                android:background="@drawable/search_pill"
-                android:drawableStart="@drawable/ic_search"
-                android:drawablePadding="8dp"
-                android:focusable="true"
-                android:focusableInTouchMode="true"
-                android:hint="@string/search_hint"
-                android:imeOptions="actionSearch"
-                android:inputType="textUri"
-                android:nextFocusDown="@+id/clearHistory"
-                android:nextFocusRight="@+id/voiceButton"
-                android:paddingStart="16dp"
-                android:paddingEnd="12dp"
-                android:singleLine="true"
-                android:textColor="@color/lt_text_primary"
-                android:textColorHint="@color/lt_text_hint"
-                android:textSize="16sp" />
-
-            <!-- Voice search (YouTube-style mic). Tapping it asks for the
-                 mic permission, then listens and searches what was heard.
-                 Hidden at runtime where no recognizer exists. -->
-            <ImageButton
-                android:id="@+id/voiceButton"
-                android:layout_width="48dp"
-                android:layout_height="48dp"
-                android:layout_marginStart="4dp"
-                android:background="@drawable/icon_button_bg"
-                android:contentDescription="@string/voice_search"
-                android:focusable="true"
-                android:focusableInTouchMode="true"
-                android:nextFocusDown="@+id/chipAll"
-                android:nextFocusLeft="@+id/searchInput"
-                android:nextFocusRight="@+id/downloadsButton"
-                android:nextFocusUp="@+id/searchInput"
-                android:padding="12dp"
-                android:src="@drawable/ic_mic" />
-
-            <!-- Settings (v1.5.0): opens the professional Settings screen
-                 (updates, downloads, about). Same focus rules as the mic. -->
-            <ImageButton
-                android:id="@+id/settingsButton"
-                android:layout_width="48dp"
-                android:layout_height="48dp"
-                android:layout_marginStart="4dp"
-                android:background="@drawable/icon_button_bg"
-                android:contentDescription="@string/settings_title"
-                android:focusable="true"
-                android:focusableInTouchMode="true"
-                android:nextFocusDown="@+id/chipAll"
-                android:nextFocusLeft="@+id/voiceButton"
-                android:nextFocusUp="@+id/searchInput"
-                android:padding="12dp"
-                android:src="@drawable/ic_settings" />
-
-            <!-- Downloads (v1.15.21, VidMate reference): opens My
-                 Files; badge shows active queue count. -->
-            <FrameLayout
-                android:layout_width="48dp"
-                android:layout_height="48dp"
-                android:layout_marginStart="4dp">
-                <ImageButton
-                    android:id="@+id/downloadsButton"
-                    android:layout_width="48dp"
-                    android:layout_height="48dp"
-                    android:background="@drawable/icon_button_bg"
-                    android:contentDescription="@string/downloads_title"
-                    android:focusable="true"
-                    android:focusableInTouchMode="true"
-                    android:nextFocusDown="@+id/chipShorts"
-                    android:nextFocusLeft="@+id/settingsButton"
-                    android:padding="12dp"
-                    android:src="@drawable/ic_download" />
-                <TextView
-                    android:id="@+id/downloadsBadge"
-                    android:layout_width="18dp"
-                    android:layout_height="18dp"
-                    android:layout_gravity="top|end"
-                    android:background="@drawable/badge_circle"
-                    android:focusable="false"
-                    android:gravity="center"
-                    android:textColor="@android:color/white"
-                    android:textSize="10sp"
-                    android:textStyle="bold"
-                    android:visibility="gone" />
-            </FrameLayout>
-        </LinearLayout>
-
-        <!-- Suggestions + recent searches, shown under the search bar while
-             typing or while the field is focused and empty. GONE otherwise.
-             Focus chain: search field -> Clear (history mode only) ->
-             suggestions list -> chips. GONE views are skipped by D-Pad
-             focus search, so the chain still works when parts hide. -->
-        <LinearLayout
-            android:id="@+id/suggestionsHeaderRow"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
+            android:layout_gravity="center_horizontal"
             android:layout_marginTop="8dp"
-            android:orientation="horizontal"
-            android:visibility="gone">
-
-            <TextView
-                android:id="@+id/suggestionsHeader"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:focusable="false"
-                android:textColor="@color/lt_text_secondary"
-                android:textSize="13sp" />
-
-            <TextView
-                android:id="@+id/clearHistory"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:background="@drawable/focus_border"
-                android:clickable="true"
-                android:focusable="true"
-                android:focusableInTouchMode="true"
-                android:nextFocusDown="@+id/suggestionsList"
-                android:nextFocusUp="@+id/searchInput"
-                android:padding="6dp"
-                android:text="@string/clear_history"
-                android:textColor="@color/lt_red"
-                android:textSize="13sp"
-                android:visibility="gone" />
-        </LinearLayout>
-
-        <androidx.recyclerview.widget.RecyclerView
-            android:id="@+id/suggestionsList"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:focusable="true"
-            android:focusableInTouchMode="true"
-            android:nextFocusDown="@+id/chipAll"
-            android:nextFocusUp="@+id/searchInput"
             android:visibility="gone" />
 
-        <!-- Category chips (VidMate reference): horizontally scrollable,
-             one row, D-Pad LEFT/RIGHT between chips. "All" restores the
-             home feed; the others load a feed for that category. The
+        <TextView
+            android:id="@+id/statusText"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:focusable="false"
+            android:paddingTop="4dp"
+            android:textColor="@color/lt_text_secondary"
+            android:textSize="14sp" />
+
+        <!-- Visible Retry on the search-error state (v1.15.2, P0-3):
+             re-runs the last query; hidden on Loading / Results. -->
+        <Button
+            android:id="@+id/searchRetryButton"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center_horizontal"
+            android:layout_marginTop="8dp"
+            android:focusable="true"
+            android:text="@string/player_retry"
+            android:visibility="gone" />
+
+        <!-- Search results (and, on launch, the home feed). Each video is a
+             card; the list itself is the D-Pad step between the shortcuts
+             row and the bottom nav. Bottom padding (with clipToPadding
+             off, v1.12.0) so the last card never sits flush against the
+             nav. The list sits in a FrameLayout with the empty-state
+             watermark behind it (v1.13.4): a faint "LiteTube" wordmark
+             centred in the results area, visible only while the list
+             holds no videos and nothing is loading — the feed's idle
+             face, never over videos or skeletons. -->
+        <FrameLayout
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1">
+
+            <com.litetube.app.SlowFlingRecyclerView
+                android:id="@+id/resultsList"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:clipToPadding="false"
+                android:focusable="true"
+                android:focusableInTouchMode="true"
+                android:nextFocusDown="@+id/bottomHome"
+                android:nextFocusUp="@+id/shortcutYouTube"
+                android:paddingBottom="96dp" />
+
+            <TextView
+                android:id="@+id/emptyWatermark"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="center"
+                android:focusable="false"
+                android:text="@string/watermark_litetube"
+                android:textColor="@color/lt_watermark"
+                android:textSize="44sp"
+                android:textStyle="bold"
+                android:visibility="gone" />
+        </FrameLayout>
+        </LinearLayout>
+
+        <!-- Chips + shortcuts overlay: slides up under the search
+             block (translationY only, no alpha/height blur). -->
+        <LinearLayout
+            android:id="@+id/headerChromeBlock"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_gravity="top"
+            android:layout_marginTop="58dp"
+            android:background="@color/lt_background"
+            android:elevation="2dp"
+            android:orientation="vertical"
+            android:paddingBottom="8dp">
              SELECTED chip is a BLACK pill with white text
              (@drawable/chip_selected); the rest are white pills with a
              light-grey border (@drawable/chip_unselected). The ScrollView
@@ -224,7 +156,7 @@
             android:id="@+id/chipsScroll"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="10dp"
+            android:layout_marginTop="0dp"
             android:fadingEdge="horizontal"
             android:focusable="false"
             android:focusableInTouchMode="false"
@@ -556,76 +488,173 @@
             </LinearLayout>
         </LinearLayout>
 
-        <!-- Loading / status line (not focusable). -->
-        <ProgressBar
-            android:id="@+id/loadingBar"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_gravity="center_horizontal"
-            android:layout_marginTop="8dp"
-            android:visibility="gone" />
+        </LinearLayout>
 
-        <TextView
-            android:id="@+id/statusText"
+        <!-- Search overlay: slides up as one block on scroll. -->
+        <LinearLayout
+            android:id="@+id/headerSearchBlock"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:focusable="false"
-            android:paddingTop="4dp"
-            android:textColor="@color/lt_text_secondary"
-            android:textSize="14sp" />
-
-        <!-- Visible Retry on the search-error state (v1.15.2, P0-3):
-             re-runs the last query; hidden on Loading / Results. -->
-        <Button
-            android:id="@+id/searchRetryButton"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_gravity="center_horizontal"
-            android:layout_marginTop="8dp"
-            android:focusable="true"
-            android:text="@string/player_retry"
-            android:visibility="gone" />
-
-        <!-- Search results (and, on launch, the home feed). Each video is a
-             card; the list itself is the D-Pad step between the shortcuts
-             row and the bottom nav. Bottom padding (with clipToPadding
-             off, v1.12.0) so the last card never sits flush against the
-             nav. The list sits in a FrameLayout with the empty-state
-             watermark behind it (v1.13.4): a faint "LiteTube" wordmark
-             centred in the results area, visible only while the list
-             holds no videos and nothing is loading — the feed's idle
-             face, never over videos or skeletons. -->
-        <FrameLayout
+            android:layout_gravity="top"
+            android:background="@color/lt_background"
+            android:elevation="4dp"
+            android:orientation="vertical">
+             + "Search or enter url"), a mic button and a gear button. No
+             separate SEARCH button (the reference has none; Enter on the
+             keyboard searches, as do the suggestions). The pill has NO red
+             border: its background is @drawable/search_pill (light grey,
+             grey border on focus only). -->
+        <LinearLayout
+            android:id="@+id/topSearchRow"
             android:layout_width="match_parent"
-            android:layout_height="0dp"
-            android:layout_weight="1">
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
 
-            <com.litetube.app.SlowFlingRecyclerView
-                android:id="@+id/resultsList"
-                android:layout_width="match_parent"
-                android:layout_height="match_parent"
-                android:clipToPadding="false"
+            <EditText
+                android:id="@+id/searchInput"
+                android:layout_width="0dp"
+                android:layout_height="48dp"
+                android:layout_weight="1"
+                android:background="@drawable/search_pill"
+                android:drawableStart="@drawable/ic_search"
+                android:drawablePadding="8dp"
                 android:focusable="true"
                 android:focusableInTouchMode="true"
-                android:nextFocusDown="@+id/bottomHome"
-                android:nextFocusUp="@+id/shortcutYouTube"
-                android:paddingBottom="96dp" />
+                android:hint="@string/search_hint"
+                android:imeOptions="actionSearch"
+                android:inputType="textUri"
+                android:nextFocusDown="@+id/clearHistory"
+                android:nextFocusRight="@+id/voiceButton"
+                android:paddingStart="16dp"
+                android:paddingEnd="12dp"
+                android:singleLine="true"
+                android:textColor="@color/lt_text_primary"
+                android:textColorHint="@color/lt_text_hint"
+                android:textSize="16sp" />
+
+            <!-- Voice search (YouTube-style mic). Tapping it asks for the
+                 mic permission, then listens and searches what was heard.
+                 Hidden at runtime where no recognizer exists. -->
+            <ImageButton
+                android:id="@+id/voiceButton"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:layout_marginStart="4dp"
+                android:background="@drawable/icon_button_bg"
+                android:contentDescription="@string/voice_search"
+                android:focusable="true"
+                android:focusableInTouchMode="true"
+                android:nextFocusDown="@+id/chipAll"
+                android:nextFocusLeft="@+id/searchInput"
+                android:nextFocusRight="@+id/downloadsButton"
+                android:nextFocusUp="@+id/searchInput"
+                android:padding="12dp"
+                android:src="@drawable/ic_mic" />
+
+            <!-- Settings (v1.5.0): opens the professional Settings screen
+                 (updates, downloads, about). Same focus rules as the mic. -->
+            <ImageButton
+                android:id="@+id/settingsButton"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:layout_marginStart="4dp"
+                android:background="@drawable/icon_button_bg"
+                android:contentDescription="@string/settings_title"
+                android:focusable="true"
+                android:focusableInTouchMode="true"
+                android:nextFocusDown="@+id/chipAll"
+                android:nextFocusLeft="@+id/voiceButton"
+                android:nextFocusUp="@+id/searchInput"
+                android:padding="12dp"
+                android:src="@drawable/ic_settings" />
+
+            <!-- Downloads (v1.15.21, VidMate reference): opens My
+                 Files; badge shows active queue count. -->
+            <FrameLayout
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:layout_marginStart="4dp">
+                <ImageButton
+                    android:id="@+id/downloadsButton"
+                    android:layout_width="48dp"
+                    android:layout_height="48dp"
+                    android:background="@drawable/icon_button_bg"
+                    android:contentDescription="@string/downloads_title"
+                    android:focusable="true"
+                    android:focusableInTouchMode="true"
+                    android:nextFocusDown="@+id/chipShorts"
+                    android:nextFocusLeft="@+id/settingsButton"
+                    android:padding="12dp"
+                    android:src="@drawable/ic_download" />
+                <TextView
+                    android:id="@+id/downloadsBadge"
+                    android:layout_width="18dp"
+                    android:layout_height="18dp"
+                    android:layout_gravity="top|end"
+                    android:background="@drawable/badge_circle"
+                    android:focusable="false"
+                    android:gravity="center"
+                    android:textColor="@android:color/white"
+                    android:textSize="10sp"
+                    android:textStyle="bold"
+                    android:visibility="gone" />
+            </FrameLayout>
+        </LinearLayout>
+
+        <!-- Suggestions + recent searches, shown under the search bar while
+             typing or while the field is focused and empty. GONE otherwise.
+             Focus chain: search field -> Clear (history mode only) ->
+             suggestions list -> chips. GONE views are skipped by D-Pad
+             focus search, so the chain still works when parts hide. -->
+        <LinearLayout
+            android:id="@+id/suggestionsHeaderRow"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:orientation="horizontal"
+            android:visibility="gone">
 
             <TextView
-                android:id="@+id/emptyWatermark"
+                android:id="@+id/suggestionsHeader"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:focusable="false"
+                android:textColor="@color/lt_text_secondary"
+                android:textSize="13sp" />
+
+            <TextView
+                android:id="@+id/clearHistory"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_gravity="center"
-                android:focusable="false"
-                android:text="@string/watermark_litetube"
-                android:textColor="@color/lt_watermark"
-                android:textSize="44sp"
-                android:textStyle="bold"
+                android:background="@drawable/focus_border"
+                android:clickable="true"
+                android:focusable="true"
+                android:focusableInTouchMode="true"
+                android:nextFocusDown="@+id/suggestionsList"
+                android:nextFocusUp="@+id/searchInput"
+                android:padding="6dp"
+                android:text="@string/clear_history"
+                android:textColor="@color/lt_red"
+                android:textSize="13sp"
                 android:visibility="gone" />
-        </FrameLayout>
-    </LinearLayout>
+        </LinearLayout>
 
-    <!-- Player state (v1.11.0, P0-1): dedicated player state, visible
+        <androidx.recyclerview.widget.RecyclerView
+            android:id="@+id/suggestionsList"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:focusable="true"
+            android:focusableInTouchMode="true"
+            android:nextFocusDown="@+id/chipAll"
+            android:nextFocusUp="@+id/searchInput"
+            android:visibility="gone" />
+
+        </LinearLayout>
+    </FrameLayout>
+
+    <!-- Player state (v1.11.0): dedicated player state, visible
          only while a video is loaded. Sticky player (v1.13.6, §3):
          the frame is fixed at the top; only the title, meta and
          related videos scroll, in the NestedScrollView below it —
@@ -841,6 +870,24 @@
                     android:textColor="@color/lt_surface"
                     android:textSize="16sp"
                     android:textStyle="bold"
+                    android:visibility="gone" />
+
+                <!-- VidMate download overlay (v1.15.25): always visible
+                     bottom-right while a video plays, even when the
+                     controller hides; hidden only in lock mode / local. -->
+                <ImageButton
+                    android:id="@+id/playerDownloadOverlay"
+                    android:layout_width="48dp"
+                    android:layout_height="48dp"
+                    android:layout_gravity="bottom|end"
+                    android:layout_margin="12dp"
+                    android:background="@drawable/download_arrow_bg"
+                    android:contentDescription="@string/download_video"
+                    android:elevation="6dp"
+                    android:focusable="true"
+                    android:focusableInTouchMode="true"
+                    android:padding="10dp"
+                    android:src="@drawable/ic_download_arrow"
                     android:visibility="gone" />
 
                 <ImageButton

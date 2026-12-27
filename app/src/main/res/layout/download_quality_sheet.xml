@@ -3,31 +3,35 @@
      rounded cards — header card (thumb+duration, title, Rename, path,
      storage + blue line, Change), options card (Music/Video 2-column
      grids built in MainActivity), big red DOWNLOAD button. -->
-<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
     android:background="#F2F2F2"
+    android:orientation="vertical"
+    android:padding="10dp">
+<ScrollView
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
     android:fillViewport="true">
 <LinearLayout
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
-    android:orientation="vertical"
-    android:padding="12dp">
+    android:orientation="vertical">
 
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:background="@drawable/sheet_card_bg"
         android:orientation="vertical"
-        android:padding="14dp">
+        android:padding="10dp">
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:gravity="center_vertical"
             android:orientation="horizontal">
             <FrameLayout
-                android:layout_width="104dp"
-                android:layout_height="60dp">
+                android:layout_width="84dp"
+                android:layout_height="48dp">
                 <ImageView
                     android:id="@+id/qualitySheetThumb"
                     android:layout_width="match_parent"
@@ -55,7 +59,7 @@
                 android:layout_marginStart="12dp"
                 android:layout_weight="1"
                 android:ellipsize="end"
-                android:maxLines="3"
+                android:maxLines="2"
                 android:textColor="@color/lt_text_primary"
                 android:textSize="15sp" />
             <TextView
@@ -89,7 +93,7 @@
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
+            android:layout_marginTop="8dp"
             android:gravity="center_vertical"
             android:orientation="horizontal">
             <ImageView
@@ -151,10 +155,10 @@
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="12dp"
+        android:layout_marginTop="8dp"
         android:background="@drawable/sheet_card_bg"
         android:orientation="vertical"
-        android:padding="14dp">
+        android:padding="10dp">
         <LinearLayout
             android:id="@+id/qualitySheetOptions"
             android:layout_width="match_parent"
@@ -162,11 +166,14 @@
             android:orientation="vertical" />
     </LinearLayout>
 
+</LinearLayout>
+</ScrollView>
+
     <Button
         android:id="@+id/qualitySheetDownloadButton"
         android:layout_width="match_parent"
         android:layout_height="54dp"
-        android:layout_marginTop="14dp"
+        android:layout_marginTop="10dp"
         android:background="@drawable/download_button_bg"
         android:drawableStart="@drawable/ic_download_arrow"
         android:drawablePadding="10dp"
@@ -176,4 +183,3 @@
         android:textSize="16sp"
         android:textStyle="bold" />
 </LinearLayout>
-</ScrollView>

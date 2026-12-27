@@ -48,7 +48,20 @@ class DownloadWorker(
             val item = queue.load().firstOrNull { it.status == QueueStatus.QUEUED }
                 ?: return Result.success()
             queue.update(item.id) { it.copy(status = QueueStatus.DOWNLOADING) }
-            downloadOne(queue, repository, settings, okHttpClient, item)
+            // (v1.15.25) Failed attempt retries with a fresh resolve
+            // from the next ladder client; parts on disk resume.
+            for (attempt in 0..2) {
+                if (attempt > 0) {
+                    queue.update(item.id) {
+                        it.copy(status = QueueStatus.DOWNLOADING, error = null)
+                    }
+                }
+                downloadOne(queue, repository, settings, okHttpClient, item, attempt)
+                val after = queue.load().firstOrNull { it.id == item.id }
+                if (after == null || after.status != QueueStatus.FAILED) break
+                val err = after.error.orEmpty()
+                if (err.contains("limit") || err.contains("No stream")) break
+            }
         }
     }
 
@@ -57,9 +70,14 @@ class DownloadWorker(
         repository: YoutubeRepository,
         settings: AppSettings,
         okHttpClient: OkHttpClient,
-        item: QueueItem
+        item: QueueItem,
+        attempt: Int = 0
     ) {
-        val streams = repository.resolveStream(item.pageUrl)
+        val streams = if (attempt == 0) {
+            repository.resolveStream(item.pageUrl)
+        } else {
+            repository.resolveStreamFresh(item.pageUrl, attempt)
+        }
         if (streams == null) {
             queue.update(item.id) {
                 it.copy(status = QueueStatus.FAILED, error = "Could not load video")
