@@ -41,7 +41,11 @@ data class VideoItem(
     val uploader: String,
     val durationSeconds: Long,
     val url: String,
-    val thumbnailUrl: String = ""
+    val thumbnailUrl: String = "",
+    /** View count from the extractor, -1 when unknown (v1.15.21). */
+    val viewCount: Long = -1,
+    /** Relative upload age text ("5 days ago"), empty when unknown. */
+    val uploadAge: String = ""
 )
 
 /** One fetched playlist page-set (v1.13.7): the videos collected
@@ -95,7 +99,12 @@ data class StreamSet(
      *  this set (VIDEO_STREAM, LIVE_STREAM, POST_LIVE_STREAM, ...).
      *  Field only — the SABR live exclusion in sabrSourceFor is
      *  Stage IV. Null for sets built without an extractor resolve. */
-    val streamType: StreamType? = null
+    val streamType: StreamType? = null,
+    /** Real counts from the extractor; -1 / empty when unknown.
+     *  Never invent a number for the player UI (v1.15.21). */
+    val viewCount: Long = -1,
+    val likeCount: Long = -1,
+    val uploadAge: String = ""
 )
 
 sealed interface VideoState {
@@ -293,7 +302,9 @@ class YoutubeRepository {
                             uploader = item.uploaderName,
                             durationSeconds = item.duration,
                             url = item.url,
-                            thumbnailUrl = cardThumbnail(item)
+                            thumbnailUrl = cardThumbnail(item),
+                            viewCount = item.viewCount,
+                            uploadAge = item.textualUploadDate.orEmpty()
                         )
                     }
                 val nextPage = try {
@@ -398,7 +409,9 @@ class YoutubeRepository {
                             uploader = item.uploaderName,
                             durationSeconds = item.duration,
                             url = item.url,
-                            thumbnailUrl = cardThumbnail(item)
+                            thumbnailUrl = cardThumbnail(item),
+                            viewCount = item.viewCount,
+                            uploadAge = item.textualUploadDate.orEmpty()
                         )
                     }
             }
@@ -505,7 +518,9 @@ class YoutubeRepository {
                             uploader = item.uploaderName,
                             durationSeconds = item.duration,
                             url = item.url,
-                            thumbnailUrl = cardThumbnail(item)
+                            thumbnailUrl = cardThumbnail(item),
+                            viewCount = item.viewCount,
+                            uploadAge = item.textualUploadDate.orEmpty()
                         )
                         consumed++
                     }
@@ -709,12 +724,17 @@ class YoutubeRepository {
                                 uploader = item.uploaderName,
                                 durationSeconds = item.duration,
                                 url = item.url,
-                                thumbnailUrl = cardThumbnail(item)
+                                thumbnailUrl = cardThumbnail(item),
+                                viewCount = item.viewCount,
+                                uploadAge = item.textualUploadDate.orEmpty()
                             )
                         },
                     streamInfo = info,
                     sabrTokenMissing = tokenMissingVideoId != null,
-                    streamType = info.streamType
+                    streamType = info.streamType,
+                    viewCount = info.viewCount,
+                    likeCount = info.likeCount,
+                    uploadAge = info.textualUploadDate.orEmpty()
                 )
             // (Phase 1) SABR session probe — fire-and-forget, so the
             // Ready state is not delayed. Runs once per video.

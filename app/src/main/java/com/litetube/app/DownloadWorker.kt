@@ -75,15 +75,8 @@ class DownloadWorker(
         // with "No stream for this quality".
         val downloadable = streams.downloadableVideoStreams()
         val isAudio = item.quality == DownloadQuality.AUDIO
-        val isDash = item.quality == DownloadQuality.DASH_1080 ||
-            item.quality == DownloadQuality.DASH_1440 ||
-            item.quality == DownloadQuality.DASH_2160 ||
-            item.quality == DownloadQuality.DASH_WEBM_1080 ||
-            item.quality == DownloadQuality.DASH_WEBM_1440 ||
-            item.quality == DownloadQuality.DASH_WEBM_2160
-        var isWebm = item.quality == DownloadQuality.DASH_WEBM_1080 ||
-            item.quality == DownloadQuality.DASH_WEBM_1440 ||
-            item.quality == DownloadQuality.DASH_WEBM_2160
+        val isDash = item.quality.name.startsWith("DASH_")
+        var isWebm = item.quality.name.startsWith("DASH_WEBM_")
         var url: String? = null
         var extension = "mp4"
         var mimeType = "video/mp4"
@@ -143,14 +136,8 @@ class DownloadWorker(
             // DASH pair (v1.13.2): real 1080p/1440p MP4, or (v1.13.10)
             // 1080p/1440p/2160p WebM — VP9 video + Opus audio, the only
             // HD+ download path on VP9-only videos.
-            val wantedHeight = when (item.quality) {
-                DownloadQuality.DASH_1440 -> 1440
-                DownloadQuality.DASH_2160 -> 2160
-                DownloadQuality.DASH_WEBM_1080 -> 1080
-                DownloadQuality.DASH_WEBM_1440 -> 1440
-                DownloadQuality.DASH_WEBM_2160 -> 2160
-                else -> 1080
-            }
+            val wantedHeight =
+                item.quality.name.substringAfterLast('_').toIntOrNull() ?: 1080
             val dash = if (isWebm) {
                 QualitySelector.selectDashWebm(
                     downloadable, streams.audioStreams, wantedHeight

@@ -104,7 +104,7 @@
                 android:focusableInTouchMode="true"
                 android:nextFocusDown="@+id/chipAll"
                 android:nextFocusLeft="@+id/searchInput"
-                android:nextFocusRight="@+id/settingsButton"
+                android:nextFocusRight="@+id/downloadsButton"
                 android:nextFocusUp="@+id/searchInput"
                 android:padding="12dp"
                 android:src="@drawable/ic_mic" />
@@ -125,6 +125,38 @@
                 android:nextFocusUp="@+id/searchInput"
                 android:padding="12dp"
                 android:src="@drawable/ic_settings" />
+
+            <!-- Downloads (v1.15.21, VidMate reference): opens My
+                 Files; badge shows active queue count. -->
+            <FrameLayout
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:layout_marginStart="4dp">
+                <ImageButton
+                    android:id="@+id/downloadsButton"
+                    android:layout_width="48dp"
+                    android:layout_height="48dp"
+                    android:background="@drawable/icon_button_bg"
+                    android:contentDescription="@string/downloads_title"
+                    android:focusable="true"
+                    android:focusableInTouchMode="true"
+                    android:nextFocusDown="@+id/chipShorts"
+                    android:nextFocusLeft="@+id/settingsButton"
+                    android:padding="12dp"
+                    android:src="@drawable/ic_download" />
+                <TextView
+                    android:id="@+id/downloadsBadge"
+                    android:layout_width="18dp"
+                    android:layout_height="18dp"
+                    android:layout_gravity="top|end"
+                    android:background="@drawable/badge_circle"
+                    android:focusable="false"
+                    android:gravity="center"
+                    android:textColor="@android:color/white"
+                    android:textSize="10sp"
+                    android:textStyle="bold"
+                    android:visibility="gone" />
+            </FrameLayout>
         </LinearLayout>
 
         <!-- Suggestions + recent searches, shown under the search bar while
@@ -193,16 +225,35 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="10dp"
+            android:fadingEdge="horizontal"
             android:focusable="false"
             android:focusableInTouchMode="false"
+            android:requiresFadingEdge="horizontal"
             android:scrollbars="none">
 
             <LinearLayout
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:orientation="horizontal">
-
-                <TextView
+                android:orientation="horizontal">                <TextView
+                    android:id="@+id/chipShorts"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginEnd="8dp"
+                    android:background="@drawable/chip_unselected"
+                    android:drawableStart="@drawable/ic_shorts_red"
+                    android:drawablePadding="6dp"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:focusableInTouchMode="true"
+                    android:nextFocusDown="@+id/shortcutYouTube"
+                    android:paddingBottom="8dp"
+                    android:paddingLeft="16dp"
+                    android:paddingRight="16dp"
+                    android:paddingTop="8dp"
+                    android:singleLine="true"
+                    android:text="@string/chip_shorts"
+                    android:textColor="@color/lt_text_primary"
+                    android:textSize="14sp" />                <TextView
                     android:id="@+id/chipAll"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
@@ -219,28 +270,7 @@
                     android:singleLine="true"
                     android:text="@string/chip_all"
                     android:textColor="@color/lt_text_primary"
-                    android:textSize="14sp" />
-
-                <TextView
-                    android:id="@+id/chipShorts"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginEnd="8dp"
-                    android:background="@drawable/chip_unselected"
-                    android:clickable="true"
-                    android:focusable="true"
-                    android:focusableInTouchMode="true"
-                    android:nextFocusDown="@+id/shortcutYouTube"
-                    android:paddingBottom="8dp"
-                    android:paddingLeft="16dp"
-                    android:paddingRight="16dp"
-                    android:paddingTop="8dp"
-                    android:singleLine="true"
-                    android:text="@string/chip_shorts"
-                    android:textColor="@color/lt_text_primary"
-                    android:textSize="14sp" />
-
-                <TextView
+                    android:textSize="14sp" />                <TextView
                     android:id="@+id/chipMusic"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
@@ -258,8 +288,42 @@
                     android:text="@string/chip_music"
                     android:textColor="@color/lt_text_primary"
                     android:textSize="14sp" />
-
                 <TextView
+                    android:id="@+id/chipGaming"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginEnd="8dp"
+                    android:background="@drawable/chip_unselected"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:focusableInTouchMode="true"
+                    android:nextFocusDown="@+id/shortcutYouTube"
+                    android:paddingBottom="8dp"
+                    android:paddingLeft="16dp"
+                    android:paddingRight="16dp"
+                    android:paddingTop="8dp"
+                    android:singleLine="true"
+                    android:text="@string/chip_gaming"
+                    android:textColor="@color/lt_text_primary"
+                    android:textSize="14sp" />
+                <TextView
+                    android:id="@+id/chipIndianPop"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginEnd="8dp"
+                    android:background="@drawable/chip_unselected"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:focusableInTouchMode="true"
+                    android:nextFocusDown="@+id/shortcutYouTube"
+                    android:paddingBottom="8dp"
+                    android:paddingLeft="16dp"
+                    android:paddingRight="16dp"
+                    android:paddingTop="8dp"
+                    android:singleLine="true"
+                    android:text="@string/chip_indian_pop"
+                    android:textColor="@color/lt_text_primary"
+                    android:textSize="14sp" />                <TextView
                     android:id="@+id/chipAction"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
@@ -276,6 +340,32 @@
                     android:text="@string/chip_action"
                     android:textColor="@color/lt_text_primary"
                     android:textSize="14sp" />
+                <TextView
+                    android:id="@+id/chipComedy"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginEnd="8dp"
+                    android:background="@drawable/chip_unselected"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:focusableInTouchMode="true"
+                    android:nextFocusDown="@+id/shortcutYouTube"
+                    android:paddingBottom="8dp"
+                    android:paddingLeft="16dp"
+                    android:paddingRight="16dp"
+                    android:paddingTop="8dp"
+                    android:singleLine="true"
+                    android:text="@string/chip_comedy"
+                    android:textColor="@color/lt_text_primary"
+                    android:textSize="14sp" />
+
+
+
+
+
+
+
+
             </LinearLayout>
         </HorizontalScrollView>
 
@@ -519,7 +609,7 @@
                 android:focusableInTouchMode="true"
                 android:nextFocusDown="@+id/bottomHome"
                 android:nextFocusUp="@+id/shortcutYouTube"
-                android:paddingBottom="16dp" />
+                android:paddingBottom="96dp" />
 
             <TextView
                 android:id="@+id/emptyWatermark"
@@ -804,6 +894,80 @@
                         android:focusable="false"
                         android:textColor="@color/lt_text_secondary"
                         android:textSize="14sp" />
+
+                    <!-- Channel row (v1.15.21): coloured letter avatar
+                         (no channel photo in data) + name + views/age
+                         in videoMeta above; like pill only when the
+                         extractor gave a real like count. -->
+                    <LinearLayout
+                        android:id="@+id/playerChannelRow"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="10dp"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+                        <TextView
+                            android:id="@+id/playerChannelAvatar"
+                            android:layout_width="36dp" android:layout_height="36dp"
+                            android:background="@drawable/avatar_circle"
+                            android:focusable="false" android:gravity="center"
+                            android:textColor="@android:color/white"
+                            android:textSize="16sp" android:textStyle="bold" />
+                        <TextView
+                            android:id="@+id/playerChannelName"
+                            android:layout_width="0dp" android:layout_height="wrap_content"
+                            android:layout_marginStart="10dp" android:layout_weight="1"
+                            android:ellipsize="end" android:focusable="false"
+                            android:maxLines="1"
+                            android:textColor="@color/lt_text_primary"
+                            android:textSize="14sp" android:textStyle="bold" />
+                        <LinearLayout
+                            android:id="@+id/playerLikePill"
+                            android:layout_width="wrap_content" android:layout_height="wrap_content"
+                            android:background="@drawable/chip_unselected"
+                            android:gravity="center_vertical" android:orientation="horizontal"
+                            android:paddingLeft="10dp" android:paddingRight="10dp"
+                            android:paddingTop="6dp" android:paddingBottom="6dp"
+                            android:visibility="gone">
+                            <ImageView
+                                android:layout_width="16dp" android:layout_height="16dp"
+                                android:focusable="false"
+                                android:src="@drawable/ic_thumb_up" />
+                            <TextView
+                                android:id="@+id/playerLikeCount"
+                                android:layout_width="wrap_content" android:layout_height="wrap_content"
+                                android:layout_marginStart="6dp" android:focusable="false"
+                                android:textColor="@color/lt_text_primary"
+                                android:textSize="13sp" />
+                        </LinearLayout>
+                    </LinearLayout>
+
+                    <!-- Action row (v1.15.21): Save / Popup / Play Audio /
+                         Share / Download — every button wired to a real
+                         action in MainActivity. -->
+                    <HorizontalScrollView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="10dp"
+                        android:fadingEdge="horizontal"
+                        android:requiresFadingEdge="horizontal"
+                        android:scrollbars="none">
+                        <LinearLayout
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:orientation="horizontal">
+                            <TextView android:id="@+id/actionSave"
+                                style="@style/PlayerActionChip" android:text="@string/action_save" />
+                            <TextView android:id="@+id/actionPopup"
+                                style="@style/PlayerActionChip" android:text="@string/action_popup" />
+                            <TextView android:id="@+id/actionPlayAudio"
+                                style="@style/PlayerActionChip" android:text="@string/action_play_audio" />
+                            <TextView android:id="@+id/actionShare"
+                                style="@style/PlayerActionChip" android:text="@string/share" />
+                            <TextView android:id="@+id/actionDownload"
+                                style="@style/PlayerActionChip" android:text="@string/download" />
+                        </LinearLayout>
+                    </HorizontalScrollView>
 
                     <!-- Related videos (v1.13.3): the extractor already returns
                          them with the streams — shown under the title/meta again

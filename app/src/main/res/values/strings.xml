@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">LittleTube</string>
-    <string name="search_hint">Search or enter url</string>
+    <string name="search_hint">Search videos or paste link</string>
     <!-- Empty-state watermark (v1.13.4): the faint wordmark centred in
          the empty results area. "LiteTube" is the product name used on
          the site and repo; app_name stays "LittleTube". -->
@@ -36,6 +36,30 @@
     <string name="chip_shorts">Shorts</string>
     <string name="chip_music">Music</string>
     <string name="chip_action">Action Thrillers</string>
+    <string name="chip_gaming">Gaming</string>
+    <string name="chip_indian_pop">Indian pop music</string>
+    <string name="chip_comedy">Comedy</string>
+    <string name="share">Share</string>
+    <string name="sheet_music">Music</string>
+    <string name="sheet_video">Video</string>
+    <string name="sheet_subtitles">Subtitles</string>
+    <string name="sheet_rename">Rename</string>
+    <string name="sheet_change">Change</string>
+    <string name="sheet_path">Path: %1$s</string>
+    <string name="sheet_storage">%1$s FREE / %2$s</string>
+    <string name="sheet_download">DOWNLOAD</string>
+    <string name="downloads_title">Downloads</string>
+    <string name="player_minimize">Minimize player</string>
+    <string name="player_autoplay">Autoplay</string>
+    <string name="player_cc">Subtitles</string>
+    <string name="player_background">Background play</string>
+    <string name="player_next">Next video</string>
+    <string name="action_save">Save</string>
+    <string name="action_popup">Popup</string>
+    <string name="action_play_audio">Play Audio</string>
+    <string name="saved_to_continue">Saved to Continue watching</string>
+    <string name="autoplay_on">Autoplay on</string>
+    <string name="autoplay_off">Autoplay off</string>
     <!-- Quick-access shortcuts (v1.4.0 landing page). -->
     <string name="shortcut_youtube">YouTube</string>
     <string name="shortcut_whatsapp">WhatsApp</string>

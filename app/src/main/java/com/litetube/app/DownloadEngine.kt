@@ -349,7 +349,7 @@ object DownloadEngine {
                 val onDisk = if (tempFile.exists()) tempFile.length() else 0L
                 if (onDisk > downloaded) downloaded = onDisk
                 if (++failures > 2) {
-                    return FetchResult.Failed(e.message ?: "Download failed")
+                    return FetchResult.Failed(e.message?.takeIf { it.isNotBlank() } ?: "network/server error, dobara try karein")
                 }
             }
         }

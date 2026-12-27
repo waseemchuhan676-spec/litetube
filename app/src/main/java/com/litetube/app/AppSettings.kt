@@ -124,6 +124,12 @@ class AppSettings(context: Context) {
     }
 
     /** Default OFF: when ON, downloads on mobile data are blocked. */
+    /** Autoplay next related video at end (v1.15.21). Default ON
+     *  (existing end-screen countdown behaviour). */
+    var autoplayNext: Boolean
+        get() = prefs.getBoolean(KEY_AUTOPLAY_NEXT, true)
+        set(value) = prefs.edit().putBoolean(KEY_AUTOPLAY_NEXT, value).apply()
+
     var wifiOnlyDownloads: Boolean
         get() = prefs.getBoolean(KEY_WIFI_ONLY, false)
         set(value) = prefs.edit().putBoolean(KEY_WIFI_ONLY, value).apply()
@@ -199,6 +205,7 @@ class AppSettings(context: Context) {
         const val KEY_LAST_USED_QUALITY = "last_used_quality"
         const val KEY_SUBFOLDER = "download_subfolder"
         const val KEY_WIFI_ONLY = "wifi_only_downloads"
+        const val KEY_AUTOPLAY_NEXT = "autoplay_next"
         const val KEY_MOBILE_LIMIT_MB = "mobile_data_limit_mb"
         const val KEY_WIFI_LIMIT_MB = "wifi_limit_mb"
         const val SUBFOLDER_DEFAULT = "LittleTube"

@@ -1,5 +1,7 @@
 package com.litetube.app
 
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
 import android.view.KeyEvent
 import android.view.LayoutInflater
 import android.view.View
@@ -184,16 +186,24 @@ class SearchResultsAdapter(
         // exists in the data.
         resultHolder.avatar.text =
             item.uploader.firstOrNull()?.uppercaseChar()?.toString() ?: ""
+        // (v1.15.21) No channel photo in the data: a stable colour
+        // per channel name instead of the same grey for everyone.
+        resultHolder.avatar.background = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(avatarColor(item.uploader))
+        }
         resultHolder.title.text = item.title
         val duration = formatDuration(item.durationSeconds)
         resultHolder.durationBadge.text = duration
         resultHolder.durationBadge.visibility =
             if (duration.isEmpty()) View.GONE else View.VISIBLE
-        resultHolder.meta.text = if (duration.isEmpty()) {
-            item.uploader
-        } else {
-            "${item.uploader} • $duration"
-        }
+        // (v1.15.21) Duration lives on the thumbnail badge only;
+        // meta shows channel • views • age when the data has them.
+        resultHolder.meta.text = listOf(
+            item.uploader,
+            formatViewCount(item.viewCount),
+            item.uploadAge
+        ).filter { it.isNotBlank() }.joinToString(" • ")
         resultHolder.itemView.setOnClickListener { onItemClick(item) }
         resultHolder.downloadButton.setOnClickListener { onDownloadClick(item) }
         resultHolder.menuButton.setOnClickListener { onMenuClick(item, it) }
@@ -241,6 +251,25 @@ class SearchResultsAdapter(
         else items.size + headerItems.size + if (headerText != null) 1 else 0
 
     companion object {
+        private val AVATAR_COLORS = intArrayOf(
+            0xFFC62828.toInt(), 0xFF6A1B9A.toInt(), 0xFF1565C0.toInt(),
+            0xFF00838F.toInt(), 0xFF2E7D32.toInt(), 0xFFEF6C00.toInt(),
+            0xFF4E342E.toInt(), 0xFF37474F.toInt()
+        )
+
+        fun avatarColor(name: String): Int =
+            if (name.isBlank()) Color.GRAY
+            else AVATAR_COLORS[(name.hashCode() and Int.MAX_VALUE) % AVATAR_COLORS.size]
+
+        /** "703K views" / "1.2M views"; empty when unknown. */
+        fun formatViewCount(count: Long): String = when {
+            count < 0 -> ""
+            count >= 1_000_000_000 -> "%.1fB views".format(count / 1e9)
+            count >= 1_000_000 -> "%.1fM views".format(count / 1e6)
+            count >= 1_000 -> "%dK views".format(count / 1_000)
+            else -> "$count views"
+        }
+
         private const val VIEW_TYPE_HEADER = 0
         private const val VIEW_TYPE_ITEM = 1
         private const val VIEW_TYPE_SKELETON = 2

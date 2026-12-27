@@ -36,6 +36,7 @@ import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
+import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.EditText
@@ -266,6 +267,13 @@ class MainActivity : AppCompatActivity() {
     private lateinit var chipShorts: TextView
     private lateinit var chipMusic: TextView
     private lateinit var chipAction: TextView
+    private lateinit var chipGaming: TextView
+    private lateinit var chipIndianPop: TextView
+    private lateinit var chipComedy: TextView
+    private lateinit var downloadsBadge: TextView
+    private lateinit var playerAutoplayToggle: TextView
+    private lateinit var playerCcButton: TextView
+    private lateinit var playerQualityLabel: TextView
     /** Bottom-nav tabs (v1.4.0): labels + icons, same order. */
     private lateinit var bottomTabLabels: List<TextView>
     private lateinit var bottomTabIcons: List<ImageView>
@@ -1027,7 +1035,7 @@ class MainActivity : AppCompatActivity() {
         private const val LEGACY_STORAGE_REQUEST = 1001
         private const val VOICE_REQUEST = 1002
         /** Menu item id for the row ⋮ menu's only entry, Download. */
-        private const val MENU_DOWNLOAD_ID = 1
+        private const val MENU_SHARE_ID = 1
         /** Row ⋮ menu: "Play as Music" (v1.13.0, §1). */
         private const val MENU_PLAY_AS_MUSIC_ID = 2
         private val VIDEO_ID_REGEX = Regex("^[A-Za-z0-9_-]{11}$")
@@ -1049,6 +1057,8 @@ class MainActivity : AppCompatActivity() {
         private const val QUERY_MUSIC = "music"
         private const val QUERY_ACTION = "action movie trailers"
         private const val QUERY_GAMING = "gaming videos"
+        private const val QUERY_INDIAN_POP = "indian pop music"
+        private const val QUERY_COMEDY = "comedy videos"
         /** Controller auto-hide (layout show_timeout="2000"). */
         private const val CONTROLLER_TIMEOUT_MS = 2000
         /** "More" (⋮) menu item ids (v1.13.3): quality, subtitles, PiP. */
@@ -1065,6 +1075,8 @@ class MainActivity : AppCompatActivity() {
         private const val MENU_SUBTITLE_OFF = 201
         private const val MENU_SUBTITLE_BASE = 210
         private const val MENU_PIP = 301
+        private const val MENU_PLAYER_MUSIC = 302
+        private const val MENU_PLAYER_SHARE = 303
         /** End-screen countdown before the next video plays (v1.13.3). */
         private const val END_SCREEN_COUNTDOWN_SECONDS = 5
         /** Saved-state keys for the rotation / process-death restore
@@ -1617,8 +1629,11 @@ class MainActivity : AppCompatActivity() {
      *  Best-effort: on a touch device requestFocus() returns false and
      *  nothing changes. */
     private fun focusPlayPauseButton(willPlay: Boolean) {
-        val id = if (willPlay) androidx.media3.ui.R.id.exo_pause else androidx.media3.ui.R.id.exo_play
-        playerView.findViewById<View>(id)?.requestFocus()
+        // Bottom exo_play/exo_pause removed in v1.15.20 — centre
+        // button is the only play/pause control.
+        if (::centerPlayPauseButton.isInitialized) {
+            centerPlayPauseButton.requestFocus()
+        }
     }
 
     /**
@@ -1817,11 +1832,22 @@ class MainActivity : AppCompatActivity() {
         chipShorts = findViewById(R.id.chipShorts)
         chipMusic = findViewById(R.id.chipMusic)
         chipAction = findViewById(R.id.chipAction)
+        chipGaming = findViewById(R.id.chipGaming)
+        chipIndianPop = findViewById(R.id.chipIndianPop)
+        chipComedy = findViewById(R.id.chipComedy)
         chipAll.setOnClickListener { showHome() }
         chipShorts.setOnClickListener { loadCategory(QUERY_SHORTS, chipShorts) }
         chipMusic.setOnClickListener { loadCategory(QUERY_MUSIC, chipMusic) }
         chipAction.setOnClickListener { loadCategory(QUERY_ACTION, chipAction) }
+        chipGaming.setOnClickListener { loadCategory(QUERY_GAMING, chipGaming) }
+        chipIndianPop.setOnClickListener { loadCategory(QUERY_INDIAN_POP, chipIndianPop) }
+        chipComedy.setOnClickListener { loadCategory(QUERY_COMEDY, chipComedy) }
         selectChip(chipAll)
+        downloadsBadge = findViewById(R.id.downloadsBadge)
+        findViewById<View>(R.id.downloadsButton).setOnClickListener {
+            startActivity(Intent(this, FilesActivity::class.java))
+        }
+        refreshDownloadsBadge()
 
         findViewById<View>(R.id.shortcutYouTube).setOnClickListener {
             openService("https://www.youtube.com", "com.google.android.youtube")
@@ -1847,12 +1873,6 @@ class MainActivity : AppCompatActivity() {
             showDownloadQualitySheet()
         }
 
-        // Player share button (v1.9.0): shares the playing video's title
-        // + watch link through the Android share sheet.
-        findViewById<ImageButton>(R.id.playerShareButton).setOnClickListener {
-            shareCurrentVideo()
-        }
-
         // Playback speed (v1.11.0, P0-2; 0.25×–3× + custom in v1.13.0,
         // §6a): tap cycles, long-press opens the custom-speed dialog.
         // Resets to 1× on every new video (see playBestStream).
@@ -1868,12 +1888,6 @@ class MainActivity : AppCompatActivity() {
         // TV = pin the controller visible.
         playerLockButton = findViewById(R.id.playerLockButton)
         playerLockButton.setOnClickListener { togglePlayerLock() }
-
-        // Play as Music (v1.13.0, §1): hands the audio to the
-        // background service; explicit opt-in only.
-        findViewById<ImageButton>(R.id.playerMusicButton).setOnClickListener {
-            playAsMusic()
-        }
 
         // Fullscreen (v1.11.0, P0-2): the button toggles; BACK exits first.
         playerFullscreenButton = findViewById(R.id.playerFullscreenButton)
@@ -1935,6 +1949,36 @@ class MainActivity : AppCompatActivity() {
         }
         findViewById<ImageButton>(R.id.centerForwardButton).setOnClickListener {
             seekBy(10_000, seekForwardLabel); playerView.showController()
+        }
+        // Player top bar + below-player actions (v1.15.21).
+        findViewById<View>(R.id.playerMinimizeButton).setOnClickListener { closePlayer() }
+        playerAutoplayToggle = findViewById(R.id.playerAutoplayToggle)
+        updateAutoplayToggle()
+        playerAutoplayToggle.setOnClickListener {
+            settings.autoplayNext = !settings.autoplayNext
+            updateAutoplayToggle()
+            Toast.makeText(
+                this,
+                if (settings.autoplayNext) R.string.autoplay_on else R.string.autoplay_off,
+                Toast.LENGTH_SHORT
+            ).show()
+            playerView.showController()
+        }
+        playerCcButton = findViewById(R.id.playerCcButton)
+        playerCcButton.setOnClickListener { showSubtitleMenu(it) }
+        playerQualityLabel = findViewById(R.id.playerQualityLabel)
+        playerQualityLabel.setOnClickListener { showQualityMenu(it) }
+        findViewById<View>(R.id.playerBackgroundButton).setOnClickListener { playAsMusic() }
+        findViewById<View>(R.id.centerNextButton).setOnClickListener {
+            val next = currentStreams?.relatedItems?.firstOrNull()
+            if (next != null) playRelatedVideo(next)
+        }
+        findViewById<View>(R.id.actionSave).setOnClickListener { saveCurrentToContinue() }
+        findViewById<View>(R.id.actionPopup).setOnClickListener { enterPipMode() }
+        findViewById<View>(R.id.actionPlayAudio).setOnClickListener { playAsMusic() }
+        findViewById<View>(R.id.actionShare).setOnClickListener { shareCurrentVideo() }
+        findViewById<View>(R.id.actionDownload).setOnClickListener {
+            showDownloadQualitySheet()
         }
         // Centre row follows controller visibility (natural player).
         playerView.setControllerVisibilityListener(
@@ -2084,7 +2128,7 @@ class MainActivity : AppCompatActivity() {
         }
         findViewById<View>(R.id.bottomGame).setOnClickListener {
             selectBottomTab(TAB_GAME)
-            loadCategory(QUERY_GAMING, null)
+            loadCategory(QUERY_GAMING, chipGaming)
         }
         findViewById<View>(R.id.bottomFiles).setOnClickListener {
             selectBottomTab(TAB_FILES)
@@ -2112,11 +2156,9 @@ class MainActivity : AppCompatActivity() {
             playerView.findViewById<View>(androidx.media3.ui.R.id.exo_play),
             playerView.findViewById<View>(androidx.media3.ui.R.id.exo_pause),
             playerView.findViewById<View>(R.id.playerDownloadButton),
-            playerView.findViewById<View>(R.id.playerShareButton),
             playerView.findViewById<View>(R.id.playerFullscreenButton),
             playerView.findViewById<View>(R.id.playerSpeedButton),
             playerView.findViewById<View>(R.id.playerLockButton),
-            playerView.findViewById<View>(R.id.playerMusicButton),
             playerView.findViewById<View>(R.id.playerMoreButton)
         )
         val focusListener = View.OnFocusChangeListener { _, hasFocus ->
@@ -2359,8 +2401,20 @@ class MainActivity : AppCompatActivity() {
      * v1.6.0 reference) and returns the others to the plain white pill
      * style. Null clears the selection (used by GAME, which has no chip).
      */
+    /** Active-download badge on the top download icon (v1.15.21). */
+    private fun refreshDownloadsBadge() {
+        if (!::downloadsBadge.isInitialized) return
+        val active = try {
+            DownloadQueue(this).load().count { it.status != QueueStatus.DONE }
+        } catch (e: Exception) { 0 }
+        downloadsBadge.text = if (active > 9) "9+" else active.toString()
+        downloadsBadge.visibility = if (active > 0) View.VISIBLE else View.GONE
+    }
+
     private fun selectChip(chip: TextView?) {
-        val allChips = listOf(chipAll, chipShorts, chipMusic, chipAction)
+        val allChips = listOf(
+            chipShorts, chipAll, chipMusic, chipGaming, chipIndianPop, chipAction, chipComedy
+        )
         for (c in allChips) {
             if (c == chip) {
                 c.setBackgroundResource(R.drawable.chip_selected)
@@ -2454,9 +2508,10 @@ class MainActivity : AppCompatActivity() {
         searchMode = false
         setTopSectionHidden(false)
         selectChip(chip)
+        // (v1.15.21) Category is navigation: keep the search field
+        // empty so the user never has to erase our query first.
         suppressSuggestionRefresh = true
-        searchInput.setText(query)
-        searchInput.setSelection(query.length)
+        searchInput.setText("")
         suppressSuggestionRefresh = false
         hideSuggestions()
         lifecycleScope.launch { repository.search(query) }
@@ -2751,14 +2806,19 @@ class MainActivity : AppCompatActivity() {
         val sheetView = layoutInflater.inflate(R.layout.download_quality_sheet, null)
         val container = sheetView.findViewById<LinearLayout>(R.id.qualitySheetOptions)
 
-        // Rename (v1.13.0, §3): prefilled with the auto file name, no
-        // extension; per-download override only, never rewrites the
-        // global setting. The name is re-sanitised on download.
+        // Header (v1.15.21): thumbnail + title + Rename link.
+        sheetView.findViewById<TextView>(R.id.qualitySheetTitle).text = streams.title
+        val thumb = sheetView.findViewById<ImageView>(R.id.qualitySheetThumb)
+        if (currentThumbnailUrl.isNotBlank()) thumbnailLoader.load(currentThumbnailUrl, thumb)
         val renameField = sheetView.findViewById<EditText>(R.id.qualitySheetRename)
         renameField.setText(QualitySelector.safeFileName(streams.title))
+        sheetView.findViewById<View>(R.id.qualitySheetRenameLink).setOnClickListener {
+            renameField.visibility =
+                if (renameField.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+            if (renameField.visibility == View.VISIBLE) renameField.requestFocus()
+        }
 
-        // Folder override (v1.13.0, §3): the same three subfolders as
-        // Settings, defaulting to the Settings value; per-download only.
+        // Folder override: same three real subfolders as Settings.
         val folderValues = listOf("LittleTube", "Videos", "")
         val folderLabels = listOf(
             getString(R.string.settings_folder_litetube),
@@ -2768,81 +2828,132 @@ class MainActivity : AppCompatActivity() {
         val folderSpinner = sheetView.findViewById<Spinner>(R.id.qualitySheetFolder)
         folderSpinner.adapter = ArrayAdapter(
             this, android.R.layout.simple_spinner_item, folderLabels
-        ).apply {
-            setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
-        }
+        ).apply { setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
         folderSpinner.setSelection(
             folderValues.indexOf(settings.downloadSubfolder).takeIf { it >= 0 } ?: 0
         )
-
-        // Free space on the public volume (VidMate shows it too).
+        val pathView = sheetView.findViewById<TextView>(R.id.qualitySheetPath)
+        fun refreshPath() {
+            val sub = folderValues.getOrElse(folderSpinner.selectedItemPosition) { "" }
+            val path = "Download/" + if (sub.isEmpty()) "" else "$sub/"
+            pathView.text = getString(R.string.sheet_path, path)
+        }
+        refreshPath()
+        folderSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) =
+                refreshPath()
+            override fun onNothingSelected(p: AdapterView<*>?) {}
+        }
+        sheetView.findViewById<View>(R.id.qualitySheetChangeLink).setOnClickListener {
+            folderSpinner.performClick()
+        }
+        // Storage: free / total on the public volume.
+        val (free, total) = storageBytes()
         sheetView.findViewById<TextView>(R.id.qualitySheetFreeSpace).text =
-            getString(R.string.sheet_free_space, formatBytes(freeSpaceBytes()))
+            getString(R.string.sheet_storage, formatBytes(free), formatBytes(total))
 
-        // The check follows the last-used quality (§7), else the
-        // Settings default — and it follows the STREAM, not the label
-        // (BEST and P1080 usually pick the same file).
+        // Sections Music / Video / Subtitles with radio select;
+        // the big DOWNLOAD button starts the selected option.
         val effectiveDefault = settings.lastUsedQuality ?: settings.defaultQuality
         val defaultSelected = QualitySelector.selectVideo(streams.videoStreams, effectiveDefault)
-        // Keep each row's sublabel view so the HEAD probes below can
-        // swap the "~" estimate for the exact size as results arrive.
+        var selected: QualityOption? = null
+        val radioViews = mutableListOf<Pair<QualityOption, ImageView>>()
         val sublabelViews = mutableListOf<Pair<QualityOption, TextView>>()
-        for (option in options) {
-            val row = layoutInflater.inflate(R.layout.download_quality_row, container, false)
-            val label = row.findViewById<TextView>(R.id.qualityRowLabel)
-            val sublabel = row.findViewById<TextView>(R.id.qualityRowSublabel)
-            val check = row.findViewById<ImageView>(R.id.qualityRowCheck)
-            label.text = option.label
-            sublabel.text = option.sublabel
-            sublabel.visibility = if (option.sublabel.isEmpty()) View.GONE else View.VISIBLE
-            // Unavailable height (v1.13.6, §4): greyed out, no check,
-            // tap only explains — it never downloads.
-            row.isEnabled = option.enabled
-            row.alpha = if (option.enabled) 1f else 0.5f
-            val isDefault = option.enabled &&
-                option.quality != DownloadQuality.AUDIO &&
-                option.subtitleStream == null &&
-                defaultSelected?.stream?.url == option.streamUrl
-            check.visibility = if (isDefault) View.VISIBLE else View.GONE
-            row.setOnClickListener {
-                if (!option.enabled) {
-                    Toast.makeText(
-                        this, R.string.download_unavailable_toast, Toast.LENGTH_SHORT
-                    ).show()
-                    return@setOnClickListener
-                }
-                dialog.dismiss()
-                val rename = renameField.text.toString()
-                val subfolder = folderValues.getOrElse(folderSpinner.selectedItemPosition) { "" }
-                if (option.subtitleStream != null) {
-                    downloadSubtitleFile(streams, option.subtitleStream)
-                } else if (option.dashVideo != null && option.dashAudio != null) {
-                    downloadDashStreams(
-                        streams, option.quality, option.dashVideo, option.dashAudio,
-                        fileNameOverride = rename,
-                        subfolderOverride = subfolder
-                    )
-                } else {
-                    downloadStreams(
-                        streams, option.quality,
-                        audioStream = option.audioStream,
-                        fileNameOverride = rename,
-                        subfolderOverride = subfolder
-                    )
-                }
+        fun refreshRadios() {
+            for ((opt, radio) in radioViews) {
+                radio.setImageResource(
+                    if (opt === selected) R.drawable.ic_radio_on else R.drawable.ic_radio_off
+                )
             }
-            container.addView(row)
-            sublabelViews.add(option to sublabel)
+        }
+        for (section in listOf("MUSIC", "VIDEO", "SUBTITLES")) {
+            val sectionOptions = options.filter { it.section == section }
+            if (sectionOptions.isEmpty()) continue
+            val header = TextView(this).apply {
+                text = getString(
+                    when (section) {
+                        "MUSIC" -> R.string.sheet_music
+                        "SUBTITLES" -> R.string.sheet_subtitles
+                        else -> R.string.sheet_video
+                    }
+                )
+                textSize = 16f
+                setTypeface(typeface, android.graphics.Typeface.BOLD)
+                setTextColor(ContextCompat.getColor(this@MainActivity, R.color.lt_text_primary))
+                setPadding(0, 28, 0, 4)
+            }
+            container.addView(header)
+            for (option in sectionOptions) {
+                val row = layoutInflater.inflate(R.layout.download_quality_row, container, false)
+                val label = row.findViewById<TextView>(R.id.qualityRowLabel)
+                val sublabel = row.findViewById<TextView>(R.id.qualityRowSublabel)
+                val radio = row.findViewById<ImageView>(R.id.qualityRowRadio)
+                row.findViewById<ImageView>(R.id.qualityRowCheck).visibility = View.GONE
+                label.text = option.label
+                if (option === selected || selected == null && option.enabled &&
+                    option.section == "VIDEO" &&
+                    option.quality != DownloadQuality.AUDIO &&
+                    option.subtitleStream == null &&
+                    defaultSelected?.stream?.url == option.streamUrl
+                ) {
+                    selected = option
+                }
+                if (selected == null && option.enabled && option.section == "VIDEO") {
+                    selected = option
+                }
+                sublabel.text = option.sublabel
+                sublabel.visibility = if (option.sublabel.isEmpty()) View.GONE else View.VISIBLE
+                row.isEnabled = option.enabled
+                row.alpha = if (option.enabled) 1f else 0.5f
+                row.setOnClickListener {
+                    if (!option.enabled) {
+                        Toast.makeText(
+                            this, R.string.download_unavailable_toast, Toast.LENGTH_SHORT
+                        ).show()
+                        return@setOnClickListener
+                    }
+                    selected = option
+                    refreshRadios()
+                }
+                container.addView(row)
+                radioViews.add(option to radio)
+                sublabelViews.add(option to sublabel)
+            }
+        }
+        if (selected == null) selected = options.firstOrNull { it.enabled }
+        refreshRadios()
+        sheetView.findViewById<View>(R.id.qualitySheetDownloadButton).setOnClickListener {
+            val option = selected ?: return@setOnClickListener
+            dialog.dismiss()
+            val rename = renameField.text.toString()
+            val subfolder = folderValues.getOrElse(folderSpinner.selectedItemPosition) { "" }
+            if (option.subtitleStream != null) {
+                downloadSubtitleFile(streams, option.subtitleStream)
+            } else if (option.dashVideo != null && option.dashAudio != null) {
+                downloadDashStreams(
+                    streams, option.quality, option.dashVideo, option.dashAudio,
+                    fileNameOverride = rename, subfolderOverride = subfolder
+                )
+            } else {
+                downloadStreams(
+                    streams, option.quality, audioStream = option.audioStream,
+                    fileNameOverride = rename, subfolderOverride = subfolder
+                )
+            }
+            refreshDownloadsBadge()
         }
         dialog.setContentView(sheetView)
         dialog.setOnDismissListener { if (qualitySheetDialog === dialog) qualitySheetDialog = null }
         qualitySheetDialog = dialog
         dialog.show()
-        // Exact sizes (v1.13.0, §3): one short-timeout HEAD per row,
-        // in parallel; a row keeps its "~" estimate when the HEAD
-        // fails, times out, or returns no length — never a lie.
         probeExactSizes(dialog, sublabelViews)
     }
+
+    /** Free + total bytes on the public storage volume. */
+    private fun storageBytes(): Pair<Long, Long> = try {
+        val stat = StatFs(Environment.getExternalStorageDirectory().path)
+        stat.availableBytes to stat.totalBytes
+    } catch (e: Exception) { 0L to 0L }
 
     /** One sheet row: the quality to download, its honest label, its
      *  sublabel (actual quality + estimated size) and the stream URL
@@ -2870,7 +2981,9 @@ class MainActivity : AppCompatActivity() {
         val dashVideo: VideoStream? = null,
         val dashAudio: AudioStream? = null,
         val secondStreamUrl: String? = null,
-        val enabled: Boolean = true
+        val enabled: Boolean = true,
+        /** Sheet section: MUSIC / VIDEO / SUBTITLES (v1.15.21). */
+        val section: String = "VIDEO"
     )
 
     /**
@@ -2890,6 +3003,27 @@ class MainActivity : AppCompatActivity() {
      * carries the container ("· MP4" / "· WebM") so a row can never
      * be confused with a progressive row of the same height.
      */
+    private fun dashQualityForHeight(height: Int, webm: Boolean): DownloadQuality =
+        if (webm) when (height) {
+            2160 -> DownloadQuality.DASH_WEBM_2160
+            1440 -> DownloadQuality.DASH_WEBM_1440
+            1080 -> DownloadQuality.DASH_WEBM_1080
+            720 -> DownloadQuality.DASH_WEBM_720
+            480 -> DownloadQuality.DASH_WEBM_480
+            360 -> DownloadQuality.DASH_WEBM_360
+            240 -> DownloadQuality.DASH_WEBM_240
+            else -> DownloadQuality.DASH_WEBM_144
+        } else when (height) {
+            2160 -> DownloadQuality.DASH_2160
+            1440 -> DownloadQuality.DASH_1440
+            1080 -> DownloadQuality.DASH_1080
+            720 -> DownloadQuality.DASH_720
+            480 -> DownloadQuality.DASH_480
+            360 -> DownloadQuality.DASH_360
+            240 -> DownloadQuality.DASH_240
+            else -> DownloadQuality.DASH_144
+        }
+
     private fun qualitySheetOptions(streams: StreamSet): List<QualityOption> {
         val options = mutableListOf<QualityOption>()
         val seenUrls = mutableSetOf<String>()
@@ -2899,7 +3033,7 @@ class MainActivity : AppCompatActivity() {
         val downloadable = streams.downloadableVideoStreams()
         // DASH (v1.13.2 MP4; v1.13.10 WebM): real 2160p / 1440p /
         // 1080p — video-only + audio, muxed into one file.
-        for (height in listOf(2160, 1440, 1080)) {
+        for (height in listOf(2160, 1440, 1080, 720, 480, 360, 240, 144)) {
             val dash = QualitySelector.selectDash(
                 downloadable, streams.audioStreams, height
             )
@@ -2911,11 +3045,7 @@ class MainActivity : AppCompatActivity() {
                 )
                 options.add(
                     QualityOption(
-                        quality = when (height) {
-                            2160 -> DownloadQuality.DASH_2160
-                            1440 -> DownloadQuality.DASH_1440
-                            else -> DownloadQuality.DASH_1080
-                        },
+                        quality = dashQualityForHeight(height, webm = false),
                         label = "${dash.actualLabel} · MP4",
                         sublabel = formatEstimatedSize(size),
                         sublabelPrefix = "",
@@ -2942,11 +3072,7 @@ class MainActivity : AppCompatActivity() {
                 )
                 options.add(
                     QualityOption(
-                        quality = when (height) {
-                            2160 -> DownloadQuality.DASH_WEBM_2160
-                            1440 -> DownloadQuality.DASH_WEBM_1440
-                            else -> DownloadQuality.DASH_WEBM_1080
-                        },
+                        quality = dashQualityForHeight(height, webm = true),
                         label = "${webm.actualLabel} · ${getString(R.string.download_format_webm)}",
                         sublabel = formatEstimatedSize(size),
                         sublabelPrefix = "",
@@ -2981,16 +3107,9 @@ class MainActivity : AppCompatActivity() {
                 )
                 options.add(
                     QualityOption(
-                        quality = when {
-                            sabrWebm != null && height == 2160 ->
-                                DownloadQuality.DASH_WEBM_2160
-                            sabrWebm != null && height == 1440 ->
-                                DownloadQuality.DASH_WEBM_1440
-                            sabrWebm != null -> DownloadQuality.DASH_WEBM_1080
-                            height == 2160 -> DownloadQuality.DASH_2160
-                            height == 1440 -> DownloadQuality.DASH_1440
-                            else -> DownloadQuality.DASH_1080
-                        },
+                        quality = dashQualityForHeight(
+                            height, webm = sabrWebm != null
+                        ),
                         label = if (sabrWebm != null) {
                             "${sabr.actualLabel} · " +
                                 getString(R.string.download_format_webm)
@@ -3009,6 +3128,10 @@ class MainActivity : AppCompatActivity() {
                 )
                 continue
             }
+            // Lower heights with no pair are skipped silently —
+            // progressive rows below may still cover them, and a
+            // greyed 144p row is noise. (v1.15.20)
+            if (height < 1080) continue
             // Neither pair exists at this height (v1.13.6, §4): show
             // the row greyed out instead of hiding it — the cap is
             // per video, and the user can see it.
@@ -3022,11 +3145,7 @@ class MainActivity : AppCompatActivity() {
             }
             options.add(
                 QualityOption(
-                    quality = when (height) {
-                        2160 -> DownloadQuality.DASH_WEBM_2160
-                        1440 -> DownloadQuality.DASH_1440
-                        else -> DownloadQuality.DASH_1080
-                    },
+                    quality = dashQualityForHeight(height, webm = false),
                     label = "${height}p · MP4",
                     sublabel = reason,
                     sublabelPrefix = "",
@@ -3251,7 +3370,11 @@ class MainActivity : AppCompatActivity() {
                         loadingBar.visibility = View.GONE
                         currentStreams = state.streams
                         videoTitle.text = state.streams.title
-                        videoMeta.text = state.streams.uploader
+                        videoMeta.text = listOf(
+                            SearchResultsAdapter.formatViewCount(state.streams.viewCount),
+                            state.streams.uploadAge
+                        ).filter { it.isNotBlank() }.joinToString(" • ")
+                        updatePlayerChrome(state.streams)
                         statusText.text = ""
                         hideSuggestions()
                         // First video: reveal the player (GONE on the
@@ -3380,7 +3503,15 @@ class MainActivity : AppCompatActivity() {
                         }
                     }
                     is DownloadState.Failed -> {
-                        val text = "${getString(R.string.status_download_failed)} ${state.reason}"
+                        val reason = state.reason.trim()
+                            .removePrefix("Download failed")
+                            .trim().trimStart('.', ':', '-').trim()
+                        val text = if (reason.isEmpty()) {
+                            getString(R.string.status_download_failed) +
+                                " Dobara try karein."
+                        } else {
+                            "${getString(R.string.status_download_failed)} $reason"
+                        }
                         statusText.text = text
                         Toast.makeText(this@MainActivity, text, Toast.LENGTH_LONG).show()
                     }
@@ -3586,11 +3717,21 @@ class MainActivity : AppCompatActivity() {
             DownloadQuality.P720, DownloadQuality.BEST -> 2_500_000L
             DownloadQuality.P1080 -> 4_000_000L
             // DASH pairs: video + audio combined, conservative.
+            DownloadQuality.DASH_144 -> 300_000L
+            DownloadQuality.DASH_240 -> 500_000L
+            DownloadQuality.DASH_360 -> 700_000L
+            DownloadQuality.DASH_480 -> 1_100_000L
+            DownloadQuality.DASH_720 -> 2_500_000L
             DownloadQuality.DASH_1080 -> 6_000_000L
             DownloadQuality.DASH_1440 -> 12_000_000L
             DownloadQuality.DASH_2160 -> 24_000_000L
             // (v1.13.10) WebM DASH pairs, same bitrates as the MP4
             // pairs at the same height; 2160p VP9 runs ~24 Mbps.
+            DownloadQuality.DASH_WEBM_144 -> 300_000L
+            DownloadQuality.DASH_WEBM_240 -> 500_000L
+            DownloadQuality.DASH_WEBM_360 -> 700_000L
+            DownloadQuality.DASH_WEBM_480 -> 1_100_000L
+            DownloadQuality.DASH_WEBM_720 -> 2_500_000L
             DownloadQuality.DASH_WEBM_1080 -> 6_000_000L
             DownloadQuality.DASH_WEBM_1440 -> 12_000_000L
             DownloadQuality.DASH_WEBM_2160 -> 24_000_000L
@@ -4034,9 +4175,7 @@ class MainActivity : AppCompatActivity() {
         // (v1.13.10) WebM DASH qualities download as .webm (VP9+Opus)
         // instead of .mp4 — the container follows the quality, so the
         // file extension never lies about what is inside.
-        val isWebm = quality == DownloadQuality.DASH_WEBM_1080 ||
-            quality == DownloadQuality.DASH_WEBM_1440 ||
-            quality == DownloadQuality.DASH_WEBM_2160
+        val isWebm = quality.name.startsWith("DASH_WEBM_")
         lifecycleScope.launch {
             val videoUrl = video.url
             val audioUrl = audio.url
@@ -4066,13 +4205,8 @@ class MainActivity : AppCompatActivity() {
                 ).show()
                 downloader.downloadSabrDashVideo(
                     streams = streams,
-                    wantedHeight = when (quality) {
-                        DownloadQuality.DASH_1440,
-                        DownloadQuality.DASH_WEBM_1440 -> 1440
-                        DownloadQuality.DASH_2160,
-                        DownloadQuality.DASH_WEBM_2160 -> 2160
-                        else -> 1080
-                    },
+                    wantedHeight = quality.name
+                        .substringAfterLast('_').toIntOrNull() ?: 1080,
                     webm = isWebm,
                     videoItag = video.itag,
                     audioItag = audio.itag,
@@ -4156,19 +4290,25 @@ class MainActivity : AppCompatActivity() {
                 return@launch
             }
             statusText.text = ""
+            currentThumbnailUrl = item.thumbnailUrl
             showDownloadQualitySheet(streams)
         }
     }
 
-    /** Row ⋮ menu (VidMate-style): Download + Play as Music (§1). */
+    /** Row ⋮ menu (v1.15.21): Share + Play as Music. Download has
+     *  its own card button, so it is not duplicated here. */
     private fun showRowMenu(item: VideoItem, anchor: View) {
         val popup = PopupMenu(this, anchor)
-        popup.menu.add(0, MENU_DOWNLOAD_ID, 0, getString(R.string.download))
+        popup.menu.add(0, MENU_SHARE_ID, 0, getString(R.string.share))
         popup.menu.add(0, MENU_PLAY_AS_MUSIC_ID, 1, getString(R.string.play_as_music))
         popup.setOnMenuItemClickListener { menuItem ->
             when (menuItem.itemId) {
-                MENU_DOWNLOAD_ID -> {
-                    downloadRowVideo(item)
+                MENU_SHARE_ID -> {
+                    val intent = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_TEXT, "${item.title}\n${item.url}")
+                    }
+                    startActivity(Intent.createChooser(intent, getString(R.string.share_video)))
                     true
                 }
                 MENU_PLAY_AS_MUSIC_ID -> {
@@ -4894,6 +5034,9 @@ class MainActivity : AppCompatActivity() {
     /** Switches quality at the current position (v1.13.3). */
     private fun switchQuality(option: PlaybackQuality) {
         currentQuality = option
+        if (::playerQualityLabel.isInitialized) {
+            playerQualityLabel.text = qualityLabel(option)
+        }
         reapplyPlaybackAtCurrentPosition()
     }
 
@@ -5641,6 +5784,7 @@ class MainActivity : AppCompatActivity() {
      *  end screen. No related video: nothing happens (the controller's
      *  play button replays, as before). */
     private fun onVideoEnded() {
+        if (!settings.autoplayNext) return
         val next = currentStreams?.relatedItems?.firstOrNull() ?: return
         showEndScreen(next)
     }
@@ -5681,6 +5825,97 @@ class MainActivity : AppCompatActivity() {
      * picture. Quality and subtitles rebuild the media item at the
      * current position — no restart, no play-state flip.
      */
+    private fun updateAutoplayToggle() {
+        if (!::playerAutoplayToggle.isInitialized) return
+        playerAutoplayToggle.text =
+            if (settings.autoplayNext) "Autoplay ●" else "Autoplay ○"
+        playerAutoplayToggle.alpha = if (settings.autoplayNext) 1f else 0.6f
+    }
+
+    /** Quality-only popup from the top-bar label (v1.15.21). */
+    private fun showQualityMenu(anchor: View) {
+        val streams = currentStreams ?: return
+        val popup = PopupMenu(this, anchor)
+        for (option in qualityMenuOptions(streams)) {
+            val item = popup.menu.add(0, qualityMenuItemId(option), 0, qualityLabel(option))
+            item.isCheckable = true
+            item.isChecked = option == currentQuality
+        }
+        popup.setOnMenuItemClickListener { menuItem ->
+            val option = qualityMenuOptions(streams)
+                .firstOrNull { qualityMenuItemId(it) == menuItem.itemId }
+            if (option != null) { switchQuality(option); true } else false
+        }
+        popup.show()
+    }
+
+    /** Subtitle-only popup from the CC button (v1.15.21). */
+    private fun showSubtitleMenu(anchor: View) {
+        val streams = currentStreams ?: return
+        val popup = PopupMenu(this, anchor)
+        val off = popup.menu.add(0, MENU_SUBTITLE_OFF, 0, getString(R.string.player_subtitles_off))
+        off.isCheckable = true
+        off.isChecked = currentSubtitle == null
+        subtitleTracks(streams).forEachIndexed { index, track ->
+            val item = popup.menu.add(0, MENU_SUBTITLE_BASE + index, 0, subtitleLabel(track))
+            item.isCheckable = true
+            item.isChecked = currentSubtitle?.language == track.languageTag
+        }
+        popup.setOnMenuItemClickListener { menuItem ->
+            if (menuItem.itemId == MENU_SUBTITLE_OFF) {
+                applySubtitleChoice(null); true
+            } else {
+                val track = subtitleTracks(streams)
+                    .getOrNull(menuItem.itemId - MENU_SUBTITLE_BASE)
+                if (track != null) { applySubtitleChoice(track); true } else false
+            }
+        }
+        popup.show()
+    }
+
+    /** Save action: bookmark into Continue watching (real, local). */
+    private fun saveCurrentToContinue() {
+        val streams = currentStreams ?: return
+        val position = if (::playerManager.isInitialized) {
+            playerManager.player.currentPosition / 1000
+        } else 0L
+        watchHistory.save(
+            pageUrl = streams.pageUrl, title = streams.title,
+            uploader = streams.uploader, thumbnailUrl = currentThumbnailUrl,
+            durationSeconds = streams.durationSeconds,
+            positionSeconds = position, force = true
+        )
+        Toast.makeText(this, R.string.saved_to_continue, Toast.LENGTH_SHORT).show()
+    }
+
+    /** Refresh top-bar + channel row for the loaded video. */
+    private fun updatePlayerChrome(streams: StreamSet) {
+        if (::playerQualityLabel.isInitialized) {
+            playerQualityLabel.text = qualityLabel(currentQuality)
+        }
+        if (::playerCcButton.isInitialized) {
+            playerCcButton.visibility =
+                if (streams.subtitles.isEmpty()) View.GONE else View.VISIBLE
+        }
+        updateAutoplayToggle()
+        val avatar = findViewById<TextView>(R.id.playerChannelAvatar)
+        avatar.text = streams.uploader.firstOrNull()?.uppercaseChar()?.toString() ?: ""
+        avatar.background = android.graphics.drawable.GradientDrawable().apply {
+            shape = android.graphics.drawable.GradientDrawable.OVAL
+            setColor(SearchResultsAdapter.avatarColor(streams.uploader))
+        }
+        findViewById<TextView>(R.id.playerChannelName).text = streams.uploader
+        val likePill = findViewById<View>(R.id.playerLikePill)
+        if (streams.likeCount >= 0) {
+            likePill.visibility = View.VISIBLE
+            findViewById<TextView>(R.id.playerLikeCount).text =
+                SearchResultsAdapter.formatViewCount(streams.likeCount)
+                    .removeSuffix(" views")
+        } else {
+            likePill.visibility = View.GONE
+        }
+    }
+
     private fun showPlayerMoreMenu(anchor: View) {
         val streams = currentStreams ?: return
         val popup = PopupMenu(this, anchor)
@@ -5709,7 +5944,9 @@ class MainActivity : AppCompatActivity() {
             item.isCheckable = true
             item.isChecked = currentSubtitle?.language == track.languageTag
         }
-        val pipItem = popup.menu.add(0, MENU_PIP, 2, getString(R.string.player_pip))
+        popup.menu.add(0, MENU_PLAYER_MUSIC, 2, getString(R.string.play_as_music))
+        popup.menu.add(0, MENU_PLAYER_SHARE, 3, getString(R.string.share_video))
+        val pipItem = popup.menu.add(0, MENU_PIP, 4, getString(R.string.player_pip))
         pipItem.isEnabled = Build.VERSION.SDK_INT >= 26
         popup.setOnMenuItemClickListener { menuItem ->
             val qualityOption = qualityMenuOptions(streams)
@@ -5725,6 +5962,14 @@ class MainActivity : AppCompatActivity() {
                 }
                 MENU_PIP -> {
                     enterPipMode()
+                    true
+                }
+                MENU_PLAYER_MUSIC -> {
+                    playAsMusic()
+                    true
+                }
+                MENU_PLAYER_SHARE -> {
+                    shareCurrentVideo()
                     true
                 }
                 else -> {
@@ -5907,6 +6152,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        refreshDownloadsBadge()
         // Returning from the "Install unknown apps" settings screen?
         // Install the already-downloaded update at once, no re-download.
         (application as LiteTubeApp).updateManager.installPendingUpdate()

@@ -20,4 +20,19 @@
         <item name="android:windowBackground">@color/lt_navy</item>
         <item name="android:windowFullscreen">true</item>
     </style>
+    <style name="PlayerActionChip">
+        <item name="android:layout_width">wrap_content</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:layout_marginEnd">8dp</item>
+        <item name="android:background">@drawable/chip_unselected</item>
+        <item name="android:clickable">true</item>
+        <item name="android:focusable">true</item>
+        <item name="android:paddingLeft">16dp</item>
+        <item name="android:paddingRight">16dp</item>
+        <item name="android:paddingTop">8dp</item>
+        <item name="android:paddingBottom">8dp</item>
+        <item name="android:singleLine">true</item>
+        <item name="android:textColor">@color/lt_text_primary</item>
+        <item name="android:textSize">14sp</item>
+    </style>
 </resources>

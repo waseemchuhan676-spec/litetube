@@ -19,6 +19,7 @@ enum class DownloadQuality {
      * DASH_2160 covers the rare AVC 2160p stream (360° videos only —
      * normal videos ship 2160p as VP9, i.e. DASH_WEBM_2160).
      */
+    DASH_144, DASH_240, DASH_360, DASH_480, DASH_720,
     DASH_1080, DASH_1440, DASH_2160,
     /**
      * DASH (video-only + audio-only) muxed into one WebM (v1.13.10):
@@ -29,7 +30,8 @@ enum class DownloadQuality {
      * VLC and MX Player; some stock galleries thumbnail WebM less
      * nicely than MP4.
      */
-    DASH_WEBM_1080, DASH_WEBM_1440, DASH_WEBM_2160
+    DASH_WEBM_144, DASH_WEBM_240, DASH_WEBM_360, DASH_WEBM_480,
+    DASH_WEBM_720, DASH_WEBM_1080, DASH_WEBM_1440, DASH_WEBM_2160
 }
 
 /** A progressive (combined audio+video) stream plus the label to show. */
@@ -72,9 +74,14 @@ object QualitySelector {
             // DASH qualities are not progressive streams — use
             // selectDash() / selectDashWebm() for them.
             DownloadQuality.BEST, DownloadQuality.AUDIO,
-            DownloadQuality.DASH_1080, DownloadQuality.DASH_1440,
-            DownloadQuality.DASH_2160,
-            DownloadQuality.DASH_WEBM_1080, DownloadQuality.DASH_WEBM_1440,
+            DownloadQuality.DASH_144, DownloadQuality.DASH_240,
+            DownloadQuality.DASH_360, DownloadQuality.DASH_480,
+            DownloadQuality.DASH_720, DownloadQuality.DASH_1080,
+            DownloadQuality.DASH_1440, DownloadQuality.DASH_2160,
+            DownloadQuality.DASH_WEBM_144, DownloadQuality.DASH_WEBM_240,
+            DownloadQuality.DASH_WEBM_360, DownloadQuality.DASH_WEBM_480,
+            DownloadQuality.DASH_WEBM_720, DownloadQuality.DASH_WEBM_1080,
+            DownloadQuality.DASH_WEBM_1440,
             DownloadQuality.DASH_WEBM_2160 -> return null
         }
         val fitting = progressive.filter { heightOf(it) <= wantedHeight }

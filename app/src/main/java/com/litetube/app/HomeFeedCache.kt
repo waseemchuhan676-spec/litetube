@@ -30,7 +30,9 @@ class HomeFeedCache(context: Context) {
                     uploader = o.optString("uploader"),
                     durationSeconds = o.optLong("duration"),
                     url = o.optString("url"),
-                    thumbnailUrl = o.optString("thumb")
+                    thumbnailUrl = o.optString("thumb"),
+                    viewCount = o.optLong("views", -1),
+                    uploadAge = o.optString("age")
                 )
             }.filter { it.url.isNotBlank() }
         } catch (_: Exception) {
@@ -49,6 +51,8 @@ class HomeFeedCache(context: Context) {
                     put("duration", item.durationSeconds)
                     put("url", item.url)
                     put("thumb", item.thumbnailUrl)
+                    put("views", item.viewCount)
+                    put("age", item.uploadAge)
                 }
             )
         }
