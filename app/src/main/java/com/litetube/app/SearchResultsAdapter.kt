@@ -329,7 +329,7 @@ class SearchResultsAdapter(
          *  ago" -> "2d ago". Unrecognised text passes through. */
         fun shortenAge(text: String): String {
             val m = Regex(
-                "(\d+)\s*(second|minute|hour|day|week|month|year)s?\s+ago",
+                """(\d+)\s*(second|minute|hour|day|week|month|year)s?\s+ago""",
                 RegexOption.IGNORE_CASE
             ).find(text) ?: return text
             val unit = when (m.groupValues[2].lowercase()) {
