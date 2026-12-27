@@ -1,6 +1,8 @@
 name: Test Build (no release)
 on:
   workflow_dispatch:
+  push:
+    branches: [test-v1.15.21]
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -24,7 +26,7 @@ jobs:
         run: |
           APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort | tail -1)
           "$APKSIGNER" verify --verbose app/build/outputs/apk/release/app-release.apk
-          cp app/build/outputs/apk/release/app-release.apk ./littletube-test.apk
-          sha256sum ./littletube-test.apk
+              cp app/build/outputs/apk/release/app-release.apk ./littletube-test.apk
+              sha256sum ./littletube-test.apk
       - uses: actions/upload-artifact@v4
         with: {name: littletube-test-apk, path: ./littletube-test.apk, if-no-files-found: error}
