@@ -191,7 +191,7 @@
             android:background="@android:color/transparent"
             android:contentDescription="@string/player_background"
             android:focusable="true" android:padding="8dp"
-            android:src="@drawable/ic_headphones"
+            android:src="@drawable/ic_headphones_plus"
             android:tint="@color/lt_surface" />
     </LinearLayout>
 
