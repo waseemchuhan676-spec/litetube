@@ -36,12 +36,17 @@ import java.util.Date
  * Downloads UI, which does not exist on some TV boxes.
  *
  * Tabs: Downloads (every LiteTube file, newest first), Videos
- * (Movies/LiteTube), Music (Music/LiteTube). Per-file ⋮ menu: Play,
+ * (Movies/LittleTube), Music (Music/LittleTube). Per-file ⋮ menu: Play,
  * Play as Music, Rename, Delete, Share.
  *
- * Only the app's own library is listed (RELATIVE_PATH under
- * Movies/LiteTube or Music/LiteTube on API 29+; DATA path match on
- * API 21–28). Subtitle .vtt files are excluded — they are not
+ * Only the app's own library is listed. Downloads land in
+ * Movies/LittleTube or Music/LittleTube by default (Settings can pick
+ * "Videos" or no subfolder), so on API 29+ the query matches the
+ * LittleTube relative paths OR this app's owner package — the owner
+ * match also covers the non-default subfolder choices. (v1.15.28:
+ * this query previously matched "Movies/LiteTube%", a folder
+ * downloads never used, so My Files was always empty.) DATA path
+ * match on API 21–28. Subtitle .vtt files are excluded — they are not
  * playable. Deleting also drops the file from the local download
  * index (§2/§5) so a deleted file never shows as downloaded again.
  *
@@ -175,24 +180,35 @@ class FilesActivity : AppCompatActivity() {
         val selection: String
         val args: Array<String>
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            // RELATIVE_PATH exists from API 29. The trailing % also
-            // covers the per-quality subfolders (Movies/LiteTube/720p).
+            // RELATIVE_PATH exists from API 29. Downloads write to
+            // Movies/LittleTube / Music/LittleTube (AppSettings
+            // SUBFOLDER_DEFAULT), or Movies/Videos / no subfolder if
+            // the user changed it — the owner_package_name match
+            // covers every subfolder choice, the path match covers
+            // files whose owner row is missing. The trailing %
+            // covers the per-quality subfolders (Movies/LittleTube/720p).
+            val owner = "owner_package_name = ?"
             when (tab) {
                 Tab.DOWNLOADS -> {
-                    selection = "(relative_path LIKE ? OR relative_path LIKE ?) " +
-                        "AND media_type IN (?, ?)"
+                    selection = "((relative_path LIKE ? OR relative_path LIKE ?) " +
+                        "OR $owner) AND media_type IN (?, ?)"
                     args = arrayOf(
-                        "Movies/LiteTube%", "Music/LiteTube%",
+                        "Movies/LittleTube%", "Music/LittleTube%",
+                        packageName,
                         videoType.toString(), audioType.toString()
                     )
                 }
                 Tab.VIDEOS -> {
-                    selection = "relative_path LIKE ? AND media_type = ?"
-                    args = arrayOf("Movies/LiteTube%", videoType.toString())
+                    selection = "(relative_path LIKE ? OR $owner) AND media_type = ?"
+                    args = arrayOf(
+                        "Movies/LittleTube%", packageName, videoType.toString()
+                    )
                 }
                 Tab.MUSIC -> {
-                    selection = "relative_path LIKE ? AND media_type = ?"
-                    args = arrayOf("Music/LiteTube%", audioType.toString())
+                    selection = "(relative_path LIKE ? OR $owner) AND media_type = ?"
+                    args = arrayOf(
+                        "Music/LittleTube%", packageName, audioType.toString()
+                    )
                 }
             }
         } else {
@@ -201,17 +217,17 @@ class FilesActivity : AppCompatActivity() {
                 Tab.DOWNLOADS -> {
                     selection = "(data LIKE ? OR data LIKE ?) AND media_type IN (?, ?)"
                     args = arrayOf(
-                        "%/Movies/LiteTube/%", "%/Music/LiteTube/%",
+                        "%/Movies/LittleTube/%", "%/Music/LittleTube/%",
                         videoType.toString(), audioType.toString()
                     )
                 }
                 Tab.VIDEOS -> {
                     selection = "data LIKE ? AND media_type = ?"
-                    args = arrayOf("%/Movies/LiteTube/%", videoType.toString())
+                    args = arrayOf("%/Movies/LittleTube/%", videoType.toString())
                 }
                 Tab.MUSIC -> {
                     selection = "data LIKE ? AND media_type = ?"
-                    args = arrayOf("%/Music/LiteTube/%", audioType.toString())
+                    args = arrayOf("%/Music/LittleTube/%", audioType.toString())
                 }
             }
         }
