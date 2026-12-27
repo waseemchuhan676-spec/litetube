@@ -35,15 +35,40 @@
          16:9 for the row width. The plain grey background is the
          placeholder while the thumbnail loads or when the video has
          none. -->
-    <ImageView
-        android:id="@+id/resultThumbnail"
+    <FrameLayout
         android:layout_width="match_parent"
-        android:layout_height="190dp"
-        android:background="@color/lt_thumb_placeholder"
-        android:contentDescription="@string/thumbnail"
-        android:focusable="false"
-        android:focusableInTouchMode="false"
-        android:scaleType="centerCrop" />
+        android:layout_height="190dp">
+
+        <ImageView
+            android:id="@+id/resultThumbnail"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:background="@color/lt_thumb_placeholder"
+            android:contentDescription="@string/thumbnail"
+            android:focusable="false"
+            android:focusableInTouchMode="false"
+            android:scaleType="centerCrop" />
+
+        <!-- Duration badge (v1.15.19): YouTube-style length on the
+             thumbnail itself, so minutes are visible at a glance on
+             home/search/related. Hidden when duration is unknown. -->
+        <TextView
+            android:id="@+id/resultDurationBadge"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="bottom|end"
+            android:layout_margin="8dp"
+            android:background="@drawable/duration_badge_bg"
+            android:focusable="false"
+            android:paddingLeft="6dp"
+            android:paddingTop="2dp"
+            android:paddingRight="6dp"
+            android:paddingBottom="2dp"
+            android:textColor="@android:color/white"
+            android:textSize="12sp"
+            android:textStyle="bold"
+            android:visibility="gone" />
+    </FrameLayout>
 
     <!-- Avatar + title/meta, with the download icon and ⋮ on the same
          line. -->

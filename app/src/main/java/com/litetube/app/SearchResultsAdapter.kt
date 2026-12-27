@@ -107,6 +107,7 @@ class SearchResultsAdapter(
         val avatar: TextView = view.findViewById(R.id.resultAvatar)
         val title: TextView = view.findViewById(R.id.resultTitle)
         val meta: TextView = view.findViewById(R.id.resultMeta)
+        val durationBadge: TextView = view.findViewById(R.id.resultDurationBadge)
         val downloadButton: ImageButton = view.findViewById(R.id.rowDownloadButton)
         val menuButton: ImageButton = view.findViewById(R.id.rowMenuButton)
     }
@@ -185,6 +186,9 @@ class SearchResultsAdapter(
             item.uploader.firstOrNull()?.uppercaseChar()?.toString() ?: ""
         resultHolder.title.text = item.title
         val duration = formatDuration(item.durationSeconds)
+        resultHolder.durationBadge.text = duration
+        resultHolder.durationBadge.visibility =
+            if (duration.isEmpty()) View.GONE else View.VISIBLE
         resultHolder.meta.text = if (duration.isEmpty()) {
             item.uploader
         } else {

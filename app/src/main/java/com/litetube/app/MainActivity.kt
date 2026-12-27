@@ -285,6 +285,10 @@ class MainActivity : AppCompatActivity() {
     private lateinit var seekBackLabel: TextView
     private lateinit var seekForwardLabel: TextView
     private lateinit var centerPlayPauseIcon: ImageView
+    private lateinit var centerTransportRow: View
+    private lateinit var centerPlayPauseButton: ImageButton
+    private var seekAccumMs = 0L
+    private var seekAccumAtMs = 0L
     private val hideSeekFeedbackRunnable = Runnable {
         seekBackLabel.visibility = View.GONE
         seekForwardLabel.visibility = View.GONE
@@ -1253,6 +1257,10 @@ class MainActivity : AppCompatActivity() {
             // (v1.15.8) The manual retry restores the alternate-itag
             // budget too, on the same reasoning.
             playerTriedAltProgressiveItag = false
+            playerTriedSabrCodecFallback = false
+            playerTriedSabrAfterDirectFail = false
+            playerTriedSabrNoSubtitles = false
+            sabrExcludedCodecs.clear()
             lastDirectSabrMissReason = null
             Log.i("MainActivity", "player Retry: recovery budgets reset")
             retryCurrentVideo()
@@ -1915,22 +1923,43 @@ class MainActivity : AppCompatActivity() {
         seekBackLabel = findViewById(R.id.seekBackLabel)
         seekForwardLabel = findViewById(R.id.seekForwardLabel)
         centerPlayPauseIcon = findViewById(R.id.centerPlayPauseIcon)
+        centerTransportRow = findViewById(R.id.centerTransportRow)
+        centerPlayPauseButton = findViewById(R.id.centerPlayPauseButton)
+        centerPlayPauseButton.setOnClickListener {
+            val willPlay = togglePlayPause()
+            updateCenterPlayPauseButton(willPlay)
+            playerView.showController()
+        }
+        findViewById<ImageButton>(R.id.centerRewindButton).setOnClickListener {
+            seekBy(-10_000, seekBackLabel); playerView.showController()
+        }
+        findViewById<ImageButton>(R.id.centerForwardButton).setOnClickListener {
+            seekBy(10_000, seekForwardLabel); playerView.showController()
+        }
+        // Centre row follows controller visibility (natural player).
+        playerView.setControllerVisibilityListener { visibility ->
+            centerTransportRow.visibility = visibility
+            if (visibility == View.VISIBLE) {
+                if (::playerManager.isInitialized) {
+                    updateCenterPlayPauseButton(playerManager.player.isPlaying)
+                }
+            }
+        }
         val playerGestures = GestureDetector(this,
             object : GestureDetector.SimpleOnGestureListener() {
-                override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
+                // (v1.15.19) Instant tap, no double-tap timeout wait:
+                // single tap shows/hides controls immediately (YouTube
+                // behaviour); play/pause is the centre button, so a
+                // tap never pauses by accident and never feels laggy.
+                override fun onSingleTapUp(e: MotionEvent): Boolean {
                     if (!playerReady) return true
-                    // Controls hidden while playing: this tap only shows
-                    // them. (Paused: the controller stays visible, so a
-                    // tap always toggles back to playing.)
-                    if (!playerView.isControllerFullyVisible &&
+                    if (playerView.isControllerFullyVisible &&
                         playerManager.player.isPlaying
                     ) {
+                        playerView.hideController()
+                    } else {
                         playerView.showController()
-                        return true
                     }
-                    val willPlay = togglePlayPause()
-                    showCenterPlayPauseIcon(willPlay)
-                    playerView.showController()
                     return true
                 }
 
@@ -3780,8 +3809,28 @@ class MainActivity : AppCompatActivity() {
      *  the far end itself). Shows the matching feedback pill. */
     private fun seekBy(deltaMs: Long, label: TextView) {
         val player = playerManager.player
-        player.seekTo((player.currentPosition + deltaMs).coerceAtLeast(0))
+        // (v1.15.19) Repeated double-taps accumulate (+10, +20, +30…)
+        // like YouTube instead of restarting at 10 every time.
+        val now = android.os.SystemClock.uptimeMillis()
+        seekAccumMs = if (now - seekAccumAtMs < 900 &&
+            (seekAccumMs > 0) == (deltaMs > 0)
+        ) seekAccumMs + deltaMs else deltaMs
+        seekAccumAtMs = now
+        val dur = player.duration
+        var target = (player.currentPosition + deltaMs).coerceAtLeast(0)
+        if (dur > 0) target = target.coerceAtMost(dur)
+        player.seekTo(target)
+        label.text = if (seekAccumMs > 0) "+${seekAccumMs / 1000}s"
+            else "${seekAccumMs / 1000}s"
         showSeekFeedback(label)
+    }
+
+    private fun updateCenterPlayPauseButton(isPlaying: Boolean) {
+        if (::centerPlayPauseButton.isInitialized) {
+            centerPlayPauseButton.setImageResource(
+                if (isPlaying) R.drawable.ic_pause else R.drawable.ic_play
+            )
+        }
     }
 
     /** Flashes one seek pill for ~700ms; a repeat double-tap restarts

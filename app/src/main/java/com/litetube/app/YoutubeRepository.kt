@@ -415,7 +415,7 @@ class YoutubeRepository {
      */
     suspend fun resolveStream(pageUrl: String): StreamSet? {
         return try {
-            val info = fetchStreamInfo(pageUrl)
+            val info = fetchWithLadder(pageUrl)
             // (v1.13.13) Log the stream counts — a phone test proves
             // whether the extractor returned anything at all.
             // (Phase 1) Also log the SABR breakdown so the phone test
@@ -635,10 +635,37 @@ class YoutubeRepository {
         }
     }
 
+    /** (v1.15.18 ladder) Direct-URL clients first; accept first resolve
+     *  with direct (non-SABR) URLs. SABR-only/failed fall through, mweb last.
+     *  SABR-only kept as last resort. */
+    private suspend fun fetchWithLadder(pageUrl: String): StreamInfo {
+        val previous = NewPipe.getYoutubePlayerClient()
+        var sabrOnly: StreamInfo? = null
+        var lastError: Exception? = null
+        try {
+            for (client in RemoteConfig.ladderClients()) {
+                try {
+                    NewPipe.setYoutubePlayerClient(client)
+                    val info = fetchStreamInfo(pageUrl)
+                    val hasDirect = (info.videoStreams + info.videoOnlyStreams + info.audioStreams)
+                        .any { it.deliveryMethod != DeliveryMethod.SABR && !it.url.isNullOrBlank() }
+                    Log.i(TAG, "ladder client=$client direct=$hasDirect for $pageUrl")
+                    if (hasDirect) return info
+                    if (sabrOnly == null) sabrOnly = info
+                } catch (e: CancellationException) { throw e }
+                catch (e: Exception) {
+                    lastError = e
+                    Log.w(TAG, "ladder client=$client failed: ${e.javaClass.simpleName}: ${e.message}")
+                }
+            }
+        } finally { NewPipe.setYoutubePlayerClient(previous) }
+        return sabrOnly ?: throw (lastError ?: IllegalStateException("ladder: no client resolved $pageUrl"))
+    }
+
     suspend fun loadStream(pageUrl: String) {
         _state.value = VideoState.Loading
         _state.value = try {
-            val info = fetchStreamInfo(pageUrl)
+            val info = fetchWithLadder(pageUrl)
             // (v1.13.13) Log the stream counts — a phone test proves
             // whether the extractor returned anything at all.
             // (Phase 1) Also log the SABR breakdown so the phone test
@@ -691,7 +718,9 @@ class YoutubeRepository {
                 )
             // (Phase 1) SABR session probe — fire-and-forget, so the
             // Ready state is not delayed. Runs once per video.
-            probeSabrSessionAsync(streamSet)
+            // (v1.15.18) Diagnostic SABR probe disabled: it competed with
+            // playback for bandwidth/CPU on every SABR video.
+            // probeSabrSessionAsync(streamSet)
             VideoState.Ready(streamSet)
         } catch (e: CancellationException) {
             // (v1.15.2, P0-7) A cancelled load (user closed the player

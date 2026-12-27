@@ -76,6 +76,52 @@
         android:tint="@color/lt_surface"
         android:visibility="gone" />
 
+    <!-- Centre transport row (v1.15.19): -10s / play-pause / +10s,
+         shown/hidden with the controller like YouTube/MX. Real
+         buttons, wired in MainActivity; D-Pad focusable. -->
+    <LinearLayout
+        android:id="@+id/centerTransportRow"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="center"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:visibility="gone">
+
+        <ImageButton
+            android:id="@+id/centerRewindButton"
+            android:layout_width="56dp"
+            android:layout_height="56dp"
+            android:background="@drawable/center_play_pause_bg"
+            android:contentDescription="Back 10 seconds"
+            android:focusable="true"
+            android:padding="14dp"
+            android:src="@drawable/ic_rewind_10" />
+
+        <ImageButton
+            android:id="@+id/centerPlayPauseButton"
+            android:layout_width="72dp"
+            android:layout_height="72dp"
+            android:layout_marginLeft="28dp"
+            android:layout_marginRight="28dp"
+            android:background="@drawable/center_play_pause_bg"
+            android:contentDescription="@string/play_pause"
+            android:focusable="true"
+            android:padding="18dp"
+            android:src="@drawable/ic_pause"
+            android:tint="@color/lt_surface" />
+
+        <ImageButton
+            android:id="@+id/centerForwardButton"
+            android:layout_width="56dp"
+            android:layout_height="56dp"
+            android:background="@drawable/center_play_pause_bg"
+            android:contentDescription="Forward 10 seconds"
+            android:focusable="true"
+            android:padding="14dp"
+            android:src="@drawable/ic_forward_10" />
+    </LinearLayout>
+
     <!-- Bottom control bar: play/pause, time, seek bar, duration,
          download, share. Anchored to the bottom of the video. -->
     <LinearLayout

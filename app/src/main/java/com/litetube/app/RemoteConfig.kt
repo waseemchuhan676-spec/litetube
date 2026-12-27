@@ -533,7 +533,18 @@ object RemoteConfig {
 
     /** Known YouTube player clients. Anything else keeps the current
      *  client — the app only wires values it already supports. */
-    val KNOWN_CLIENTS = setOf("mweb", "web", "android", "ios", "tv", "visionos", "tv_samsung")
+    val KNOWN_CLIENTS = setOf("mweb", "web", "android", "ios", "tv", "visionos", "tv_samsung", "android_vr")
+
+    /** (v1.15.18 ladder) Direct-URL clients first, SABR-capable mweb last.
+     *  Signed config client, when set to a non-mweb value, leads the ladder;
+     *  fallbackOrder containing "sabr" first flips mweb to the front. */
+    fun ladderClients(): List<String> {
+        val direct = listOf("visionos", "tv_samsung", "android_vr")
+        val lead = active.client.takeIf { it in KNOWN_CLIENTS && it != "mweb" }
+        val ordered = (listOfNotNull(lead) + direct).distinct()
+        return if (active.fallbackOrder.firstOrNull() == "sabr") listOf("mweb") + ordered
+               else ordered + "mweb"
+    }
 
     /** SABR timeout bounds for config values (ms). Outside this
      *  range a value is ignored, not fatal. */
@@ -878,16 +889,9 @@ object RemoteConfig {
             // DEFAULT_FALLBACK_ORDER. The corrected signed v1 matches
             // the baked-in order, so nothing is lost; wiring the
             // apply is a follow-up.
-            if (parsed.fallbackOrder.isNotEmpty() &&
-                parsed.fallbackOrder != DEFAULT_FALLBACK_ORDER
-            ) {
-                Log.i(
-                    TAG,
-                    "RemoteConfig: config fallbackOrder=${parsed.fallbackOrder} recorded, " +
-                        "not applied (baked-in order $DEFAULT_FALLBACK_ORDER kept)"
-                )
-            }
-            val fallbackOrder = DEFAULT_FALLBACK_ORDER
+            // (v1.15.18) fallbackOrder now APPLIED: it drives ladderClients().
+            val fallbackOrder = parsed.fallbackOrder.ifEmpty { DEFAULT_FALLBACK_ORDER }
+            Log.i(TAG, "RemoteConfig: fallbackOrder=$fallbackOrder applied")
             active = ActiveRemoteConfig(
                 version = parsed.version,
                 client = client,

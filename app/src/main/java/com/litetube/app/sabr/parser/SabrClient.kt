@@ -343,7 +343,13 @@ class SabrClient private constructor(
         manifest.videoId,
         manifest.serverAbrStreamingUri.toString(),
         ByteString.copyFrom(manifest.videoPlaybackUstreamerConfig)
-    )
+    ) {
+        // (v1.15.18) Seed with extractor token when cache is empty.
+        if (poToken == null) manifest.extractorPoToken?.let {
+            poToken = ByteString.copyFrom(it)
+            Log.i(TAG, "SabrClient init: seeded extractor poToken bytes=${it.size}")
+        }
+    }
 
     init {
         // (v1.14.3 Stage V, item 59) A new session owns a fresh

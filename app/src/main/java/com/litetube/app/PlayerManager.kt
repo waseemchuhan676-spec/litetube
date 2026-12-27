@@ -11,6 +11,11 @@ import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.TransferListener
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.datasource.cache.CacheDataSource
+import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
+import androidx.media3.datasource.cache.SimpleCache
+import androidx.media3.database.StandaloneDatabaseProvider
+import java.io.File
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -425,6 +430,17 @@ class PlayerManager(context: Context, private val okHttpClientForSubtitles: OkHt
         /** (v1.15.6) The recording wrapper around the OkHttp data
          *  source: same client + UA as before, plus the first-bytes
          *  capture and the non-video guard. */
+        @Volatile private var cacheInstance: SimpleCache? = null
+        @OptIn(UnstableApi::class)
+        fun mediaCache(context: Context): SimpleCache =
+            cacheInstance ?: synchronized(this) {
+                cacheInstance ?: SimpleCache(
+                    File(context.cacheDir, "media-cache"),
+                    LeastRecentlyUsedCacheEvictor(200L * 1024 * 1024),
+                    StandaloneDatabaseProvider(context)
+                ).also { cacheInstance = it }
+            }
+
         fun recordingDataSourceFactory(okHttpClient: OkHttpClient): DataSource.Factory =
             DataSource.Factory {
                 RecordingDataSource(
@@ -487,7 +503,12 @@ class PlayerManager(context: Context, private val okHttpClientForSubtitles: OkHt
             // recording wrapper too, so playUrl (Single) sources get
             // the same first-bytes capture and non-video guard as
             // merged sources.
-            val dataSourceFactory = recordingDataSourceFactory(okHttpClient)
+            // (v1.15.18) 200MB media cache: repeat/seek-back/retry no longer
+            // re-download. Singleton SimpleCache per process.
+            val dataSourceFactory = CacheDataSource.Factory()
+                .setCache(mediaCache(context))
+                .setUpstreamDataSourceFactory(recordingDataSourceFactory(okHttpClient))
+                .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
             val loadControl = DefaultLoadControl.Builder()
                 .setBufferDurationsMs(
                     /* minBufferMs = */ 15_000,

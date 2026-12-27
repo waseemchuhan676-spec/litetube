@@ -98,6 +98,9 @@ class SabrManifest(
         durationMs
     }
 
+    /** (v1.15.18) Extractor-supplied poToken (raw bytes), no longer dropped. */
+    var extractorPoToken: ByteArray? = null
+
     var adaptationSets: List<AdaptationSet> = emptyList()
         private set
 
@@ -160,6 +163,7 @@ class SabrManifest(
         // derivation — the stripped/derived value in Representation is
         // what the player sees, this line is what the server sent.
         val rawMimeTypes = sabrInfo.formats.mapNotNull { it.mimeType }.distinct()
+        extractorPoToken = sabrInfo.poToken?.takeIf { it.isNotEmpty() }
         Log.i(TAG, "SabrManifest: $videoId raw container mimeTypes=$rawMimeTypes")
 
         // (item 39) Two formats sharing an itag differ only by xtags
