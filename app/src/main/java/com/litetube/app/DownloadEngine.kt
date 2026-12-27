@@ -267,26 +267,36 @@ object DownloadEngine {
         onProgress: (downloaded: Long, total: Long) -> Unit,
         isCancelled: () -> Boolean
     ): FetchResult {
-        var start = startAt
-        // At most one restart-from-zero when the server refuses Range.
-        repeat(2) { attempt ->
+        // (v1.15.19) Chunked Range download: googlevideo throttles /
+        // aborts one long unchunked GET (resolution sheet showed fine
+        // but the file never arrived), so fetch in 8 MB ranges like
+        // yt-dlp, resume from the partial file, and only succeed when
+        // every byte of the known total is on disk — a truncated file
+        // is a failure, never a silent "Done".
+        var downloaded = if (tempFile.exists()) tempFile.length() else 0L
+        if (startAt > 0 && downloaded != startAt) downloaded = tempFile.length()
+        var total = -1L
+        var failures = 0
+        while (true) {
+            if (isCancelled()) return FetchResult.Cancelled
+            if (total > 0 && downloaded >= total) break
+            val end = downloaded + CHUNK_BYTES - 1
             try {
-                val requestBuilder = Request.Builder()
+                val request = Request.Builder()
                     .url(url)
                     .header("User-Agent", YoutubeHeaders.USER_AGENT)
                     .header("Origin", YoutubeHeaders.ORIGIN)
                     .header("Referer", YoutubeHeaders.REFERER)
-                if (start > 0) {
-                    requestBuilder.header("Range", "bytes=$start-")
-                }
-                okHttpClient.newCall(requestBuilder.build()).execute().use { response ->
+                    .header("Range", "bytes=$downloaded-$end")
+                    .build()
+                okHttpClient.newCall(request).execute().use { response ->
                     if (response.code == 416) {
-                        // Range not satisfiable (file changed server-side):
-                        // restart from 0 once.
-                        if (attempt == 0) {
-                            tempFile.delete()
-                            start = 0
-                            return@repeat
+                        // Past EOF: complete only if we already hold
+                        // the whole file, else restart clean once.
+                        if (total > 0 && downloaded >= total) return FetchResult.Success
+                        if (downloaded > 0 && failures == 0) {
+                            tempFile.delete(); downloaded = 0; failures++
+                            return@use
                         }
                         return FetchResult.Failed("Server refused resume")
                     }
@@ -295,26 +305,29 @@ object DownloadEngine {
                     }
                     val body = response.body
                         ?: return FetchResult.Failed("Empty response")
-                    if (start > 0 && response.code != 206) {
-                        // Server ignored Range and sent the whole file:
-                        // restart from 0 once, never append a full file
-                        // onto a partial one.
-                        if (attempt == 0) {
-                            tempFile.delete()
-                            start = 0
-                            return@repeat
+                    if (response.code == 200) {
+                        // Server ignored Range: whole file in one go.
+                        // Only safe from byte 0.
+                        if (downloaded > 0) {
+                            tempFile.delete(); downloaded = 0
+                            if (++failures > 1) {
+                                return FetchResult.Failed("Server ignored resume")
+                            }
+                            return@use
                         }
-                        return FetchResult.Failed("Server ignored resume")
-                    }
-                    val total = if (body.contentLength() > 0) {
-                        body.contentLength() + start
+                        total = body.contentLength()
                     } else {
-                        -1L
+                        // 206: Content-Range: bytes a-b/total
+                        val range = response.header("Content-Range")
+                        val parsedTotal = range?.substringAfter('/', "")
+                            ?.toLongOrNull()
+                        if (parsedTotal != null && parsedTotal > 0) {
+                            total = parsedTotal
+                        }
                     }
-                    FileOutputStream(tempFile, start > 0).use { out ->
+                    FileOutputStream(tempFile, downloaded > 0).use { out ->
                         body.byteStream().use { input ->
                             val buffer = ByteArray(64 * 1024)
-                            var downloaded = start
                             while (true) {
                                 if (isCancelled()) return FetchResult.Cancelled
                                 val read = input.read(buffer)
@@ -326,16 +339,28 @@ object DownloadEngine {
                         }
                     }
                 }
-                return FetchResult.Success
+                failures = 0
+                // No total known and a short chunk came back: EOF.
+                if (total <= 0) break
             } catch (e: Exception) {
-                if (attempt == 0 && start == 0L) {
-                    // One retry on a fresh (non-resumed) failure, same
-                    // as a single download (v1.7.0 rule).
-                    return@repeat
+                if (isCancelled()) return FetchResult.Cancelled
+                // Resume from whatever landed; two failures in a row
+                // at the same offset give up honestly.
+                val onDisk = if (tempFile.exists()) tempFile.length() else 0L
+                if (onDisk > downloaded) downloaded = onDisk
+                if (++failures > 2) {
+                    return FetchResult.Failed(e.message ?: "Download failed")
                 }
-                return FetchResult.Failed(e.message ?: "Download failed")
             }
         }
-        return FetchResult.Failed("Download failed")
+        if (total > 0 && downloaded < total) {
+            return FetchResult.Failed(
+                "Incomplete download ($downloaded of $total bytes)"
+            )
+        }
+        if (downloaded <= 0L) return FetchResult.Failed("Empty download")
+        return FetchResult.Success
     }
+
+    private const val CHUNK_BYTES = 8L * 1024 * 1024
 }
