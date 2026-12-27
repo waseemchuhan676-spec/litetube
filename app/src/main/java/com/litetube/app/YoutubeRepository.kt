@@ -16,7 +16,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.IOException
+import org.schabi.newpipe.extractor.ListExtractor
 import org.schabi.newpipe.extractor.NewPipe
+import org.schabi.newpipe.extractor.Page
 import org.schabi.newpipe.extractor.exceptions.ExtractionException
 import org.schabi.newpipe.extractor.ServiceList
 import org.schabi.newpipe.extractor.services.youtube.extractors.YoutubeStreamExtractor
@@ -50,6 +52,24 @@ data class VideoItem(
      *  (v1.15.23); the row falls back to the coloured letter. */
     val uploaderAvatarUrl: String = ""
 )
+
+/** Stable video id from any YouTube URL shape (v1.15.24): the same
+ *  video arrives as watch?v=, youtu.be/, /shorts/ or /live/ links
+ *  from different feeds, so dedupe must key on the id, never the
+ *  raw URL. Unknown shapes fall back to the trimmed URL itself. */
+fun videoIdOf(url: String): String {
+    val text = url.trim()
+    Regex("[?&]v=([A-Za-z0-9_-]{6,})").find(text)?.let { return it.groupValues[1] }
+    Regex("(?:youtu\\.be/|/shorts/|/live/|/embed/)([A-Za-z0-9_-]{6,})")
+        .find(text)?.let { return it.groupValues[1] }
+    return text
+}
+
+/** Drops repeats by [videoIdOf], keeping first occurrence order. */
+fun dedupeVideos(items: List<VideoItem>): List<VideoItem> {
+    val seen = HashSet<String>()
+    return items.filter { seen.add(videoIdOf(it.url)) }
+}
 
 /** One fetched playlist page-set (v1.13.7): the videos collected
  *  plus whether the playlist continues past the batch cap. */
@@ -127,6 +147,15 @@ class YoutubeRepository {
 
     private val _state = MutableStateFlow<VideoState>(VideoState.Idle)
     val state: StateFlow<VideoState> = _state.asStateFlow()
+
+    /** Load-more session for the last tracked search/category
+     *  (v1.15.24): the extractor + the next unfetched page, plus any
+     *  items already fetched beyond the first batch cap. Guarded by
+     *  [pagingLock] because feed fetches run on IO in parallel. */
+    private val pagingLock = Any()
+    private var pagingExtractor: ListExtractor<StreamInfoItem>? = null
+    private var pagingNextPage: Page? = null
+    private var pagingPending: List<VideoItem> = emptyList()
 
     init {
         synchronized(NewPipeInitLock) {
@@ -217,7 +246,7 @@ class YoutubeRepository {
     suspend fun search(query: String) {
         _state.value = VideoState.Loading
         _state.value = try {
-            VideoState.Results(fetchSearchItems(query, MAX_SEARCH_RESULTS))
+            VideoState.Results(fetchSearchItems(query, MAX_SEARCH_RESULTS, trackPaging = true))
         } catch (e: CancellationException) {
             // (v1.15.2, P0-7) A cancelled search must not surface as
             // an Error state.
@@ -245,7 +274,11 @@ class YoutubeRepository {
      * per term. A failed next-page fetch keeps the results gathered so
      * far instead of throwing them away.
      */
-    private suspend fun fetchSearchItems(query: String, maxResults: Int): List<VideoItem> {
+    private suspend fun fetchSearchItems(
+        query: String,
+        maxResults: Int,
+        trackPaging: Boolean = false
+    ): List<VideoItem> {
         return withContext(Dispatchers.IO) {
             // (v1.15.4, P0-1) The fork's YoutubeFilters.evaluateSelectedFilters
             // throws RuntimeException("we have a problem here") when a search is
@@ -288,44 +321,57 @@ class YoutubeRepository {
                 extractor.fetchPage()
             }
             val found = mutableListOf<VideoItem>()
+            val seenIds = HashSet<String>()
             var page = extractor.initialPage
             var pagesFetched = 0
+            // (v1.15.24) The page after the last one we consumed, kept
+            // for load-more instead of being fetched and thrown away.
+            var nextUnfetched: Page? = null
             // The initial page alone often holds only a handful of videos
             // (YouTube's layout changes break single-page parsing), so keep
             // fetching following pages until we have enough or run out.
             // The page cap stops an endless walk if a page keeps coming
-            // back empty but still claims a next page.
-            while (found.size < maxResults && pagesFetched < MAX_SEARCH_PAGES) {
+            // back empty but still claims a next page. Bigger batches
+            // (load-more by query) get a proportionally bigger cap.
+            val pageCap = MAX_SEARCH_PAGES + maxResults / 15
+            while (found.size < maxResults && pagesFetched < pageCap) {
                 pagesFetched++
-                found += page.items
-                    .filterIsInstance<StreamInfoItem>()
-                    .map { item ->
-                        VideoItem(
-                            title = item.name,
-                            uploader = item.uploaderName,
-                            durationSeconds = item.duration,
-                            url = item.url,
-                            thumbnailUrl = cardThumbnail(item),
-                            viewCount = item.viewCount,
-                            uploadAge = item.textualUploadDate.orEmpty(),
-                            uploaderAvatarUrl = uploaderAvatar(item)
-                        )
-                    }
-                val nextPage = try {
+                for (item in page.items.filterIsInstance<StreamInfoItem>()) {
+                    // (v1.15.24) Dedupe by video id across pages: the
+                    // same video repeats between search pages.
+                    if (!seenIds.add(videoIdOf(item.url))) continue
+                    found += VideoItem(
+                        title = item.name,
+                        uploader = item.uploaderName,
+                        durationSeconds = item.duration,
+                        url = item.url,
+                        thumbnailUrl = cardThumbnail(item),
+                        viewCount = item.viewCount,
+                        uploadAge = item.textualUploadDate.orEmpty(),
+                        uploaderAvatarUrl = uploaderAvatar(item)
+                    )
+                }
+                nextUnfetched = try {
                     if (page.hasNextPage()) page.nextPage else null
                 } catch (e: Exception) {
                     null
-                } ?: break
+                }
+                if (found.size >= maxResults) break
+                val nextPage = nextUnfetched ?: break
                 page = try {
                     extractor.getPage(nextPage)
                 } catch (e: Exception) {
                     // (v1.14.3 Stage II, item 30) Log the swallowed
                     // next-page failure instead of silently returning
                     // a short list: the results gathered so far are
-                    // still returned.
+                    // still returned. (v1.15.24) The failed page is
+                    // not kept for load-more; retrying it would fail
+                    // the same way.
                     Log.w(TAG, "fetchSearchItems: next page failed for \"$query\": ${e.javaClass.simpleName}: ${e.message} (returning ${found.size} results so far)")
+                    nextUnfetched = null
                     break
                 }
+                nextUnfetched = null
             }
             // (v1.14.3 Stage II, item 30) Log the empty case with the
             // pages-fetched count, so an empty search and a failed
@@ -334,7 +380,114 @@ class YoutubeRepository {
             if (found.isEmpty()) {
                 Log.i(TAG, "fetchSearchItems: no results for \"$query\" after $pagesFetched page(s)")
             }
+            if (trackPaging) {
+                synchronized(pagingLock) {
+                    @Suppress("UNCHECKED_CAST")
+                    pagingExtractor =
+                        extractor as ListExtractor<StreamInfoItem>
+                    pagingNextPage = nextUnfetched
+                    // Overflow past the batch cap is already fetched:
+                    // hand it out on the next load-more, no refetch.
+                    pagingPending = found.drop(maxResults)
+                }
+            }
             found.take(maxResults)
+        }
+    }
+
+    /**
+     * Next load-more batch for the last tracked search/category
+     * (v1.15.24): already-fetched overflow first, then following
+     * extractor pages. [excludeIds] are the video ids already on
+     * screen; repeats are dropped. Empty = truly exhausted (or no
+     * tracked search). Never throws: a failed page ends paging.
+     */
+    suspend fun searchMore(excludeIds: Set<String>): List<VideoItem> {
+        return withContext(Dispatchers.IO) {
+            val batch = mutableListOf<VideoItem>()
+            val seen = HashSet(excludeIds)
+            synchronized(pagingLock) {
+                val rest = mutableListOf<VideoItem>()
+                for (item in pagingPending) {
+                    if (batch.size < LOAD_MORE_BATCH &&
+                        seen.add(videoIdOf(item.url))
+                    ) {
+                        batch += item
+                    } else if (videoIdOf(item.url) !in excludeIds) {
+                        rest += item
+                    }
+                }
+                pagingPending = rest
+            }
+            var pages = 0
+            while (batch.size < LOAD_MORE_BATCH && pages < MAX_SEARCH_PAGES) {
+                val extractor: ListExtractor<StreamInfoItem>?
+                val next: Page?
+                synchronized(pagingLock) {
+                    extractor = pagingExtractor
+                    next = pagingNextPage
+                    pagingNextPage = null
+                }
+                if (extractor == null || next == null) break
+                pages++
+                val page = try {
+                    extractor.getPage(next)
+                } catch (e: Exception) {
+                    Log.w(TAG, "searchMore: page failed: ${e.javaClass.simpleName}: ${e.message}")
+                    break
+                }
+                val overflow = mutableListOf<VideoItem>()
+                for (item in page.items.filterIsInstance<StreamInfoItem>()) {
+                    if (!seen.add(videoIdOf(item.url))) continue
+                    val video = VideoItem(
+                        title = item.name,
+                        uploader = item.uploaderName,
+                        durationSeconds = item.duration,
+                        url = item.url,
+                        thumbnailUrl = cardThumbnail(item),
+                        viewCount = item.viewCount,
+                        uploadAge = item.textualUploadDate.orEmpty(),
+                        uploaderAvatarUrl = uploaderAvatar(item)
+                    )
+                    if (batch.size < LOAD_MORE_BATCH) batch += video
+                    else overflow += video
+                }
+                synchronized(pagingLock) {
+                    pagingPending = overflow + pagingPending
+                    pagingNextPage = try {
+                        if (page.hasNextPage()) page.nextPage else null
+                    } catch (e: Exception) {
+                        null
+                    }
+                }
+            }
+            batch
+        }
+    }
+
+    /** True while the tracked search still has unfetched pages or
+     *  fetched overflow waiting (v1.15.24). */
+    fun hasSearchMore(): Boolean = synchronized(pagingLock) {
+        pagingPending.isNotEmpty() || pagingNextPage != null
+    }
+
+    /**
+     * Load-more by a fresh query (v1.15.24): home-feed and related
+     * endless scroll. Fetches a deep batch for [query] and returns
+     * only videos whose id is not in [excludeIds]. Never throws.
+     */
+    suspend fun fetchMoreByQuery(
+        query: String,
+        excludeIds: Set<String>,
+        deep: Int = 60
+    ): List<VideoItem> {
+        return try {
+            fetchSearchItems(query, deep)
+                .filter { videoIdOf(it.url) !in excludeIds }
+                .take(LOAD_MORE_BATCH)
+        } catch (e: Exception) {
+            Log.w(TAG, "fetchMoreByQuery failed for \"$query\": ${e.javaClass.simpleName}: ${e.message}")
+            emptyList()
         }
     }
 
@@ -367,7 +520,7 @@ class YoutubeRepository {
         for (deferredItems in deferred) {
             for (item in deferredItems.await()) {
                 if (merged.size >= MAX_HOME_FEED_ITEMS) break
-                if (seen.add(item.url)) merged += item
+                if (seen.add(videoIdOf(item.url))) merged += item
             }
             if (merged.size >= MAX_HOME_FEED_ITEMS) break
         }
@@ -404,7 +557,7 @@ class YoutubeRepository {
                     .getDefaultKioskExtractor()
                     ?: return@withContext emptyList()
                 extractor.fetchPage()
-                extractor.initialPage.items
+                dedupeVideos(extractor.initialPage.items
                     .filterIsInstance<StreamInfoItem>()
                     .take(MAX_HOME_FEED_ITEMS)
                     .map { item ->
@@ -418,7 +571,7 @@ class YoutubeRepository {
                             uploadAge = item.textualUploadDate.orEmpty(),
                             uploaderAvatarUrl = uploaderAvatar(item)
                         )
-                    }
+                    })
             }
         } catch (e: Exception) {
             emptyList()
@@ -721,8 +874,9 @@ class YoutubeRepository {
                     sabrVideoCount = videoStreams.count { it.deliveryMethod == DeliveryMethod.SABR },
                     sabrAudioCount = info.audioStreams.count { it.deliveryMethod == DeliveryMethod.SABR },
                     subtitles = info.subtitles.orEmpty(),
-                    relatedItems = info.relatedItems.orEmpty()
+                    relatedItems = dedupeVideos(info.relatedItems.orEmpty()
                         .filterIsInstance<StreamInfoItem>()
+                        .filter { videoIdOf(it.url) != videoIdOf(pageUrl) }
                         .take(MAX_RELATED_ITEMS)
                         .map { item ->
                             VideoItem(
@@ -735,7 +889,7 @@ class YoutubeRepository {
                                 uploadAge = item.textualUploadDate.orEmpty(),
                                 uploaderAvatarUrl = uploaderAvatar(item)
                             )
-                        },
+                        }),
                     streamInfo = info,
                     sabrTokenMissing = tokenMissingVideoId != null,
                     streamType = info.streamType,
@@ -942,6 +1096,8 @@ class YoutubeRepository {
         private const val TAG = "YoutubeRepository"
         /** How many search results to gather (initial page + next pages). */
         private const val MAX_SEARCH_RESULTS = 30
+        /** One endless-scroll batch (v1.15.24). */
+        private const val LOAD_MORE_BATCH = 20
         /** Page-fetch cap for one search, so an empty-but-paged result set
          *  cannot loop forever. Initial page + up to 3 following pages. */
         private const val MAX_SEARCH_PAGES = 4

@@ -1,5 +1,8 @@
 package com.litetube.app
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
+import android.animation.ValueAnimator
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.DownloadManager
@@ -25,12 +28,11 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.text.Editable
 import android.text.TextWatcher
-import android.transition.AutoTransition
-import android.transition.TransitionManager
 import android.util.Log
 import android.view.GestureDetector
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.animation.DecelerateInterpolator
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
@@ -285,6 +287,28 @@ class MainActivity : AppCompatActivity() {
     private lateinit var chipsScroll: View
     private lateinit var shortcutsRow: View
     private var topSectionHidden = false
+    /** (v1.15.24) Smooth header collapse: per-view height animator,
+     *  generation token (a reversed animation must not apply the
+     *  old end state) and the natural height/margin to restore. */
+    private val topAnimators = mutableMapOf<Int, ValueAnimator>()
+    private val topAnimTokens = mutableMapOf<Int, Int>()
+    private val topNaturalHeights = mutableMapOf<Int, Int>()
+    private val topNaturalMargins = mutableMapOf<Int, Int>()
+    /** Accumulated scroll in one direction; the header only reacts
+     *  past a threshold, so tiny wobbles never flicker it. */
+    private var scrollAccumDy = 0
+    /** Endless scroll (v1.15.24): one load-more at a time per list,
+     *  an exhausted flag so a dead end is not retried every scroll,
+     *  and a page counter that rotates the home/related queries. */
+    private var feedLoadMoreJob: Job? = null
+    private var feedLoadMoreExhausted = false
+    private var homeMorePage = 0
+    /** Bumped on every fresh list; a load-more batch that lands
+     *  after the user switched lists is discarded. */
+    private var feedGeneration = 0
+    private var relatedLoadMoreJob: Job? = null
+    private var relatedLoadMoreExhausted = false
+    private var relatedMorePage = 0
 
     /** Natural player controls (v1.9.0): double-tap seek feedback pills
      *  inside the controller layout, plus the centre play/pause icon
@@ -1090,6 +1114,8 @@ class MainActivity : AppCompatActivity() {
         /** "Continue watching" cards at the top of the home feed
          *  (v1.13.0, §4); the row is omitted when history is empty. */
         private const val MAX_CONTINUE_WATCHING = 5
+        /** Rows from the end that trigger load-more (v1.15.24). */
+        private const val LOAD_MORE_THRESHOLD = 6
         /** Intent extras FilesActivity sends when a local file is
          *  played (v1.13.0, §2): the content:// URI + display name. */
         const val EXTRA_LOCAL_URI = "local_uri"
@@ -1306,25 +1332,45 @@ class MainActivity : AppCompatActivity() {
         shortcutsRow = findViewById(R.id.shortcutsRow)
         resultsList.addOnScrollListener(object : RecyclerView.OnScrollListener() {
             override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
-                if (dy > 0) {
+                // (v1.15.24) Endless scroll: near the bottom, fetch
+                // the next batch before the user reaches the end.
+                maybeLoadMoreFeed(recyclerView)
+                // Back at the first video: the search bar returns.
+                if (!recyclerView.canScrollVertically(-1)) {
+                    scrollAccumDy = 0
+                    setTopSectionHidden(false)
+                    return
+                }
+                if (dy == 0) return
+                // Direction change resets the accumulator; the header
+                // reacts only past a threshold in one direction, so
+                // it never flickers or jhatka-khati on small wobbles.
+                if ((dy > 0) != (scrollAccumDy > 0)) scrollAccumDy = 0
+                scrollAccumDy += dy
+                val threshold = (48 * resources.displayMetrics.density).toInt()
+                if (scrollAccumDy > threshold) {
                     // Only hide when there is more content below to
                     // scroll into; a short list never hides the top.
                     if (recyclerView.canScrollVertically(1)) {
-                        // (v1.13.10) Nothing else happens here: the
-                        // old code cleared the search focus, hid the
-                        // suggestions and dismissed the keyboard on
-                        // EVERY scroll event (an IME IPC call + a
-                        // layout transition per event), which read as
-                        // the scroll stalling. The dismissal now runs
-                        // once, inside setTopSectionHidden, only when
-                        // the top actually hides.
                         setTopSectionHidden(true)
                     }
-                } else if (dy < 0 || !recyclerView.canScrollVertically(-1)) {
+                    scrollAccumDy = 0
+                } else if (scrollAccumDy < -threshold) {
                     setTopSectionHidden(false)
+                    scrollAccumDy = 0
                 }
             }
         })
+        // (v1.15.24) Related endless scroll: the player page scrolls
+        // in a NestedScrollView (the related list itself does not),
+        // so near-the-bottom is measured there.
+        (playerScrollContent as? androidx.core.widget.NestedScrollView)
+            ?.setOnScrollChangeListener { view, _, scrollY, _, _ ->
+                val child = (view as androidx.core.widget.NestedScrollView)
+                    .getChildAt(0) ?: return@setOnScrollChangeListener
+                val remaining = child.height - (scrollY + view.height)
+                if (remaining < view.height) maybeLoadMoreRelated()
+            }
 
         suggestionsHeaderRow = findViewById(R.id.suggestionsHeaderRow)
         suggestionsHeader = findViewById(R.id.suggestionsHeader)
@@ -1807,14 +1853,20 @@ class MainActivity : AppCompatActivity() {
                     thumbnailUrl = entry.thumbnailUrl
                 )
             }
+        // (v1.15.24) A Continue-watching video must not repeat in
+        // the feed below it (the Guzarish-twice bug), and the feed
+        // itself is deduped by video id.
+        val historyIds = historyItems.mapTo(HashSet()) { videoIdOf(it.url) }
+        val feedItems = dedupeVideos(items)
+            .filter { videoIdOf(it.url) !in historyIds }
         if (historyItems.isNotEmpty()) {
             resultsAdapter.submitWithHeader(
                 getString(R.string.history_continue_watching),
                 historyItems,
-                items
+                feedItems
             )
         } else {
-            resultsAdapter.submit(items)
+            resultsAdapter.submit(feedItems)
         }
         statusText.text = ""
         updateEmptyWatermark()
@@ -2480,6 +2532,7 @@ class MainActivity : AppCompatActivity() {
         // A video playing under the feed would keep its audio going
         // (v1.11.0, P0-3): stop it first.
         if (isVideoLoaded()) closePlayer()
+        resetFeedLoadMore()
         searchMode = false
         setTopSectionHidden(false)
         suppressSuggestionRefresh = true
@@ -2505,6 +2558,7 @@ class MainActivity : AppCompatActivity() {
         // A video playing under the feed would keep its audio going
         // (v1.11.0, P0-3): stop it first.
         if (isVideoLoaded()) closePlayer()
+        resetFeedLoadMore()
         searchMode = false
         setTopSectionHidden(false)
         selectChip(chip)
@@ -2671,7 +2725,10 @@ class MainActivity : AppCompatActivity() {
      * list can never trap it hidden.
      */
     private fun setTopSectionHidden(hidden: Boolean) {
-        if (hidden == topSectionHidden) return
+        // (v1.15.24) Re-showing always runs: after a search the top
+        // row is visible but chips/shortcuts are hidden, and
+        // showHome relies on this call to bring them back.
+        if (hidden && topSectionHidden) return
         // Scrolling is an explicit "I'm done typing" signal
         // (v1.13.2, Issue 3): clear the search focus, hide the
         // suggestions and dismiss the keyboard — once, here, only
@@ -2682,7 +2739,7 @@ class MainActivity : AppCompatActivity() {
         // The old code gated this on isKeyboardOpen(), which was true
         // from launch on phones (focused field bound to the IME), so
         // the hero could never collapse.
-        if (hidden) {
+        if (hidden && !topSectionHidden) {
             searchInput.clearFocus()
             hideSuggestions()
             hideKeyboard()
@@ -2693,20 +2750,219 @@ class MainActivity : AppCompatActivity() {
         // on a swipe.
         if (hidden && isKeyboardOpen() && searchInput.hasFocus()) return
         topSectionHidden = hidden
-        val visibility = if (hidden) View.GONE else View.VISIBLE
-        // (v1.13.10) Instant toggle, no AutoTransition: the animated
-        // transition relaid out the whole feed section — including
-        // the RecyclerView — on every hide/show, which read as the
-        // scroll stopping for a beat at the point the header
-        // collapsed. The collapse is still visible (the list grows
-        // into the freed space); it just no longer animates.
-        topSearchRow.visibility = visibility
+        // (v1.15.24) Naram collapse: animate each top view's height
+        // + top margin + alpha over ~220ms. The old instant GONE
+        // made the list jump in one frame (screen jhatka khati
+        // thi); a height animation grows the list gradually, and
+        // only the three header views relayout — the RecyclerView
+        // just gets taller, its rows are not rebound.
+        animateTopView(topSearchRow, show = !hidden)
         // Search mode (v1.13.4): bringing the top back restores only
         // the search row — the chips and shortcuts stay hidden until
         // the user clears the search (showHome) or picks a category
         // (loadCategory), so search results keep the full screen.
-        chipsScroll.visibility = if (!hidden && searchMode) View.GONE else visibility
-        shortcutsRow.visibility = if (!hidden && searchMode) View.GONE else visibility
+        val chromeShow = !hidden && !searchMode
+        animateTopView(chipsScroll, show = chromeShow)
+        animateTopView(shortcutsRow, show = chromeShow)
+    }
+
+    /** Animates one header view open/closed by height (v1.15.24).
+     *  Reversing mid-animation continues from the current height;
+     *  the generation token stops a cancelled animator's end
+     *  callback from applying the stale final state. */
+    private fun animateTopView(view: View, show: Boolean) {
+        val id = view.id
+        val token = (topAnimTokens[id] ?: 0) + 1
+        topAnimTokens[id] = token
+        topAnimators.remove(id)?.cancel()
+        val params = view.layoutParams as? ViewGroup.MarginLayoutParams
+            ?: return
+        // Already in the target state and not mid-animation: no-op,
+        // so repeated show calls from the scroll listener are free.
+        if (id !in topAnimators &&
+            ((show && view.visibility == View.VISIBLE &&
+                params.height == ViewGroup.LayoutParams.WRAP_CONTENT &&
+                view.alpha == 1f) ||
+                (!show && view.visibility == View.GONE))
+        ) return
+        if (params.topMargin > 0 && id !in topNaturalMargins) {
+            topNaturalMargins[id] = params.topMargin
+        }
+        val naturalMargin = topNaturalMargins[id] ?: 0
+        // Natural height: current height when laid out open, else
+        // the remembered one, else measure wrap-content.
+        if (view.visibility == View.VISIBLE && view.height > 0 &&
+            params.height == ViewGroup.LayoutParams.WRAP_CONTENT
+        ) {
+            topNaturalHeights[id] = view.height
+        }
+        val naturalHeight = topNaturalHeights[id] ?: run {
+            view.measure(
+                View.MeasureSpec.makeMeasureSpec(
+                    (view.parent as? View)?.width ?: 0,
+                    View.MeasureSpec.AT_MOST
+                ),
+                View.MeasureSpec.makeMeasureSpec(
+                    0, View.MeasureSpec.UNSPECIFIED
+                )
+            )
+            view.measuredHeight.also { topNaturalHeights[id] = it }
+        }
+        if (naturalHeight <= 0) {
+            view.visibility = if (show) View.VISIBLE else View.GONE
+            return
+        }
+        val startHeight = when {
+            view.visibility != View.VISIBLE -> 0
+            params.height >= 0 -> params.height
+            else -> naturalHeight
+        }
+        val startMargin = params.topMargin
+        val endHeight = if (show) naturalHeight else 0
+        val endMargin = if (show) naturalMargin else 0
+        if (startHeight == endHeight && startMargin == endMargin) {
+            view.visibility = if (show) View.VISIBLE else View.GONE
+            view.alpha = 1f
+            params.height = ViewGroup.LayoutParams.WRAP_CONTENT
+            params.topMargin = naturalMargin
+            view.layoutParams = params
+            return
+        }
+        view.visibility = View.VISIBLE
+        val animator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 220
+            interpolator = DecelerateInterpolator()
+            addUpdateListener { anim ->
+                if (topAnimTokens[id] != token) return@addUpdateListener
+                val f = anim.animatedValue as Float
+                params.height =
+                    (startHeight + (endHeight - startHeight) * f).toInt()
+                params.topMargin =
+                    (startMargin + (endMargin - startMargin) * f).toInt()
+                view.alpha = if (show) f else 1f - f
+                view.layoutParams = params
+            }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) {
+                    if (topAnimTokens[id] != token) return
+                    topAnimators.remove(id)
+                    params.height = ViewGroup.LayoutParams.WRAP_CONTENT
+                    params.topMargin = naturalMargin
+                    view.alpha = 1f
+                    view.visibility = if (show) View.VISIBLE else View.GONE
+                    view.layoutParams = params
+                }
+            })
+        }
+        topAnimators[id] = animator
+        animator.start()
+    }
+
+    /** Fresh list = fresh endless scroll (v1.15.24). */
+    private fun resetFeedLoadMore() {
+        feedGeneration++
+        feedLoadMoreJob?.cancel()
+        feedLoadMoreJob = null
+        feedLoadMoreExhausted = false
+        homeMorePage = 0
+    }
+
+    /** Near-the-bottom check + next feed/search batch (v1.15.24).
+     *  Home feed rotates related queries (history terms first);
+     *  search/category continues the extractor's own next pages.
+     *  Duplicates are dropped by video id in the adapter. */
+    private fun maybeLoadMoreFeed(recyclerView: RecyclerView) {
+        if (feedLoadMoreJob?.isActive == true || feedLoadMoreExhausted) return
+        if (playerSection.visibility == View.VISIBLE) return
+        val layout = recyclerView.layoutManager as? LinearLayoutManager
+            ?: return
+        val total = resultsAdapter.itemCount
+        if (total == 0) return
+        val lastVisible = layout.findLastVisibleItemPosition()
+        if (lastVisible < total - LOAD_MORE_THRESHOLD) return
+        val exclude = resultsAdapter.currentVideoIds()
+        if (exclude.isEmpty()) return
+        val home = showingHomeFeed
+        val generation = feedGeneration
+        feedLoadMoreJob = lifecycleScope.launch {
+            val batch = if (home) {
+                val queries = homeMoreQueries()
+                val query = queries[homeMorePage % queries.size]
+                val deep = 60 + 30 * (homeMorePage / queries.size)
+                homeMorePage++
+                repository.fetchMoreByQuery(query, exclude, deep)
+            } else {
+                repository.searchMore(exclude)
+            }
+            if (generation != feedGeneration) return@launch
+            if (batch.isEmpty()) {
+                // One empty batch can be a transient page failure;
+                // only a second straight empty ends paging, and the
+                // flag resets on any fresh list.
+                if (!home && !repository.hasSearchMore()) {
+                    feedLoadMoreExhausted = true
+                } else if (home && homeMorePage > homeMoreQueries().size * 2) {
+                    feedLoadMoreExhausted = true
+                }
+                return@launch
+            }
+            val added = resultsAdapter.appendItems(batch)
+            if (added == 0 && !home && !repository.hasSearchMore()) {
+                feedLoadMoreExhausted = true
+            }
+            if (showingHomeFeed) {
+                cachedFeedItems = cachedFeedItems +
+                    batch.filter { videoIdOf(it.url) !in exclude }
+            }
+        }
+    }
+
+    /** Queries that keep the home feed going (v1.15.24): the user's
+     *  own recent searches first (related to what they watch), then
+     *  broad category terms. Rotated one per load-more page. */
+    private fun homeMoreQueries(): List<String> {
+        val history = searchHistory.load().take(3)
+        return (history + listOf(
+            QUERY_MUSIC, "pakistani songs", QUERY_COMEDY,
+            "drama episode", QUERY_GAMING, QUERY_INDIAN_POP,
+            QUERY_ACTION, "new songs"
+        )).distinct()
+    }
+
+    /** Related endless scroll under the player (v1.15.24): more
+     *  videos related to the playing one — its title/uploader as
+     *  the query, rotating to broader terms — deduped by id and
+     *  never repeating the playing video itself. */
+    private fun maybeLoadMoreRelated() {
+        if (relatedLoadMoreJob?.isActive == true ||
+            relatedLoadMoreExhausted
+        ) return
+        val streams = currentStreams ?: return
+        if (relatedAdapter.itemCount == 0) return
+        val exclude = relatedAdapter.currentVideoIds() +
+            videoIdOf(streams.pageUrl)
+        relatedLoadMoreJob = lifecycleScope.launch {
+            val queries = listOf(
+                streams.title,
+                streams.uploader,
+                "${streams.uploader} songs",
+                QUERY_MUSIC
+            ).filter { it.isNotBlank() }.distinct()
+            val query = queries[relatedMorePage % queries.size]
+            val deep = 60 + 30 * (relatedMorePage / queries.size)
+            relatedMorePage++
+            val batch = repository.fetchMoreByQuery(query, exclude, deep)
+            // A different video opened meanwhile: discard the batch.
+            if (currentStreams?.pageUrl != streams.pageUrl) return@launch
+            if (batch.isEmpty()) {
+                if (relatedMorePage > queries.size * 2) {
+                    relatedLoadMoreExhausted = true
+                }
+                return@launch
+            }
+            relatedAdapter.appendItems(batch)
+            showRelatedSectionIfAny()
+        }
     }
 
     /** Search-mode chrome (v1.13.4): hides only the chips and the
@@ -2715,10 +2971,10 @@ class MainActivity : AppCompatActivity() {
      *  editable. Called from doSearch; restored by showHome /
      *  loadCategory (which clear searchMode first). */
     private fun setSearchChromeHidden(hidden: Boolean) {
-        val visibility = if (hidden) View.GONE else View.VISIBLE
-        TransitionManager.beginDelayedTransition(feedSection, AutoTransition())
-        chipsScroll.visibility = visibility
-        shortcutsRow.visibility = visibility
+        // (v1.15.24) Same naram height animation as the scroll
+        // collapse, instead of the AutoTransition relayout.
+        animateTopView(chipsScroll, show = !hidden)
+        animateTopView(shortcutsRow, show = !hidden)
     }
 
     /** Empty-state watermark (v1.13.4, VidMate reference): a faint
@@ -3432,7 +3688,9 @@ class MainActivity : AppCompatActivity() {
                     is VideoState.Results -> {
                         loadingBar.visibility = View.GONE
                         searchRetryButton.visibility = View.GONE
-                        resultsAdapter.submit(state.items)
+                        feedLoadMoreExhausted = false
+                        feedGeneration++
+                        resultsAdapter.submit(dedupeVideos(state.items))
                         statusText.text = if (state.items.isEmpty()) {
                             getString(R.string.status_no_results)
                         } else {
@@ -3466,7 +3724,16 @@ class MainActivity : AppCompatActivity() {
                         // Related videos (v1.13.3): already resolved with
                         // the streams — submit them under the player;
                         // hidden when the video has none.
-                        relatedAdapter.submit(state.streams.relatedItems)
+                        relatedLoadMoreJob?.cancel()
+                        relatedLoadMoreExhausted = false
+                        relatedMorePage = 0
+                        relatedAdapter.submit(
+                            dedupeVideos(state.streams.relatedItems)
+                                .filter {
+                                    videoIdOf(it.url) !=
+                                        videoIdOf(state.streams.pageUrl)
+                                }
+                        )
                         showRelatedSectionIfAny()
                         // New video: scroll back to title (v1.15.22).
                         (playerScrollContent as? androidx.core.widget.NestedScrollView)

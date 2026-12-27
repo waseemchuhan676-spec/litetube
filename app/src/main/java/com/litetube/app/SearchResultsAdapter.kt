@@ -85,6 +85,26 @@ class SearchResultsAdapter(
         notifyDataSetChanged()
     }
 
+    /** Endless scroll (v1.15.24): appends one load-more batch with
+     *  a range insert (no full rebind, scroll position untouched).
+     *  Repeats by video id are dropped here too, so a caller bug
+     *  can never show the same video twice. Returns how many rows
+     *  were actually added. */
+    fun appendItems(newItems: List<VideoItem>): Int {
+        if (skeletonCount > 0) return 0
+        val seen = currentVideoIds().toHashSet()
+        val fresh = newItems.filter { seen.add(videoIdOf(it.url)) }
+        if (fresh.isEmpty()) return 0
+        val start = itemCount
+        items = items + fresh
+        notifyItemRangeInserted(start, fresh.size)
+        return fresh.size
+    }
+
+    /** Video ids currently on screen (header section included). */
+    fun currentVideoIds(): Set<String> =
+        (headerItems + items).mapTo(HashSet()) { videoIdOf(it.url) }
+
     /** Skeleton loading cards (v1.13.2, Issue 1): grey placeholder rows
      *  while the home feed loads and there is no cached feed to show.
      *  Cleared by any submit()/submitWithHeader() or hideSkeletons(). */
@@ -281,7 +301,7 @@ class SearchResultsAdapter(
             val text = raw.trim()
             if (text.isEmpty()) return ""
             val iso = Regex("""(\d{4})-(\d{2})-(\d{2})""").find(text)
-                ?: return text
+                ?: return shortenAge(text)
             return try {
                 val cal = java.util.Calendar.getInstance()
                 cal.set(
@@ -295,13 +315,33 @@ class SearchResultsAdapter(
                     days <= 0L -> "today"
                     days == 1L -> "1d ago"
                     days < 7 -> "${days}d ago"
-                    days < 30 -> "${days / 7} week${if (days / 7 == 1L) "" else "s"} ago"
-                    days < 365 -> "${days / 30} month${if (days / 30 == 1L) "" else "s"} ago"
-                    else -> "${days / 365} year${if (days / 365 == 1L) "" else "s"} ago"
+                    days < 30 -> "${days / 7}w ago"
+                    days < 365 -> "${days / 30}mo ago"
+                    else -> "${days / 365}y ago"
                 }
             } catch (e: Exception) {
                 ""
             }
+        }
+
+        /** Shortens extractor age text so the meta line fits
+         *  (v1.15.24): "3 years ago" -> "3y ago", "Streamed 2 days
+         *  ago" -> "2d ago". Unrecognised text passes through. */
+        fun shortenAge(text: String): String {
+            val m = Regex(
+                "(\d+)\s*(second|minute|hour|day|week|month|year)s?\s+ago",
+                RegexOption.IGNORE_CASE
+            ).find(text) ?: return text
+            val unit = when (m.groupValues[2].lowercase()) {
+                "second" -> "s"
+                "minute" -> "m"
+                "hour" -> "h"
+                "day" -> "d"
+                "week" -> "w"
+                "month" -> "mo"
+                else -> "y"
+            }
+            return "${m.groupValues[1]}$unit ago"
         }
 
         /** "703K views" / "1.2M views"; empty when unknown. */
