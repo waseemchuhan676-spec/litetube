@@ -203,9 +203,19 @@ class SettingsActivity : AppCompatActivity() {
         // DASH is never a Settings default (the spinner offers
         // progressive qualities only; the getter falls back to BEST
         // for any stored DASH name) — map to the closest listed row.
+        DownloadQuality.DASH_144 -> 5
+        DownloadQuality.DASH_240 -> 5
+        DownloadQuality.DASH_360 -> 4
+        DownloadQuality.DASH_480 -> 3
+        DownloadQuality.DASH_720 -> 2
         DownloadQuality.DASH_1080 -> 1
         DownloadQuality.DASH_1440 -> 0
         DownloadQuality.DASH_2160 -> 0
+        DownloadQuality.DASH_WEBM_144 -> 5
+        DownloadQuality.DASH_WEBM_240 -> 5
+        DownloadQuality.DASH_WEBM_360 -> 4
+        DownloadQuality.DASH_WEBM_480 -> 3
+        DownloadQuality.DASH_WEBM_720 -> 2
         DownloadQuality.DASH_WEBM_1080 -> 1
         DownloadQuality.DASH_WEBM_1440 -> 0
         DownloadQuality.DASH_WEBM_2160 -> 0

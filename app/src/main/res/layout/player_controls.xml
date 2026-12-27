@@ -16,6 +16,7 @@
      a dark gradient so the white icons read over any video. D-Pad: the
      bar buttons are the only focusable controls here, same as before. -->
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="match_parent">
 
@@ -67,7 +68,6 @@
         android:layout_width="72dp"
         android:layout_height="72dp"
         android:layout_gravity="center"
-        android:background="@drawable/center_play_pause_bg"
         android:clickable="false"
         android:focusable="false"
         android:focusableInTouchMode="false"
@@ -89,37 +89,110 @@
         android:visibility="gone">
 
         <ImageButton
-            android:id="@+id/centerRewindButton"
-            android:layout_width="56dp"
-            android:layout_height="56dp"
-            android:background="@drawable/center_play_pause_bg"
-            android:contentDescription="Back 10 seconds"
-            android:focusable="true"
-            android:padding="14dp"
-            android:src="@drawable/ic_rewind_10" />
-
-        <ImageButton
             android:id="@+id/centerPlayPauseButton"
             android:layout_width="72dp"
             android:layout_height="72dp"
-            android:layout_marginLeft="28dp"
-            android:layout_marginRight="28dp"
-            android:background="@drawable/center_play_pause_bg"
+            android:background="@android:color/transparent"
             android:contentDescription="@string/play_pause"
             android:focusable="true"
-            android:padding="18dp"
+            android:padding="8dp"
             android:src="@drawable/ic_pause"
             android:tint="@color/lt_surface" />
 
         <ImageButton
-            android:id="@+id/centerForwardButton"
-            android:layout_width="56dp"
-            android:layout_height="56dp"
-            android:background="@drawable/center_play_pause_bg"
-            android:contentDescription="Forward 10 seconds"
+            android:id="@+id/centerNextButton"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:layout_marginLeft="20dp"
+            android:background="@android:color/transparent"
+            android:contentDescription="@string/player_next"
             android:focusable="true"
-            android:padding="14dp"
-            android:src="@drawable/ic_forward_10" />
+            android:padding="6dp"
+            android:src="@drawable/ic_skip_next"
+            android:tint="@color/lt_surface" />
+    </LinearLayout>
+
+
+    <!-- Top bar (v1.15.21, VidMate reference): minimize, autoplay,
+         CC, quality, speed, background play. Wired in MainActivity;
+         CC hides when the video has no subtitles. -->
+    <LinearLayout
+        android:id="@+id/playerTopBar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top"
+        android:background="@drawable/player_bar_bg"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingLeft="4dp"
+        android:paddingRight="4dp"
+        android:paddingTop="4dp">
+        <ImageButton
+            android:id="@+id/playerMinimizeButton"
+            android:layout_width="40dp" android:layout_height="40dp"
+            android:background="@android:color/transparent"
+            android:contentDescription="@string/player_minimize"
+            android:focusable="true" android:padding="8dp"
+            android:src="@drawable/ic_chevron_down"
+            android:tint="@color/lt_surface" />
+        <View android:layout_width="0dp" android:layout_height="1dp" android:layout_weight="1" />
+        <androidx.appcompat.widget.SwitchCompat
+            android:id="@+id/playerAutoplayToggle"
+            android:layout_width="wrap_content" android:layout_height="40dp"
+            android:background="@android:color/transparent"
+            android:contentDescription="Autoplay"
+            android:focusable="true"
+            android:showText="false"
+            app:thumbTint="#FFFFFF"
+            app:trackTint="#2196F3" />
+        <TextView
+            android:id="@+id/playerCcButton"
+            android:layout_width="wrap_content" android:layout_height="28dp"
+            android:layout_marginLeft="6dp"
+            android:background="@drawable/cc_box_bg"
+            android:clickable="true" android:focusable="true"
+            android:gravity="center"
+            android:paddingLeft="8dp" android:paddingRight="8dp"
+            android:text="CC"
+            android:textColor="@color/lt_surface" android:textSize="13sp"
+            android:textStyle="bold" />
+        <TextView
+            android:id="@+id/playerQualityLabel"
+            android:layout_width="wrap_content" android:layout_height="40dp"
+            android:background="@android:color/transparent"
+            android:clickable="true" android:focusable="true"
+            android:gravity="center"
+            android:paddingLeft="8dp" android:paddingRight="8dp"
+            android:text="Auto"
+            android:textColor="@color/lt_surface" android:textSize="13sp"
+            android:textStyle="bold" />
+
+        <!-- Playback speed (v1.11.0, P0-2): cycles 0.25×–3×. Text button
+             so the current speed is always visible; wired in MainActivity. -->
+        <Button
+            android:id="@+id/playerSpeedButton"
+            android:layout_width="wrap_content"
+            android:layout_height="40dp"
+            
+            android:background="@android:color/transparent"
+            android:contentDescription="@string/player_speed"
+            android:focusable="true"
+            android:focusableInTouchMode="true"
+            android:minWidth="52dp"
+            android:nextFocusDown="@+id/bottomHome"
+            android:nextFocusUp="@+id/playerCloseButton"
+            android:text="1×"
+            android:textColor="@color/lt_surface"
+            android:textSize="13sp"
+            android:textStyle="bold" />
+        <ImageButton
+            android:id="@+id/playerBackgroundButton"
+            android:layout_width="40dp" android:layout_height="40dp"
+            android:background="@android:color/transparent"
+            android:contentDescription="@string/player_background"
+            android:focusable="true" android:padding="8dp"
+            android:src="@drawable/ic_headphones_plus"
+            android:tint="@color/lt_surface" />
     </LinearLayout>
 
     <!-- Bottom control bar: play/pause, time, seek bar, duration,
@@ -137,32 +210,6 @@
         android:paddingRight="4dp"
         android:paddingTop="8dp">
 
-        <ImageButton
-            android:id="@id/exo_play"
-            android:layout_width="40dp"
-            android:layout_height="40dp"
-            android:background="@android:color/transparent"
-            android:contentDescription="@string/play_pause"
-            android:focusable="true"
-            android:focusableInTouchMode="true"
-            android:nextFocusDown="@+id/bottomHome"
-            android:nextFocusUp="@+id/playerCloseButton"
-            android:src="@drawable/ic_play"
-            android:tint="@color/lt_surface" />
-
-        <ImageButton
-            android:id="@id/exo_pause"
-            android:layout_width="40dp"
-            android:layout_height="40dp"
-            android:background="@android:color/transparent"
-            android:contentDescription="@string/play_pause"
-            android:focusable="true"
-            android:focusableInTouchMode="true"
-            android:nextFocusDown="@+id/bottomHome"
-            android:nextFocusUp="@+id/playerCloseButton"
-            android:src="@drawable/ic_pause"
-            android:tint="@color/lt_surface" />
-
         <TextView
             android:id="@id/exo_position"
             android:layout_width="wrap_content"
@@ -177,7 +224,11 @@
             android:layout_height="26dp"
             android:layout_marginStart="4dp"
             android:layout_marginEnd="4dp"
-            android:layout_weight="1" />
+            android:layout_weight="1"
+            app:buffered_color="#66FFFFFF"
+            app:played_color="#2196F3"
+            app:scrubber_color="#2196F3"
+            app:unplayed_color="#66FFFFFF" />
 
         <TextView
             android:id="@id/exo_duration"
@@ -187,24 +238,6 @@
             android:textColor="@color/lt_surface"
             android:textSize="12sp" />
 
-        <!-- Playback speed (v1.11.0, P0-2): cycles 0.25×–3×. Text button
-             so the current speed is always visible; wired in MainActivity. -->
-        <Button
-            android:id="@+id/playerSpeedButton"
-            android:layout_width="wrap_content"
-            android:layout_height="40dp"
-            android:layout_marginStart="4dp"
-            android:background="@drawable/focus_border"
-            android:contentDescription="@string/player_speed"
-            android:focusable="true"
-            android:focusableInTouchMode="true"
-            android:minWidth="52dp"
-            android:nextFocusDown="@+id/bottomHome"
-            android:nextFocusUp="@+id/playerCloseButton"
-            android:text="1×"
-            android:textColor="@color/lt_surface"
-            android:textSize="13sp"
-            android:textStyle="bold" />
 
         <!-- Fullscreen (v1.11.0, P0-2): expands the player to fill the
              screen; BACK or the button again exits. -->
@@ -221,93 +254,6 @@
             android:nextFocusUp="@+id/playerCloseButton"
             android:padding="8dp"
             android:src="@drawable/ic_fullscreen"
-            android:tint="@color/lt_surface" />
-
-        <!-- Screen lock (v1.13.0, §6a): on a phone it freezes the
-             orientation; on a TV (where orientation is meaningless) it
-             pins the controller visible instead. -->
-        <ImageButton
-            android:id="@+id/playerLockButton"
-            android:layout_width="40dp"
-            android:layout_height="40dp"
-            android:layout_marginStart="4dp"
-            android:background="@android:color/transparent"
-            android:contentDescription="@string/player_lock"
-            android:focusable="true"
-            android:focusableInTouchMode="true"
-            android:nextFocusDown="@+id/bottomHome"
-            android:nextFocusUp="@+id/playerCloseButton"
-            android:padding="8dp"
-            android:src="@drawable/ic_lock_open"
-            android:tint="@color/lt_surface" />
-
-        <!-- Download arrow: red circle + white arrow (VidMate style),
-             the most visible control in the bar. Opens the download
-             quality sheet (v1.12.0) — the user picks a quality that
-             actually exists for this video, then the download starts. -->
-        <ImageButton
-            android:id="@+id/playerDownloadButton"
-            android:layout_width="40dp"
-            android:layout_height="40dp"
-            android:background="@drawable/download_arrow_bg"
-            android:contentDescription="@string/download_video"
-            android:focusable="true"
-            android:focusableInTouchMode="true"
-            android:nextFocusDown="@+id/bottomHome"
-            android:nextFocusUp="@+id/playerCloseButton"
-            android:padding="8dp"
-            android:src="@drawable/ic_download_arrow" />
-
-        <!-- Play as Music (v1.13.0, §1): hands the audio to the
-             background service, so it keeps playing with the screen
-             off. Explicit opt-in only — normal playback never uses it. -->
-        <ImageButton
-            android:id="@+id/playerMusicButton"
-            android:layout_width="40dp"
-            android:layout_height="40dp"
-            android:layout_marginStart="4dp"
-            android:background="@android:color/transparent"
-            android:contentDescription="@string/play_as_music"
-            android:focusable="true"
-            android:focusableInTouchMode="true"
-            android:nextFocusDown="@+id/bottomHome"
-            android:nextFocusUp="@+id/playerCloseButton"
-            android:padding="8dp"
-            android:src="@drawable/ic_music_note"
-            android:tint="@color/lt_surface" />
-
-        <ImageButton
-            android:id="@+id/playerShareButton"
-            android:layout_width="40dp"
-            android:layout_height="40dp"
-            android:layout_marginStart="4dp"
-            android:background="@android:color/transparent"
-            android:contentDescription="@string/share_video"
-            android:focusable="true"
-            android:focusableInTouchMode="true"
-            android:nextFocusDown="@+id/bottomHome"
-            android:nextFocusUp="@+id/playerCloseButton"
-            android:padding="8dp"
-            android:src="@drawable/ic_share" />
-
-        <!-- More options (v1.13.3): quality, subtitles and
-             picture-in-picture live in a popup menu here instead of
-             three more fixed buttons — the bar is already full on
-             narrow phones, and the seek bar (weight 1) would be
-             squeezed to nothing by an 11th fixed control. -->
-        <ImageButton
-            android:id="@+id/playerMoreButton"
-            android:layout_width="40dp"
-            android:layout_height="40dp"
-            android:layout_marginStart="4dp"
-            android:background="@android:color/transparent"
-            android:contentDescription="@string/player_more"
-            android:focusable="true"
-            android:focusableInTouchMode="true"
-            android:nextFocusDown="@+id/bottomHome"
-            android:nextFocusUp="@+id/playerCloseButton"
-            android:padding="8dp"
-            android:src="@drawable/ic_more_vert"
             android:tint="@color/lt_surface" />
     </LinearLayout>
 

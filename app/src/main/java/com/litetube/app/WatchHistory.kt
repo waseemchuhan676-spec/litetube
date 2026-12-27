@@ -60,11 +60,12 @@ class WatchHistory(context: Context) {
         uploader: String,
         thumbnailUrl: String,
         durationSeconds: Long,
-        positionSeconds: Long
+        positionSeconds: Long,
+        force: Boolean = false
     ) {
         if (pageUrl.isEmpty()) return
         val current = load().toMutableList()
-        if (positionSeconds < MIN_SAVE_POSITION_SECONDS ||
+        if ((!force && positionSeconds < MIN_SAVE_POSITION_SECONDS) ||
             (durationSeconds > 0 && positionSeconds >= durationSeconds - END_MARGIN_SECONDS)
         ) {
             // Too early to matter, or finished: drop any old entry.

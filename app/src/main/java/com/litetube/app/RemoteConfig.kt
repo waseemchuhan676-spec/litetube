@@ -389,7 +389,7 @@ object RemoteConfigJson {
             // BigDecimal.valueOf uses Double.toString (shortest
             // round-trip digits) and toPlainString expands it without
             // an exponent — the plain-decimal Python form.
-            return BigDecimal.valueOf(d).toPlainString()
+            return BigDecimal.valueOf(d).stripTrailingZeros().toPlainString()
         }
         // Exponent form: Java "1.0E16" / "1.5E-7" -> Python
         // "1e+16" / "1.5e-07".

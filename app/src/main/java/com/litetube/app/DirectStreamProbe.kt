@@ -46,8 +46,16 @@ object DirectStreamProbe {
         if (declEnd < 0) return text.take(64)
         val after = text.substring(declEnd + 2)
         val tagEnd = after.indexOf('>')
-        if (tagEnd < 0) return text.substring(0, declEnd + 2)
-        return text.substring(0, declEnd + 2) + after.substring(0, tagEnd + 1)
+        if (tagEnd >= 0) {
+            return text.substring(0, declEnd + 2) + after.substring(0, tagEnd + 1)
+        }
+        // Root tag opened but its '>' is past the captured bytes
+        // (attributes, e.g. <MPD xmlns=...): name the tag alone.
+        val name = after.removePrefix("<").takeWhile {
+            it.isLetterOrDigit() || it == '_' || it == '-' || it == ':'
+        }
+        return if (name.isEmpty()) text.substring(0, declEnd + 2)
+        else text.substring(0, declEnd + 2) + "<" + name + ">"
     }
 
     /** True when [bytes] start like a video container: an MP4 box

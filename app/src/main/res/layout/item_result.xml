@@ -1,26 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Video row, YouTube-style (v1.13.9): FLAT — no card container, no
-     border, no elevation, no box background. Full-width 16:9 thumbnail
-     edge-to-edge with square corners, below it the channel avatar,
-     title + channel • duration, and the download + ⋮ buttons at the
-     end — the same rhythm as YouTube's mobile feed. The row reads as
-     a natural list row, not a boxed card.
-     (v1.13.10): no bottom margin either — the v1.13.9 16dp margin
-     left a grey gutter under every row, which still read as a box
-     edge. Rows now sit directly on the list background, YouTube
-     style; the meta block's own padding is the breathing room.
-     The whole row is one tap target: a single tap anywhere (thumbnail
-     or text) starts playback at once (SearchResultsAdapter: itemView
-     click -> loadVideo -> auto-play on Ready). Only the download and
-     ⋮ buttons are separate stops, as on YouTube's ⋮ menu.
-     D-Pad: the row stays one focusable unit (RIGHT walks row ->
-     download icon -> ⋮ button, see the adapter); the background is
-     @drawable/row_focus — plain white at rest, red border + light
-     fill only while focused, grey fill while pressed — so the
-     resting row is flat and focus stays visible on TV.
-     The thumbnail is never focusable. No avatar URL exists in the
-     data (VideoItem carries no avatar), so the avatar is the
-     channel's first letter on a grey circle. -->
+<!-- Video row, VidMate-style (v1.15.23, user screenshot): rounded
+     thumbnail with side margins, soft white play mark in the centre,
+     duration badge bottom-right; below it a round channel avatar
+     (real photo when the data has one, coloured letter otherwise),
+     2-line title, channel • views • age, and plain download + ⋮
+     icons at the right. Same layout serves related, home and search
+     so every list looks alike.
+     The whole row is one tap target; only download and ⋮ are
+     separate stops. D-Pad: row -> download -> ⋮ (adapter). -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/resultRow"
     android:layout_width="match_parent"
@@ -28,13 +15,13 @@
     android:background="@drawable/row_focus"
     android:focusable="true"
     android:nextFocusRight="@+id/rowDownloadButton"
-    android:orientation="vertical">
+    android:orientation="vertical"
+    android:paddingStart="12dp"
+    android:paddingTop="10dp"
+    android:paddingEnd="12dp"
+    android:paddingBottom="6dp">
 
-    <!-- Full-width thumbnail, edge-to-edge, square corners. Fixed
-         190dp height with centerCrop: on a phone this is ~1.8:1, i.e.
-         16:9 for the row width. The plain grey background is the
-         placeholder while the thumbnail loads or when the video has
-         none. -->
+    <!-- Rounded thumbnail. Fixed 190dp height, centerCrop ~16:9. -->
     <FrameLayout
         android:layout_width="match_parent"
         android:layout_height="190dp">
@@ -43,15 +30,26 @@
             android:id="@+id/resultThumbnail"
             android:layout_width="match_parent"
             android:layout_height="match_parent"
-            android:background="@color/lt_thumb_placeholder"
+            android:background="@drawable/thumb_rounded_all"
+            android:clipToOutline="true"
             android:contentDescription="@string/thumbnail"
             android:focusable="false"
             android:focusableInTouchMode="false"
             android:scaleType="centerCrop" />
 
-        <!-- Duration badge (v1.15.19): YouTube-style length on the
-             thumbnail itself, so minutes are visible at a glance on
-             home/search/related. Hidden when duration is unknown. -->
+        <!-- Soft centre play mark, VidMate-style. -->
+        <ImageView
+            android:layout_width="46dp"
+            android:layout_height="46dp"
+            android:layout_gravity="center"
+            android:alpha="0.9"
+            android:background="@drawable/play_overlay_bg"
+            android:contentDescription="@null"
+            android:focusable="false"
+            android:padding="11dp"
+            android:src="@drawable/ic_play_white" />
+
+        <!-- Duration badge, bottom-right. Hidden when unknown. -->
         <TextView
             android:id="@+id/resultDurationBadge"
             android:layout_width="wrap_content"
@@ -70,29 +68,43 @@
             android:visibility="gone" />
     </FrameLayout>
 
-    <!-- Avatar + title/meta, with the download icon and ⋮ on the same
-         line. -->
+    <!-- Avatar + title/meta, download + ⋮ at the right. -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:paddingStart="12dp"
-        android:paddingTop="12dp"
-        android:paddingEnd="4dp"
+        android:paddingTop="10dp"
         android:paddingBottom="4dp">
 
-        <!-- Channel avatar: first letter of the channel name. -->
-        <TextView
-            android:id="@+id/resultAvatar"
-            android:layout_width="36dp"
-            android:layout_height="36dp"
-            android:background="@drawable/avatar_circle"
-            android:focusable="false"
-            android:gravity="center"
-            android:textColor="@android:color/white"
-            android:textSize="16sp"
-            android:textStyle="bold" />
+        <!-- Round channel avatar: coloured letter underneath, real
+             channel photo on top when the data carries one. -->
+        <FrameLayout
+            android:layout_width="40dp"
+            android:layout_height="40dp">
+
+            <TextView
+                android:id="@+id/resultAvatar"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:background="@drawable/avatar_circle"
+                android:focusable="false"
+                android:gravity="center"
+                android:textColor="@android:color/white"
+                android:textSize="17sp"
+                android:textStyle="bold" />
+
+            <ImageView
+                android:id="@+id/resultAvatarImage"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:background="@drawable/avatar_clip"
+                android:clipToOutline="true"
+                android:contentDescription="@null"
+                android:focusable="false"
+                android:scaleType="centerCrop"
+                android:visibility="gone" />
+        </FrameLayout>
 
         <LinearLayout
             android:layout_width="0dp"
@@ -109,7 +121,7 @@
                 android:focusable="false"
                 android:maxLines="2"
                 android:textColor="@color/lt_text_primary"
-                android:textSize="14sp" />
+                android:textSize="15sp" />
 
             <TextView
                 android:id="@+id/resultMeta"
@@ -124,31 +136,27 @@
 
         </LinearLayout>
 
-        <!-- Per-card download (VidMate reference): downloads this video
-             straight away, same flow as the popup and the ⋮ menu. -->
+        <!-- Plain icons, no box (VidMate reference). Focus/press
+             shows a soft grey circle for D-Pad users. -->
         <ImageButton
             android:id="@+id/rowDownloadButton"
             android:layout_width="40dp"
             android:layout_height="40dp"
-            android:layout_marginStart="4dp"
-            android:background="@drawable/focus_border"
+            android:layout_marginStart="2dp"
+            android:background="@drawable/icon_button_bg"
             android:contentDescription="@string/download"
             android:focusable="true"
-            android:padding="8dp"
+            android:padding="9dp"
             android:src="@drawable/ic_download" />
 
-        <!-- Three-dots menu (Download). Focusable so D-Pad users can
-             reach it from the download icon with RIGHT; tapping it
-             opens a PopupMenu. -->
         <ImageButton
             android:id="@+id/rowMenuButton"
             android:layout_width="40dp"
             android:layout_height="40dp"
-            android:layout_marginStart="4dp"
-            android:background="@drawable/focus_border"
+            android:background="@drawable/icon_button_bg"
             android:contentDescription="@string/download_options"
             android:focusable="true"
-            android:padding="8dp"
+            android:padding="9dp"
             android:src="@drawable/ic_more_vert" />
 
     </LinearLayout>

@@ -1,77 +1,185 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Download quality sheet content (v1.12.0, VidMate-style; rename +
-     folder rows added v1.13.0, §3): shown by a BottomSheetDialog when
-     the user taps any Download control. The rows are built in
-     MainActivity from the resolved streams of the video, so only
-     qualities that actually exist are listed, with the honest actual
-     quality and an estimated size per row. The rename field and the
-     folder choice are per-download overrides only — they never rewrite
-     the global Settings. -->
+<!-- Download sheet (v1.15.22, VidMate screenshot): grey sheet, white
+     rounded cards — header card (thumb+duration, title, Rename, path,
+     storage + blue line, Change), options card (Music/Video 2-column
+     grids built in MainActivity), big red DOWNLOAD button. -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
+    android:background="#F2F2F2"
     android:orientation="vertical"
-    android:padding="16dp">
-
-    <TextView
-        android:id="@+id/qualitySheetTitle"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:text="@string/download_quality_title"
-        android:textColor="@color/lt_text_primary"
-        android:textSize="17sp"
-        android:textStyle="bold" />
-
-    <!-- Rename (v1.13.0, §3): prefilled with the auto file name, no
-         extension; MainActivity re-applies safeFileName() on the input. -->
-    <TextView
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="12dp"
-        android:text="@string/sheet_rename_label"
-        android:textColor="@color/lt_text_secondary"
-        android:textSize="13sp" />
-
-    <EditText
-        android:id="@+id/qualitySheetRename"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:background="@drawable/focus_border"
-        android:imeOptions="actionDone"
-        android:inputType="text"
-        android:maxLines="1"
-        android:padding="10dp"
-        android:textColor="@color/lt_text_primary"
-        android:textSize="15sp" />
-
-    <!-- Folder override (v1.13.0, §3): the same three subfolders as
-         Settings, defaulting to the Settings value; per-download only. -->
-    <TextView
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="12dp"
-        android:text="@string/sheet_folder_label"
-        android:textColor="@color/lt_text_secondary"
-        android:textSize="13sp" />
-
-    <Spinner
-        android:id="@+id/qualitySheetFolder"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:background="@drawable/focus_border" />
-
-    <TextView
-        android:id="@+id/qualitySheetFreeSpace"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="8dp"
-        android:textColor="@color/lt_text_secondary"
-        android:textSize="13sp" />
+    android:padding="10dp">
+<ScrollView
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:fillViewport="true">
+<LinearLayout
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="vertical">
 
     <LinearLayout
-        android:id="@+id/qualitySheetOptions"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="@drawable/sheet_card_bg"
+        android:orientation="vertical"
+        android:padding="10dp">
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+            <FrameLayout
+                android:layout_width="84dp"
+                android:layout_height="48dp">
+                <ImageView
+                    android:id="@+id/qualitySheetThumb"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:background="@color/lt_thumb_placeholder"
+                    android:contentDescription="@string/thumbnail"
+                    android:focusable="false"
+                    android:scaleType="centerCrop" />
+                <TextView
+                    android:id="@+id/qualitySheetDuration"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_gravity="bottom|end"
+                    android:background="#B3000000"
+                    android:paddingLeft="4dp"
+                    android:paddingRight="4dp"
+                    android:textColor="@android:color/white"
+                    android:textSize="11sp"
+                    android:visibility="gone" />
+            </FrameLayout>
+            <TextView
+                android:id="@+id/qualitySheetTitle"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="12dp"
+                android:layout_weight="1"
+                android:ellipsize="end"
+                android:maxLines="2"
+                android:textColor="@color/lt_text_primary"
+                android:textSize="15sp" />
+            <TextView
+                android:id="@+id/qualitySheetRenameLink"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:background="@android:color/transparent"
+                android:clickable="true"
+                android:focusable="true"
+                android:padding="8dp"
+                android:text="@string/sheet_rename"
+                android:textColor="#1565C0"
+                android:textSize="14sp" />
+        </LinearLayout>
+
+        <EditText
+            android:id="@+id/qualitySheetRename"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:background="@drawable/focus_border"
+            android:hint="@string/sheet_rename_label"
+            android:imeOptions="actionDone"
+            android:inputType="text"
+            android:maxLines="1"
+            android:padding="10dp"
+            android:textColor="@color/lt_text_primary"
+            android:textSize="15sp"
+            android:visibility="gone" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+            <ImageView
+                android:layout_width="22dp"
+                android:layout_height="22dp"
+                android:focusable="false"
+                android:src="@drawable/ic_download" />
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="10dp"
+                android:layout_weight="1"
+                android:orientation="vertical">
+                <TextView
+                    android:id="@+id/qualitySheetPath"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:ellipsize="middle"
+                    android:maxLines="1"
+                    android:textColor="@color/lt_text_primary"
+                    android:textSize="13sp" />
+                <TextView
+                    android:id="@+id/qualitySheetFreeSpace"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:textColor="@color/lt_text_secondary"
+                    android:textSize="12sp" />
+                <ProgressBar
+                    android:id="@+id/qualitySheetStorageBar"
+                    style="?android:attr/progressBarStyleHorizontal"
+                    android:layout_width="match_parent"
+                    android:layout_height="4dp"
+                    android:layout_marginTop="4dp"
+                    android:max="100"
+                    android:progressDrawable="@drawable/storage_progress" />
+            </LinearLayout>
+            <TextView
+                android:id="@+id/qualitySheetChangeLink"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:background="@android:color/transparent"
+                android:clickable="true"
+                android:focusable="true"
+                android:padding="8dp"
+                android:text="@string/sheet_change"
+                android:textColor="#1565C0"
+                android:textSize="14sp" />
+        </LinearLayout>
+
+        <Spinner
+            android:id="@+id/qualitySheetFolder"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:background="@drawable/focus_border"
+            android:visibility="gone" />
+    </LinearLayout>
+
+    <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="8dp"
-        android:orientation="vertical" />
+        android:background="@drawable/sheet_card_bg"
+        android:orientation="vertical"
+        android:padding="10dp">
+        <LinearLayout
+            android:id="@+id/qualitySheetOptions"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical" />
+    </LinearLayout>
+
+</LinearLayout>
+</ScrollView>
+
+    <Button
+        android:id="@+id/qualitySheetDownloadButton"
+        android:layout_width="match_parent"
+        android:layout_height="54dp"
+        android:layout_marginTop="10dp"
+        android:background="@drawable/download_button_bg"
+        android:drawableStart="@drawable/ic_download_arrow"
+        android:drawablePadding="10dp"
+        android:focusable="true"
+        android:text="@string/sheet_download"
+        android:textColor="@android:color/white"
+        android:textSize="16sp"
+        android:textStyle="bold" />
 </LinearLayout>

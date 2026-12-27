@@ -52,14 +52,10 @@ object DownloadEngine {
         val tempFile = File(context.cacheDir, "$fileName.part")
         // Resume only when the partial file is exactly where the queue
         // thinks it is; any mismatch restarts clean.
-        var startAt = 0L
-        if (alreadyDownloaded > 0 && tempFile.exists() &&
-            tempFile.length() == alreadyDownloaded
-        ) {
-            startAt = alreadyDownloaded
-        } else if (tempFile.exists()) {
-            tempFile.delete()
-        }
+        // (v1.15.25) Trust the partial file on disk: a retry with a
+        // fresh URL resumes from its real length even when the
+        // stored byte count is stale — never delete progress.
+        val startAt = if (tempFile.exists()) tempFile.length() else 0L
         return when (val fetched = fetchToFile(
             okHttpClient, url, tempFile, startAt, onProgress, isCancelled
         )) {
@@ -139,13 +135,12 @@ object DownloadEngine {
                 FetchResult.Success -> {
                     videoBytes = videoPart.length()
                     if (!videoPart.renameTo(videoDone)) {
-                        cleanup()
                         return EngineResult.Failed("Could not stage video part")
                     }
                 }
                 FetchResult.Cancelled -> return EngineResult.Cancelled
                 is FetchResult.Failed -> {
-                    cleanup()
+                    // (v1.15.25) Keep parts: fresh-URL retry resumes.
                     return EngineResult.Failed(fetched.reason)
                 }
             }
@@ -171,13 +166,11 @@ object DownloadEngine {
                 FetchResult.Success -> {
                     audioBytes = audioPart.length()
                     if (!audioPart.renameTo(audioDone)) {
-                        cleanup()
                         return EngineResult.Failed("Could not stage audio part")
                     }
                 }
                 FetchResult.Cancelled -> return EngineResult.Cancelled
                 is FetchResult.Failed -> {
-                    cleanup()
                     return EngineResult.Failed(fetched.reason)
                 }
             }
@@ -206,13 +199,14 @@ object DownloadEngine {
                 }
             }
             is DashMuxer.MuxResult.Failed -> {
-                cleanup()
+                // Keep staged parts so a retry only re-muxes.
+                muxed.delete()
                 return EngineResult.Failed(muxedResult.reason)
             }
         }
         val published = GalleryDownloader(context, okHttpClient)
             .publishTempFile(muxed, finalFileName, finalMimeType, isAudio = false, subfolder)
-        cleanup()
+        if (published) cleanup() else muxed.delete()
         return if (published) {
             EngineResult.Success(finalFileName)
         } else {
@@ -277,10 +271,29 @@ object DownloadEngine {
         if (startAt > 0 && downloaded != startAt) downloaded = tempFile.length()
         var total = -1L
         var failures = 0
+        var chunkBytes = CHUNK_BYTES
+        var lastDetail = ""
+        fun failDetail(): String {
+            val mb = downloaded / (1024.0 * 1024.0)
+            val totalMb = if (total > 0) {
+                " / %.1f MB".format(total / (1024.0 * 1024.0))
+            } else {
+                ""
+            }
+            return "%.1f MB%s par ruka".format(mb, totalMb) +
+                if (lastDetail.isNotEmpty()) " — $lastDetail" else ""
+        }
         while (true) {
             if (isCancelled()) return FetchResult.Cancelled
             if (total > 0 && downloaded >= total) break
-            val end = downloaded + CHUNK_BYTES - 1
+            // (v1.15.25) Clamp range to the known total: asking past
+            // EOF earns a 416 and used to restart the whole file.
+            val chunkStart = downloaded
+            val end = if (total > 0) {
+                minOf(downloaded + chunkBytes - 1, total - 1)
+            } else {
+                downloaded + chunkBytes - 1
+            }
             try {
                 val request = Request.Builder()
                     .url(url)
@@ -291,28 +304,52 @@ object DownloadEngine {
                     .build()
                 okHttpClient.newCall(request).execute().use { response ->
                     if (response.code == 416) {
-                        // Past EOF: complete only if we already hold
-                        // the whole file, else restart clean once.
-                        if (total > 0 && downloaded >= total) return FetchResult.Success
-                        if (downloaded > 0 && failures == 0) {
-                            tempFile.delete(); downloaded = 0; failures++
+                        // Content-Range: bytes */total tells the real
+                        // size: complete if we hold it all, else resume
+                        // clamped — never delete progress (v1.15.25).
+                        val parsed = response.header("Content-Range")
+                            ?.substringAfter('/', "")?.toLongOrNull()
+                        if (parsed != null && parsed > 0) total = parsed
+                        if (total > 0 && downloaded >= total) {
+                            return FetchResult.Success
+                        }
+                        if (total > 0 && downloaded < total &&
+                            ++failures <= 3
+                        ) {
                             return@use
                         }
-                        return FetchResult.Failed("Server refused resume")
+                        lastDetail = "server HTTP 416"
+                        return FetchResult.Failed(failDetail())
                     }
                     if (!response.isSuccessful) {
-                        return FetchResult.Failed("HTTP ${response.code}")
+                        // 403/429/5xx are often transient on
+                        // googlevideo: shrink the chunk and retry
+                        // from the same offset before giving up.
+                        lastDetail = "server HTTP ${response.code}"
+                        if ((response.code == 403 || response.code == 429 ||
+                                response.code >= 500) && ++failures <= 3
+                        ) {
+                            chunkBytes = (chunkBytes / 2).coerceAtLeast(1024L * 1024L)
+                            Thread.sleep(700L * failures)
+                            return@use
+                        }
+                        return FetchResult.Failed(failDetail())
                     }
-                    val body = response.body
-                        ?: return FetchResult.Failed("Empty response")
+                    val body = response.body ?: run {
+                        lastDetail = "empty response"
+                        return FetchResult.Failed(failDetail())
+                    }
                     if (response.code == 200) {
                         // Server ignored Range: whole file in one go.
                         // Only safe from byte 0.
                         if (downloaded > 0) {
-                            tempFile.delete(); downloaded = 0
-                            if (++failures > 1) {
-                                return FetchResult.Failed("Server ignored resume")
+                            // Keep the partial: a fresh-URL retry can
+                            // still resume it (v1.15.25).
+                            lastDetail = "server ignored resume"
+                            if (++failures > 3) {
+                                return FetchResult.Failed(failDetail())
                             }
+                            Thread.sleep(700L * failures)
                             return@use
                         }
                         total = body.contentLength()
@@ -339,7 +376,16 @@ object DownloadEngine {
                         }
                     }
                 }
-                failures = 0
+                if (downloaded == chunkStart) {
+                    // 206 with no bytes: count it, never spin forever.
+                    lastDetail = "empty chunk"
+                    if (++failures > 3) {
+                        return FetchResult.Failed(failDetail())
+                    }
+                    Thread.sleep(700L * failures)
+                } else {
+                    failures = 0
+                }
                 // No total known and a short chunk came back: EOF.
                 if (total <= 0) break
             } catch (e: Exception) {
@@ -348,15 +394,18 @@ object DownloadEngine {
                 // at the same offset give up honestly.
                 val onDisk = if (tempFile.exists()) tempFile.length() else 0L
                 if (onDisk > downloaded) downloaded = onDisk
-                if (++failures > 2) {
-                    return FetchResult.Failed(e.message ?: "Download failed")
+                lastDetail = e.javaClass.simpleName +
+                    (e.message?.takeIf { it.isNotBlank() }?.let { ": $it" } ?: "")
+                chunkBytes = (chunkBytes / 2).coerceAtLeast(1024L * 1024L)
+                if (++failures > 3) {
+                    return FetchResult.Failed(failDetail())
                 }
+                Thread.sleep(700L * failures)
             }
         }
         if (total > 0 && downloaded < total) {
-            return FetchResult.Failed(
-                "Incomplete download ($downloaded of $total bytes)"
-            )
+            lastDetail = "incomplete"
+            return FetchResult.Failed(failDetail())
         }
         if (downloaded <= 0L) return FetchResult.Failed("Empty download")
         return FetchResult.Success

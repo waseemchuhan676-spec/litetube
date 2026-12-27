@@ -165,7 +165,7 @@ internal fun readVarintAt(bytes: ByteArray, offset: Int, endExclusive: Int = byt
     }
 
     for (i in 1 until varintSize) {
-        val byte = bytes[offset + i].toUInt()
+        val byte = bytes[offset + i].toUByte().toUInt() // unsigned: Byte.toUInt() sign-extends
         result = result or (byte shl shift)
         shift += 8
     }

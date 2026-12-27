@@ -48,7 +48,20 @@ class DownloadWorker(
             val item = queue.load().firstOrNull { it.status == QueueStatus.QUEUED }
                 ?: return Result.success()
             queue.update(item.id) { it.copy(status = QueueStatus.DOWNLOADING) }
-            downloadOne(queue, repository, settings, okHttpClient, item)
+            // (v1.15.25) Failed attempt retries with a fresh resolve
+            // from the next ladder client; parts on disk resume.
+            for (attempt in 0..2) {
+                if (attempt > 0) {
+                    queue.update(item.id) {
+                        it.copy(status = QueueStatus.DOWNLOADING, error = null)
+                    }
+                }
+                downloadOne(queue, repository, settings, okHttpClient, item, attempt)
+                val after = queue.load().firstOrNull { it.id == item.id }
+                if (after == null || after.status != QueueStatus.FAILED) break
+                val err = after.error.orEmpty()
+                if (err.contains("limit") || err.contains("No stream")) break
+            }
         }
     }
 
@@ -57,9 +70,14 @@ class DownloadWorker(
         repository: YoutubeRepository,
         settings: AppSettings,
         okHttpClient: OkHttpClient,
-        item: QueueItem
+        item: QueueItem,
+        attempt: Int = 0
     ) {
-        val streams = repository.resolveStream(item.pageUrl)
+        val streams = if (attempt == 0) {
+            repository.resolveStream(item.pageUrl)
+        } else {
+            repository.resolveStreamFresh(item.pageUrl, attempt)
+        }
         if (streams == null) {
             queue.update(item.id) {
                 it.copy(status = QueueStatus.FAILED, error = "Could not load video")
@@ -75,15 +93,8 @@ class DownloadWorker(
         // with "No stream for this quality".
         val downloadable = streams.downloadableVideoStreams()
         val isAudio = item.quality == DownloadQuality.AUDIO
-        val isDash = item.quality == DownloadQuality.DASH_1080 ||
-            item.quality == DownloadQuality.DASH_1440 ||
-            item.quality == DownloadQuality.DASH_2160 ||
-            item.quality == DownloadQuality.DASH_WEBM_1080 ||
-            item.quality == DownloadQuality.DASH_WEBM_1440 ||
-            item.quality == DownloadQuality.DASH_WEBM_2160
-        var isWebm = item.quality == DownloadQuality.DASH_WEBM_1080 ||
-            item.quality == DownloadQuality.DASH_WEBM_1440 ||
-            item.quality == DownloadQuality.DASH_WEBM_2160
+        val isDash = item.quality.name.startsWith("DASH_")
+        var isWebm = item.quality.name.startsWith("DASH_WEBM_")
         var url: String? = null
         var extension = "mp4"
         var mimeType = "video/mp4"
@@ -143,14 +154,8 @@ class DownloadWorker(
             // DASH pair (v1.13.2): real 1080p/1440p MP4, or (v1.13.10)
             // 1080p/1440p/2160p WebM — VP9 video + Opus audio, the only
             // HD+ download path on VP9-only videos.
-            val wantedHeight = when (item.quality) {
-                DownloadQuality.DASH_1440 -> 1440
-                DownloadQuality.DASH_2160 -> 2160
-                DownloadQuality.DASH_WEBM_1080 -> 1080
-                DownloadQuality.DASH_WEBM_1440 -> 1440
-                DownloadQuality.DASH_WEBM_2160 -> 2160
-                else -> 1080
-            }
+            val wantedHeight =
+                item.quality.name.substringAfterLast('_').toIntOrNull() ?: 1080
             val dash = if (isWebm) {
                 QualitySelector.selectDashWebm(
                     downloadable, streams.audioStreams, wantedHeight
@@ -379,8 +384,18 @@ class DownloadWorker(
                 }
             }
             is DownloadEngine.EngineResult.Failed -> {
+                // Error names the quality tried (v1.15.22).
+                val qualityLabel = when {
+                    isAudio -> "Audio"
+                    isDash -> item.quality.name.substringAfterLast('_') + "p" +
+                        if (isWebm) " WebM" else " MP4"
+                    else -> item.quality.name
+                }
                 queue.update(item.id) {
-                    it.copy(status = QueueStatus.FAILED, error = result.reason)
+                    it.copy(
+                        status = QueueStatus.FAILED,
+                        error = "$qualityLabel: ${result.reason}"
+                    )
                 }
             }
         }

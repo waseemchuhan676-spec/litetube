@@ -73,7 +73,8 @@ class GalleryDownloader(
         actualLabel: String,
         extension: String,
         fileNameOverride: String? = null,
-        subfolderOverride: String? = null
+        subfolderOverride: String? = null,
+        refreshUrl: (suspend (Int) -> String?)? = null
     ) {
         val fileName = QualitySelector.fileNameFor(title, fileNameOverride, extension)
         val mime = QualitySelector.videoMimeType(extension)
@@ -83,7 +84,8 @@ class GalleryDownloader(
             mimeType = mime,
             isAudio = false,
             actualQuality = actualLabel,
-            subfolderOverride = subfolderOverride
+            subfolderOverride = subfolderOverride,
+            refreshUrl = refreshUrl
         )
     }
 
@@ -92,7 +94,8 @@ class GalleryDownloader(
         streamUrl: String,
         extension: String,
         fileNameOverride: String? = null,
-        subfolderOverride: String? = null
+        subfolderOverride: String? = null,
+        refreshUrl: (suspend (Int) -> String?)? = null
     ) {
         val fileName = QualitySelector.fileNameFor(title, fileNameOverride, extension)
         val mime = QualitySelector.audioMimeType(extension)
@@ -102,7 +105,8 @@ class GalleryDownloader(
             mimeType = mime,
             isAudio = true,
             actualQuality = "Audio",
-            subfolderOverride = subfolderOverride
+            subfolderOverride = subfolderOverride,
+            refreshUrl = refreshUrl
         )
     }
 
@@ -125,19 +129,30 @@ class GalleryDownloader(
         subfolderOverride: String? = null,
         extension: String = "mp4",
         mimeType: String = "video/mp4",
-        outputFormat: Int = android.media.MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4
+        outputFormat: Int = android.media.MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4,
+        refreshUrls: (suspend (Int) -> Pair<String, String>?)? = null
     ) {
         val fileName = QualitySelector.fileNameFor(title, fileNameOverride, extension)
         val sub = subfolderOverride ?: settings.downloadSubfolder
         _state.value = DownloadState.Running(0)
         var lastError: Exception? = null
-        repeat(2) { attempt ->
+        var currentVideoUrl = videoUrl
+        var currentAudioUrl = audioUrl
+        repeat(3) { attempt ->
             try {
+                if (attempt > 0) {
+                    // Fresh URLs from the next ladder client; parts
+                    // on disk resume (v1.15.25).
+                    refreshUrls?.invoke(attempt)?.let {
+                        currentVideoUrl = it.first
+                        currentAudioUrl = it.second
+                    }
+                }
                 val result = DownloadEngine.downloadDash(
                     context = context,
                     okHttpClient = okHttpClient,
-                    videoUrl = videoUrl,
-                    audioUrl = audioUrl,
+                    videoUrl = currentVideoUrl,
+                    audioUrl = currentAudioUrl,
                     fileName = fileName,
                     mimeType = mimeType,
                     subfolder = sub,
@@ -163,12 +178,12 @@ class GalleryDownloader(
                     }
                     is DownloadEngine.EngineResult.Failed -> {
                         lastError = IllegalStateException(result.reason)
-                        if (attempt == 0) _state.value = DownloadState.Running(0)
+                        if (attempt < 2) _state.value = DownloadState.Running(0)
                     }
                 }
             } catch (e: Exception) {
                 lastError = e
-                if (attempt == 0) _state.value = DownloadState.Running(0)
+                if (attempt < 2) _state.value = DownloadState.Running(0)
             }
         }
         _state.value = DownloadState.Failed(lastError?.message ?: "Download failed")
@@ -190,7 +205,8 @@ class GalleryDownloader(
         subfolderOverride: String? = null,
         extension: String = "mp4",
         mimeType: String = "video/mp4",
-        estimatedBytes: Long = -1L
+        estimatedBytes: Long = -1L,
+        refreshStreams: (suspend (Int) -> StreamSet?)? = null
     ) {
         val fileName = QualitySelector.fileNameFor(
             streams.title, fileNameOverride, extension
@@ -198,12 +214,16 @@ class GalleryDownloader(
         val sub = subfolderOverride ?: settings.downloadSubfolder
         _state.value = DownloadState.Running(0)
         var lastError: Exception? = null
-        repeat(2) { attempt ->
+        var currentStreams = streams
+        repeat(3) { attempt ->
             try {
+                if (attempt > 0) {
+                    refreshStreams?.invoke(attempt)?.let { currentStreams = it }
+                }
                 val result = withContext(Dispatchers.IO) {
                     SabrDownloader.downloadDash(
                         context = context,
-                        streams = streams,
+                        streams = currentStreams,
                         wantedHeight = wantedHeight,
                         webm = webm,
                         videoItag = videoItag,
@@ -235,12 +255,12 @@ class GalleryDownloader(
                     }
                     is DownloadEngine.EngineResult.Failed -> {
                         lastError = IllegalStateException(result.reason)
-                        if (attempt == 0) _state.value = DownloadState.Running(0)
+                        if (attempt < 2) _state.value = DownloadState.Running(0)
                     }
                 }
             } catch (e: Exception) {
                 lastError = e
-                if (attempt == 0) _state.value = DownloadState.Running(0)
+                if (attempt < 2) _state.value = DownloadState.Running(0)
             }
         }
         _state.value = DownloadState.Failed(lastError?.message ?: "Download failed")
@@ -255,7 +275,8 @@ class GalleryDownloader(
         extension: String,
         fileNameOverride: String? = null,
         subfolderOverride: String? = null,
-        estimatedBytes: Long = -1L
+        estimatedBytes: Long = -1L,
+        refreshStreams: (suspend (Int) -> StreamSet?)? = null
     ) {
         val fileName = QualitySelector.fileNameFor(
             streams.title, fileNameOverride, extension
@@ -263,12 +284,16 @@ class GalleryDownloader(
         val sub = subfolderOverride ?: settings.downloadSubfolder
         _state.value = DownloadState.Running(0)
         var lastError: Exception? = null
-        repeat(2) { attempt ->
+        var currentStreams = streams
+        repeat(3) { attempt ->
             try {
+                if (attempt > 0) {
+                    refreshStreams?.invoke(attempt)?.let { currentStreams = it }
+                }
                 val result = withContext(Dispatchers.IO) {
                     SabrDownloader.downloadAudio(
                         context = context,
-                        streams = streams,
+                        streams = currentStreams,
                         audioItag = audioItag,
                         fileName = fileName,
                         mimeType = QualitySelector.audioMimeType(extension),
@@ -297,12 +322,12 @@ class GalleryDownloader(
                     }
                     is DownloadEngine.EngineResult.Failed -> {
                         lastError = IllegalStateException(result.reason)
-                        if (attempt == 0) _state.value = DownloadState.Running(0)
+                        if (attempt < 2) _state.value = DownloadState.Running(0)
                     }
                 }
             } catch (e: Exception) {
                 lastError = e
-                if (attempt == 0) _state.value = DownloadState.Running(0)
+                if (attempt < 2) _state.value = DownloadState.Running(0)
             }
         }
         _state.value = DownloadState.Failed(lastError?.message ?: "Download failed")
@@ -476,7 +501,8 @@ class GalleryDownloader(
         mimeType: String,
         isAudio: Boolean,
         actualQuality: String,
-        subfolderOverride: String? = null
+        subfolderOverride: String? = null,
+        refreshUrl: (suspend (Int) -> String?)? = null
     ) {
         _state.value = DownloadState.Running(0)
         // One automatic retry (v1.7.0): on a slow or flaky network the
@@ -488,8 +514,12 @@ class GalleryDownloader(
         // Per-download folder override (v1.13.0, §3): the sheet's choice
         // for this download only; null means the Settings value.
         val sub = subfolderOverride ?: settings.downloadSubfolder
-        repeat(2) { attempt ->
+        var currentUrl = streamUrl
+        repeat(3) { attempt ->
             try {
+                if (attempt > 0) {
+                    refreshUrl?.invoke(attempt)?.let { currentUrl = it }
+                }
                 // (v1.15.19) Chunked engine path for single downloads
                 // too: one long GET to googlevideo throttles/aborts,
                 // so the sheet showed resolutions but no file arrived.
@@ -497,7 +527,7 @@ class GalleryDownloader(
                     DownloadEngine.download(
                         context = context,
                         okHttpClient = okHttpClient,
-                        url = streamUrl,
+                        url = currentUrl,
                         fileName = fileName,
                         mimeType = mimeType,
                         isAudio = isAudio,
@@ -525,7 +555,7 @@ class GalleryDownloader(
                 }
             } catch (e: Exception) {
                 lastError = e
-                if (attempt == 0) _state.value = DownloadState.Running(0)
+                if (attempt < 2) _state.value = DownloadState.Running(0)
             }
         }
         _state.value = DownloadState.Failed(lastError?.message ?: "Download failed")
