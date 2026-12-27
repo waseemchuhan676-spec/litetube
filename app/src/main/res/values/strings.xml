@@ -79,6 +79,7 @@
     <string name="nav_me">ME</string>
     <string name="status_no_file_manager">No file manager found on this device.</string>
     <!-- ME panel (v1.4.0): version line + actions. -->
+    <string name="me_title">Me</string>
     <string name="me_version_format">Version %1$s (build %2$d)</string>
     <string name="me_check_updates">Check for updates</string>
     <string name="me_visit_site">Visit website</string>

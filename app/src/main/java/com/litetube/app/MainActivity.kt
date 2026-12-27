@@ -296,7 +296,6 @@ class MainActivity : AppCompatActivity() {
     private lateinit var feedContent: View
     private lateinit var headerSearchBlock: View
     private lateinit var headerChromeBlock: View
-    private lateinit var playerDownloadOverlay: ImageButton
     private var headerAnimator: ValueAnimator? = null
     private var headerAnimToken = 0
     /** Accumulated scroll in one direction; the header only reacts
@@ -1514,7 +1513,6 @@ class MainActivity : AppCompatActivity() {
             playerView.visibility = View.VISIBLE
             feedSection.visibility = View.GONE
             playerSection.visibility = View.VISIBLE
-            refreshDownloadOverlay()
             showPlayerPoster(currentThumbnailUrl)
             // (v1.15.2, P0-7) Same tracking as loadVideo(): BACK / ×
             // while this re-resolve is in flight cancels it.
@@ -1596,7 +1594,6 @@ class MainActivity : AppCompatActivity() {
         playerView.visibility = View.VISIBLE
         feedSection.visibility = View.GONE
         playerSection.visibility = View.VISIBLE
-            refreshDownloadOverlay()
         hidePlayerPoster()
         hidePlayerError()
         hideEndScreen()
@@ -1943,9 +1940,9 @@ class MainActivity : AppCompatActivity() {
             showSitesDialog()
         }
 
-        // (v1.15.25) Always-visible VidMate download overlay.
-        playerDownloadOverlay = findViewById(R.id.playerDownloadOverlay)
-        playerDownloadOverlay.setOnClickListener { showDownloadQualitySheet() }
+        // (v1.15.27) The v1.15.25 red download overlay FAB is gone
+        // (user order): the action row's Download button is the one
+        // download entry on the player.
 
         // Playback speed (v1.11.0, P0-2; 0.25×–3× + custom in v1.13.0,
         // §6a): tap cycles, long-press opens the custom-speed dialog.
@@ -2198,7 +2195,10 @@ class MainActivity : AppCompatActivity() {
         }
         findViewById<View>(R.id.bottomMe).setOnClickListener {
             selectBottomTab(TAB_ME)
-            showMeDialog()
+            // (v1.15.27) Real Me screen. The old dialog set both a
+            // message and items; Android showed only the message
+            // (version + Close), so the tab looked dead.
+            startActivity(Intent(this, MeActivity::class.java))
         }
         selectBottomTab(TAB_HOME)
     }
@@ -2319,7 +2319,6 @@ class MainActivity : AppCompatActivity() {
     @SuppressLint("SourceLockedOrientationActivity")
     private fun togglePlayerLock() {
         isControllerLocked = !isControllerLocked
-        refreshDownloadOverlay()
         if (isControllerLocked) {
             if (!isTelevision) {
                 requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LOCKED
@@ -2346,7 +2345,6 @@ class MainActivity : AppCompatActivity() {
     private fun clearPlayerLockQuietly() {
         if (!isControllerLocked) return
         isControllerLocked = false
-        refreshDownloadOverlay()
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         playerView.setControllerShowTimeoutMs(CONTROLLER_TIMEOUT_MS)
     }
@@ -2517,7 +2515,6 @@ class MainActivity : AppCompatActivity() {
         videoTitle.text = ""
         videoMeta.text = ""
         playerSection.visibility = View.GONE
-        refreshDownloadOverlay()
         setTopSectionHidden(false)
         feedSection.visibility = View.VISIBLE
         // TV only (v1.13.2, Issue 2): the remote returns to the search
@@ -2631,56 +2628,6 @@ class MainActivity : AppCompatActivity() {
         AlertDialog.Builder(this)
             .setTitle(R.string.sites_title)
             .setItems(sites) { _, which -> openWeb(urls[which]) }
-            .setNegativeButton(R.string.me_close, null)
-            .show()
-    }
-
-    /**
-     * ME tab: app name, version and three actions — Settings, check for
-     * updates (the existing UpdateManager, manual check) and the website.
-     * A list dialog, not a new Activity (Settings itself is one).
-     */
-    private fun showMeDialog() {
-        val version = getString(
-            R.string.me_version_format,
-            BuildConfig.VERSION_NAME,
-            BuildConfig.VERSION_CODE
-        )
-        val items = mutableListOf(
-            getString(R.string.me_settings),
-            getString(R.string.me_check_updates),
-            getString(R.string.me_visit_site)
-        )
-        // "Clear watch history" (v1.13.0, §4): shown only while there
-        // is history to clear.
-        val hasHistory = watchHistory.load().isNotEmpty()
-        if (hasHistory) items.add(getString(R.string.history_clear))
-        // "Stop background audio" (v1.13.0, §1): shown only while the
-        // service is playing.
-        if (PlaybackService.isPlaying) items.add(getString(R.string.stop_background_audio))
-        AlertDialog.Builder(this)
-            .setTitle(R.string.app_name)
-            .setMessage(version)
-            .setItems(items.toTypedArray()) { _, which ->
-                when (items[which]) {
-                    getString(R.string.me_settings) -> openSettings()
-                    getString(R.string.me_check_updates) -> {
-                        (application as LiteTubeApp).updateManager.checkNow()
-                        statusText.text = getString(R.string.me_checking)
-                    }
-                    getString(R.string.me_visit_site) -> openWeb("https://littletube.vercel.app")
-                    getString(R.string.history_clear) -> {
-                        watchHistory.clear()
-                        showHomeFeed(cachedFeedItems)
-                        Toast.makeText(
-                            this,
-                            R.string.history_cleared,
-                            Toast.LENGTH_SHORT
-                        ).show()
-                    }
-                    getString(R.string.stop_background_audio) -> stopBackgroundAudio()
-                }
-            }
             .setNegativeButton(R.string.me_close, null)
             .show()
     }
@@ -2877,17 +2824,6 @@ class MainActivity : AppCompatActivity() {
             feedContent.paddingLeft, padding,
             feedContent.paddingRight, feedContent.paddingBottom
         )
-    }
-
-    /** (v1.15.25) Download overlay: visible while a (non-local)
-     *  video is on the player, hidden in lock mode. */
-    private fun refreshDownloadOverlay() {
-        if (!::playerDownloadOverlay.isInitialized) return
-        val local = currentIsLocalFile
-        playerDownloadOverlay.visibility = if (
-            playerSection.visibility == View.VISIBLE &&
-            currentStreams != null && !isControllerLocked && !local
-        ) View.VISIBLE else View.GONE
     }
 
     /** Fresh list = fresh endless scroll (v1.15.24). */
@@ -3768,7 +3704,6 @@ class MainActivity : AppCompatActivity() {
                         // section; the bottom nav stays visible outside it.
                         feedSection.visibility = View.GONE
                         playerSection.visibility = View.VISIBLE
-            refreshDownloadOverlay()
                         playBestStream(state.streams)
                         // Related videos (v1.13.3): already resolved with
                         // the streams — submit them under the player;
@@ -5682,12 +5617,6 @@ class MainActivity : AppCompatActivity() {
         playerManager.stopPlayback()
     }
 
-    /** Stops the background service (ME dialog entry, §1). */
-    private fun stopBackgroundAudio() {
-        stopService(Intent(this, PlaybackService::class.java))
-        Toast.makeText(this, R.string.background_audio_stopped, Toast.LENGTH_SHORT).show()
-    }
-
     /**
      * Loads a video from any card — feed, related list, end screen
      * (v1.13.3): the player section and the card's thumbnail poster
@@ -5754,7 +5683,6 @@ class MainActivity : AppCompatActivity() {
         playerView.visibility = View.VISIBLE
         feedSection.visibility = View.GONE
         playerSection.visibility = View.VISIBLE
-            refreshDownloadOverlay()
         showPlayerPoster(item.thumbnailUrl)
         // (v1.15.2, P0-7) Track the resolve so closePlayer() can
         // cancel it if the user taps × / BACK while it is in flight.

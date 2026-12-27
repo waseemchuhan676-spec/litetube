@@ -148,23 +148,31 @@ class GalleryDownloader(
                         currentAudioUrl = it.second
                     }
                 }
-                val result = DownloadEngine.downloadDash(
-                    context = context,
-                    okHttpClient = okHttpClient,
-                    videoUrl = currentVideoUrl,
-                    audioUrl = currentAudioUrl,
-                    fileName = fileName,
-                    mimeType = mimeType,
-                    subfolder = sub,
-                    onProgress = { downloaded, total ->
-                        if (total > 0) {
-                            _state.value = DownloadState.Running(
-                                (downloaded * 100 / total).toInt().coerceIn(0, 100)
-                            )
-                        }
-                    },
-                    outputFormat = outputFormat
-                )
+                // (v1.15.27) IO dispatcher: this was the one download
+                // path missing it — called from lifecycleScope (Main),
+                // the engine's first OkHttp execute() threw
+                // NetworkOnMainThreadException at 0.0 MB, so every
+                // direct DASH (1080p+) download failed instantly.
+                val result = withContext(Dispatchers.IO) {
+                    DownloadEngine.downloadDash(
+                        context = context,
+                        okHttpClient = okHttpClient,
+                        videoUrl = currentVideoUrl,
+                        audioUrl = currentAudioUrl,
+                        fileName = fileName,
+                        mimeType = mimeType,
+                        subfolder = sub,
+                        onProgress = { downloaded, total ->
+                            if (total > 0) {
+                                _state.value = DownloadState.Running(
+                                    (downloaded * 100 / total).toInt()
+                                        .coerceIn(0, 100)
+                                )
+                            }
+                        },
+                        outputFormat = outputFormat
+                    )
+                }
                 when (result) {
                     is DownloadEngine.EngineResult.Success -> {
                         _state.value = DownloadState.Done(fileName, actualLabel)
