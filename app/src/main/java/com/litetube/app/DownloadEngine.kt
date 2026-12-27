@@ -1,6 +1,7 @@
 package com.litetube.app
 
 import android.content.Context
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import okhttp3.OkHttpClient
@@ -226,10 +227,10 @@ object DownloadEngine {
                 .readTimeout(1500, TimeUnit.MILLISECONDS)
                 .build()
             coroutineScope {
-                val video = async {
+                val video = async(Dispatchers.IO) {
                     QualitySelector.probeContentLength(probeClient, videoUrl)
                 }
-                val audio = async {
+                val audio = async(Dispatchers.IO) {
                     QualitySelector.probeContentLength(probeClient, audioUrl)
                 }
                 val v = video.await()

@@ -1,0 +1,154 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  ME tab screen (v1.15.27): app name + version and the real Me
+  actions (Settings / check updates / website / clear history /
+  stop background audio). Same light theme + D-Pad rules as
+  activity_settings: only actionable controls are focusable, the
+  ScrollView keeps everything reachable on a small TV.
+-->
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/lt_background"
+    android:fillViewport="true">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:padding="16dp">
+
+        <!-- Top row: back + title -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <ImageButton
+                android:id="@+id/meBack"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:background="@drawable/focus_border"
+                android:contentDescription="@string/settings_back_desc"
+                android:focusable="true"
+                android:nextFocusDown="@id/meSettingsButton"
+                android:padding="12dp"
+                android:src="@drawable/ic_arrow_back"
+                android:tint="@color/lt_text_primary" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="16dp"
+                android:focusable="false"
+                android:text="@string/me_title"
+                android:textColor="@color/lt_text_primary"
+                android:textSize="20sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+
+        <!-- App + version -->
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="24dp"
+            android:focusable="false"
+            android:text="@string/app_name"
+            android:textColor="@color/lt_text_primary"
+            android:textSize="22sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/meVersion"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:focusable="false"
+            android:textColor="@color/lt_text_secondary"
+            android:textSize="15sp" />
+
+        <Button
+            android:id="@+id/meSettingsButton"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="24dp"
+            android:background="@drawable/focus_border"
+            android:focusable="true"
+            android:focusableInTouchMode="true"
+            android:nextFocusDown="@id/meCheckUpdatesButton"
+            android:nextFocusUp="@id/meBack"
+            android:padding="14dp"
+            android:text="@string/me_settings"
+            android:textColor="@color/lt_red"
+            android:textSize="15sp" />
+
+        <Button
+            android:id="@+id/meCheckUpdatesButton"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:background="@drawable/focus_border"
+            android:focusable="true"
+            android:focusableInTouchMode="true"
+            android:nextFocusDown="@id/meVisitSiteButton"
+            android:nextFocusUp="@id/meSettingsButton"
+            android:padding="14dp"
+            android:text="@string/me_check_updates"
+            android:textColor="@color/lt_red"
+            android:textSize="15sp" />
+
+        <TextView
+            android:id="@+id/meCheckStatus"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:focusable="false"
+            android:textColor="@color/lt_text_secondary"
+            android:textSize="14sp" />
+
+        <Button
+            android:id="@+id/meVisitSiteButton"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:background="@drawable/focus_border"
+            android:focusable="true"
+            android:focusableInTouchMode="true"
+            android:nextFocusDown="@id/meClearHistoryButton"
+            android:nextFocusUp="@id/meCheckUpdatesButton"
+            android:padding="14dp"
+            android:text="@string/me_visit_site"
+            android:textColor="@color/lt_red"
+            android:textSize="15sp" />
+
+        <Button
+            android:id="@+id/meClearHistoryButton"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:background="@drawable/focus_border"
+            android:focusable="true"
+            android:focusableInTouchMode="true"
+            android:nextFocusDown="@id/meStopAudioButton"
+            android:nextFocusUp="@id/meVisitSiteButton"
+            android:padding="14dp"
+            android:text="@string/history_clear"
+            android:textColor="@color/lt_red"
+            android:textSize="15sp" />
+
+        <Button
+            android:id="@+id/meStopAudioButton"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:background="@drawable/focus_border"
+            android:focusable="true"
+            android:focusableInTouchMode="true"
+            android:nextFocusUp="@id/meClearHistoryButton"
+            android:padding="14dp"
+            android:text="@string/stop_background_audio"
+            android:textColor="@color/lt_red"
+            android:textSize="15sp" />
+    </LinearLayout>
+</ScrollView>

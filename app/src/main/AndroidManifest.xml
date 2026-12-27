@@ -153,6 +153,13 @@
             android:exported="false"
             android:screenOrientation="unspecified" />
 
+        <!-- Me tab screen (v1.15.27): version + Settings / updates /
+             website / history actions. Internal only. -->
+        <activity
+            android:name=".MeActivity"
+            android:exported="false"
+            android:screenOrientation="unspecified" />
+
         <!-- Background audio (v1.13.0, §1): a MediaSessionService that
              owns ONE ExoPlayer while "Play as Music" is active. It is
              started ONLY by an explicit user tap (player bar music

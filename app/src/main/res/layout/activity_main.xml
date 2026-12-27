@@ -872,23 +872,6 @@
                     android:textStyle="bold"
                     android:visibility="gone" />
 
-                <!-- VidMate download overlay (v1.15.25): always visible
-                     bottom-right while a video plays, even when the
-                     controller hides; hidden only in lock mode / local. -->
-                <ImageButton
-                    android:id="@+id/playerDownloadOverlay"
-                    android:layout_width="48dp"
-                    android:layout_height="48dp"
-                    android:layout_gravity="bottom|end"
-                    android:layout_margin="12dp"
-                    android:background="@drawable/download_arrow_bg"
-                    android:contentDescription="@string/download_video"
-                    android:elevation="6dp"
-                    android:focusable="true"
-                    android:focusableInTouchMode="true"
-                    android:padding="10dp"
-                    android:src="@drawable/ic_download_arrow"
-                    android:visibility="gone" />
 
                 <ImageButton
                     android:id="@+id/playerCloseButton"
