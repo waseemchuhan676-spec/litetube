@@ -107,6 +107,7 @@ class SearchResultsAdapter(
     class ResultViewHolder(view: View) : RecyclerView.ViewHolder(view) {
         val thumbnail: ImageView = view.findViewById(R.id.resultThumbnail)
         val avatar: TextView = view.findViewById(R.id.resultAvatar)
+        val avatarImage: ImageView = view.findViewById(R.id.resultAvatarImage)
         val title: TextView = view.findViewById(R.id.resultTitle)
         val meta: TextView = view.findViewById(R.id.resultMeta)
         val durationBadge: TextView = view.findViewById(R.id.resultDurationBadge)
@@ -168,6 +169,7 @@ class SearchResultsAdapter(
         super.onViewRecycled(holder)
         if (holder is ResultViewHolder) {
             thumbnailLoader.cancel(holder.thumbnail)
+            thumbnailLoader.cancel(holder.avatarImage)
         }
     }
 
@@ -191,6 +193,16 @@ class SearchResultsAdapter(
         resultHolder.avatar.background = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
             setColor(avatarColor(item.uploader))
+        }
+        // (v1.15.23) Real channel photo on top of the letter when
+        // the data has one; letter stays as the fallback.
+        if (item.uploaderAvatarUrl.isNotBlank()) {
+            resultHolder.avatarImage.visibility = View.VISIBLE
+            thumbnailLoader.load(item.uploaderAvatarUrl, resultHolder.avatarImage)
+        } else {
+            thumbnailLoader.cancel(resultHolder.avatarImage)
+            resultHolder.avatarImage.setImageDrawable(null)
+            resultHolder.avatarImage.visibility = View.GONE
         }
         resultHolder.title.text = item.title
         val duration = formatDuration(item.durationSeconds)

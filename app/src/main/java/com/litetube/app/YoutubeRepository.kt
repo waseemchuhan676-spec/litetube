@@ -45,7 +45,10 @@ data class VideoItem(
     /** View count from the extractor, -1 when unknown (v1.15.21). */
     val viewCount: Long = -1,
     /** Relative upload age text ("5 days ago"), empty when unknown. */
-    val uploadAge: String = ""
+    val uploadAge: String = "",
+    /** Channel photo URL from the extractor, empty when none
+     *  (v1.15.23); the row falls back to the coloured letter. */
+    val uploaderAvatarUrl: String = ""
 )
 
 /** One fetched playlist page-set (v1.13.7): the videos collected
@@ -304,7 +307,8 @@ class YoutubeRepository {
                             url = item.url,
                             thumbnailUrl = cardThumbnail(item),
                             viewCount = item.viewCount,
-                            uploadAge = item.textualUploadDate.orEmpty()
+                            uploadAge = item.textualUploadDate.orEmpty(),
+                            uploaderAvatarUrl = uploaderAvatar(item)
                         )
                     }
                 val nextPage = try {
@@ -411,7 +415,8 @@ class YoutubeRepository {
                             url = item.url,
                             thumbnailUrl = cardThumbnail(item),
                             viewCount = item.viewCount,
-                            uploadAge = item.textualUploadDate.orEmpty()
+                            uploadAge = item.textualUploadDate.orEmpty(),
+                            uploaderAvatarUrl = uploaderAvatar(item)
                         )
                     }
             }
@@ -520,7 +525,8 @@ class YoutubeRepository {
                             url = item.url,
                             thumbnailUrl = cardThumbnail(item),
                             viewCount = item.viewCount,
-                            uploadAge = item.textualUploadDate.orEmpty()
+                            uploadAge = item.textualUploadDate.orEmpty(),
+                            uploaderAvatarUrl = uploaderAvatar(item)
                         )
                         consumed++
                     }
@@ -726,7 +732,8 @@ class YoutubeRepository {
                                 url = item.url,
                                 thumbnailUrl = cardThumbnail(item),
                                 viewCount = item.viewCount,
-                                uploadAge = item.textualUploadDate.orEmpty()
+                                uploadAge = item.textualUploadDate.orEmpty(),
+                                uploaderAvatarUrl = uploaderAvatar(item)
                             )
                         },
                     streamInfo = info,
@@ -913,6 +920,16 @@ class YoutubeRepository {
      * when present. Empty when the extractor gave no thumbnail at
      * all (the card then shows the placeholder). Never throws.
      */
+    /** Channel photo URL (v1.15.23), empty when the extractor
+     *  gave none — the row then shows the coloured letter. */
+    private fun uploaderAvatar(item: StreamInfoItem): String {
+        return try {
+            item.uploaderAvatarUrl?.takeIf { it.isNotBlank() } ?: ""
+        } catch (e: Exception) {
+            ""
+        }
+    }
+
     private fun cardThumbnail(item: StreamInfoItem): String {
         return try {
             item.thumbnailUrl?.takeIf { it.isNotBlank() } ?: ""

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- VidMate-style thumbnail (v1.15.23): all corners rounded 12dp.
+     Used as ImageView background with clipToOutline=true. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <solid android:color="#E0E0E0" />
+    <corners android:radius="12dp" />
+</shape>
