@@ -37,6 +37,7 @@ import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
+import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
@@ -274,7 +275,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var chipIndianPop: TextView
     private lateinit var chipComedy: TextView
     private lateinit var downloadsBadge: TextView
-    private lateinit var playerAutoplayToggle: TextView
+    private lateinit var playerAutoplayToggle: androidx.appcompat.widget.SwitchCompat
     private lateinit var playerCcButton: TextView
     private lateinit var playerQualityLabel: TextView
     /** Bottom-nav tabs (v1.4.0): labels + icons, same order. */
@@ -356,8 +357,8 @@ class MainActivity : AppCompatActivity() {
      *  means "use PLAYBACK_SPEEDS[currentSpeedIndex]". */
     private var customSpeed: Float? = null
     /** Screen/controller lock (v1.13.0, §6a). */
-    private lateinit var playerLockButton: ImageButton
     private var isControllerLocked = false
+    private var currentIsLocalFile = false
     /** True on an Android TV / Fire TV box (UiModeManager): the lock
      *  button pins the controller there instead of the orientation. */
     private var isTelevision = false
@@ -550,6 +551,16 @@ class MainActivity : AppCompatActivity() {
      *  playback errors. Attached once per player in
      *  attachPlayerListener(). */
     private val playerListener = object : Player.Listener {
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            // (v1.15.26) Video/song chal raha ho to screen off na ho;
+            // pause/end par normal timeout wapas.
+            if (isPlaying) {
+                window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            } else {
+                window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            }
+        }
+
         override fun onPlaybackStateChanged(playbackState: Int) {
             if (playbackState == Player.STATE_READY) hidePlayerPoster()
             if (playbackState == Player.STATE_ENDED) onVideoEnded()
@@ -1160,14 +1171,10 @@ class MainActivity : AppCompatActivity() {
                         onBackPressedDispatcher.onBackPressed()
                     }
                     isFullscreen -> setFullscreen(false)
-                    isVideoLoaded() -> {
-                        // Minimise, don't stop: PiP keeps the video
-                        // playing in the small window; it stops only
-                        // when the user closes the PiP window, taps
-                        // ×, or plays the next video. A failed PiP
-                        // entry (or a TV) falls back to closing.
-                        if (isTelevision || !enterPipMode()) closePlayer()
-                    }
+                    // (v1.15.26) Back = wapis pichli screen (landing/
+                    // previous page), saaf band ho kar. PiP minimise
+                    // nahi — mini player latka nahi rehta.
+                    isVideoLoaded() -> closePlayer()
                     // (v1.15.2, P0-7) Player section up but no
                     // streams yet = still resolving: close the player
                     // section (and cancel the load) instead of
@@ -1581,6 +1588,7 @@ class MainActivity : AppCompatActivity() {
             audioStreams = emptyList()
         )
         currentThumbnailUrl = ""
+        currentIsLocalFile = true
         videoTitle.text = title
         videoMeta.text = ""
         statusText.text = ""
@@ -1589,8 +1597,6 @@ class MainActivity : AppCompatActivity() {
         feedSection.visibility = View.GONE
         playerSection.visibility = View.VISIBLE
             refreshDownloadOverlay()
-        playerView.findViewById<View>(R.id.playerDownloadButton)?.visibility = View.GONE
-        refreshDownloadOverlay()
         hidePlayerPoster()
         hidePlayerError()
         hideEndScreen()
@@ -1937,13 +1943,6 @@ class MainActivity : AppCompatActivity() {
             showSitesDialog()
         }
 
-        // Player download arrow (v1.7.0, sheet since v1.12.0): the big red
-        // arrow on the playing video itself. It NO LONGER downloads
-        // silently — it opens the download quality sheet, so the user
-        // always picks a quality that actually exists for this video.
-        findViewById<ImageButton>(R.id.playerDownloadButton).setOnClickListener {
-            showDownloadQualitySheet()
-        }
         // (v1.15.25) Always-visible VidMate download overlay.
         playerDownloadOverlay = findViewById(R.id.playerDownloadOverlay)
         playerDownloadOverlay.setOnClickListener { showDownloadQualitySheet() }
@@ -1959,20 +1958,11 @@ class MainActivity : AppCompatActivity() {
         }
         updateSpeedButton()
 
-        // Screen lock (v1.13.0, §6a): phone = orientation lock,
-        // TV = pin the controller visible.
-        playerLockButton = findViewById(R.id.playerLockButton)
-        playerLockButton.setOnClickListener { togglePlayerLock() }
 
         // Fullscreen (v1.11.0, P0-2): the button toggles; BACK exits first.
         playerFullscreenButton = findViewById(R.id.playerFullscreenButton)
         playerFullscreenButton.setOnClickListener { setFullscreen(!isFullscreen) }
 
-        // More options (v1.13.3): quality, subtitles and PiP in a popup
-        // menu — the bar is already full without three more buttons.
-        findViewById<ImageButton>(R.id.playerMoreButton).setOnClickListener {
-            showPlayerMoreMenu(it)
-        }
 
         // Player close × (v1.11.0, P0-3): stops the video, back to the feed.
         playerCloseButton = findViewById(R.id.playerCloseButton)
@@ -2019,19 +2009,13 @@ class MainActivity : AppCompatActivity() {
             updateCenterPlayPauseButton(willPlay)
             playerView.showController()
         }
-        findViewById<ImageButton>(R.id.centerRewindButton).setOnClickListener {
-            seekBy(-10_000, seekBackLabel); playerView.showController()
-        }
-        findViewById<ImageButton>(R.id.centerForwardButton).setOnClickListener {
-            seekBy(10_000, seekForwardLabel); playerView.showController()
-        }
         // Player top bar + below-player actions (v1.15.21).
         findViewById<View>(R.id.playerMinimizeButton).setOnClickListener { closePlayer() }
         playerAutoplayToggle = findViewById(R.id.playerAutoplayToggle)
         updateAutoplayToggle()
-        playerAutoplayToggle.setOnClickListener {
-            settings.autoplayNext = !settings.autoplayNext
-            updateAutoplayToggle()
+        playerAutoplayToggle.setOnCheckedChangeListener { _, isChecked ->
+            if (settings.autoplayNext == isChecked) return@setOnCheckedChangeListener
+            settings.autoplayNext = isChecked
             Toast.makeText(
                 this,
                 if (settings.autoplayNext) R.string.autoplay_on else R.string.autoplay_off,
@@ -2230,11 +2214,10 @@ class MainActivity : AppCompatActivity() {
         val controllerButtons = listOfNotNull(
             playerView.findViewById<View>(androidx.media3.ui.R.id.exo_play),
             playerView.findViewById<View>(androidx.media3.ui.R.id.exo_pause),
-            playerView.findViewById<View>(R.id.playerDownloadButton),
             playerView.findViewById<View>(R.id.playerFullscreenButton),
             playerView.findViewById<View>(R.id.playerSpeedButton),
-            playerView.findViewById<View>(R.id.playerLockButton),
-            playerView.findViewById<View>(R.id.playerMoreButton)
+            playerView.findViewById<View>(R.id.centerPlayPauseButton),
+            playerView.findViewById<View>(R.id.centerNextButton)
         )
         val focusListener = View.OnFocusChangeListener { _, hasFocus ->
             if (hasFocus) {
@@ -2343,8 +2326,6 @@ class MainActivity : AppCompatActivity() {
             }
             playerView.setControllerShowTimeoutMs(0)
             playerView.showController()
-            playerLockButton.setImageResource(R.drawable.ic_lock)
-            playerLockButton.contentDescription = getString(R.string.player_unlock)
             Toast.makeText(this, R.string.player_locked, Toast.LENGTH_SHORT).show()
         } else {
             // Unlocking while still fullscreen returns to the sensor
@@ -2356,8 +2337,6 @@ class MainActivity : AppCompatActivity() {
                 ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
             }
             playerView.setControllerShowTimeoutMs(CONTROLLER_TIMEOUT_MS)
-            playerLockButton.setImageResource(R.drawable.ic_lock_open)
-            playerLockButton.contentDescription = getString(R.string.player_lock)
             Toast.makeText(this, R.string.player_unlocked, Toast.LENGTH_SHORT).show()
         }
     }
@@ -2370,10 +2349,6 @@ class MainActivity : AppCompatActivity() {
         refreshDownloadOverlay()
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         playerView.setControllerShowTimeoutMs(CONTROLLER_TIMEOUT_MS)
-        if (::playerLockButton.isInitialized) {
-            playerLockButton.setImageResource(R.drawable.ic_lock_open)
-            playerLockButton.contentDescription = getString(R.string.player_lock)
-        }
     }
 
     /** Watch history (v1.13.0, §4): writes the current position every
@@ -2536,8 +2511,8 @@ class MainActivity : AppCompatActivity() {
         currentPlaybackSource = null
         currentPlaybackUrl = null
         currentThumbnailUrl = ""
-        // A local file (§2) hid the download arrow; restore it.
-        playerView.findViewById<View>(R.id.playerDownloadButton)?.visibility = View.VISIBLE
+        currentIsLocalFile = false
+        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         playerView.visibility = View.GONE
         videoTitle.text = ""
         videoMeta.text = ""
@@ -2908,8 +2883,7 @@ class MainActivity : AppCompatActivity() {
      *  video is on the player, hidden in lock mode. */
     private fun refreshDownloadOverlay() {
         if (!::playerDownloadOverlay.isInitialized) return
-        val local = playerView.findViewById<View>(R.id.playerDownloadButton)
-            ?.visibility == View.GONE
+        val local = currentIsLocalFile
         playerDownloadOverlay.visibility = if (
             playerSection.visibility == View.VISIBLE &&
             currentStreams != null && !isControllerLocked && !local
@@ -3776,6 +3750,7 @@ class MainActivity : AppCompatActivity() {
                     is VideoState.Ready -> {
                         loadingBar.visibility = View.GONE
                         currentStreams = state.streams
+                        currentIsLocalFile = false
                         videoTitle.text = state.streams.title
                         videoMeta.text = listOf(
                             SearchResultsAdapter.formatViewCount(state.streams.viewCount),
@@ -6289,9 +6264,9 @@ class MainActivity : AppCompatActivity() {
      */
     private fun updateAutoplayToggle() {
         if (!::playerAutoplayToggle.isInitialized) return
-        playerAutoplayToggle.text =
-            if (settings.autoplayNext) "Autoplay ●" else "Autoplay ○"
-        playerAutoplayToggle.alpha = if (settings.autoplayNext) 1f else 0.6f
+        if (playerAutoplayToggle.isChecked != settings.autoplayNext) {
+            playerAutoplayToggle.isChecked = settings.autoplayNext
+        }
     }
 
     /** Quality-only popup from the top-bar label (v1.15.21). */
