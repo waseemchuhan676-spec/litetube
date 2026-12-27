@@ -490,13 +490,39 @@ class GalleryDownloader(
         val sub = subfolderOverride ?: settings.downloadSubfolder
         repeat(2) { attempt ->
             try {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    downloadViaMediaStore(streamUrl, fileName, mimeType, isAudio, sub)
-                } else {
-                    downloadViaDownloadManager(streamUrl, fileName, mimeType, isAudio, sub)
+                // (v1.15.19) Chunked engine path for single downloads
+                // too: one long GET to googlevideo throttles/aborts,
+                // so the sheet showed resolutions but no file arrived.
+                val result = withContext(Dispatchers.IO) {
+                    DownloadEngine.download(
+                        context = context,
+                        okHttpClient = okHttpClient,
+                        url = streamUrl,
+                        fileName = fileName,
+                        mimeType = mimeType,
+                        isAudio = isAudio,
+                        subfolder = sub,
+                        alreadyDownloaded = 0L,
+                        onProgress = { downloaded, total ->
+                            if (total > 0) {
+                                _state.value = DownloadState.Running(
+                                    (downloaded * 100 / total).toInt()
+                                        .coerceIn(0, 100)
+                                )
+                            }
+                        }
+                    )
                 }
-                _state.value = DownloadState.Done(fileName, actualQuality)
-                return
+                when (result) {
+                    is DownloadEngine.EngineResult.Success -> {
+                        _state.value = DownloadState.Done(fileName, actualQuality)
+                        return
+                    }
+                    DownloadEngine.EngineResult.Cancelled ->
+                        throw IllegalStateException("Download cancelled")
+                    is DownloadEngine.EngineResult.Failed ->
+                        throw IllegalStateException(result.reason)
+                }
             } catch (e: Exception) {
                 lastError = e
                 if (attempt == 0) _state.value = DownloadState.Running(0)
