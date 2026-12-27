@@ -302,12 +302,10 @@ class SabrClientHardeningTest {
     @Test
     fun unknownCompressionFlagPassesRawContainerThrough() {
         // UNKNOWN (0) is "unflagged", not an unsupported algorithm:
-        // raw container bytes pass through byte-identical. (The old
-        // UNRECOGNIZED case does not exist in the lite enum.)
-        assertArrayEquals(
-            ftypBytes,
-            requireNotNull(maybeDecompressData(CompressionType.UNKNOWN, ftypBytes))
-        )
+        // raw container bytes pass through untouched, signalled by
+        // null (caller keeps the original bytes) — same contract as
+        // unflaggedRawBytesPassThrough above.
+        assertNull(maybeDecompressData(CompressionType.UNKNOWN, ftypBytes))
     }
 
     @Test
