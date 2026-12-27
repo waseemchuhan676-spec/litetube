@@ -2770,8 +2770,8 @@ class MainActivity : AppCompatActivity() {
      *  empty when the size is unknown (never blocks, never lies). */
     private fun formatEstimatedSize(sizeBytes: Long): String = when {
         sizeBytes <= 0 -> ""
-        sizeBytes >= 1024L * 1024L -> getString(R.string.download_size_mb, sizeBytes / (1024L * 1024L))
-        else -> getString(R.string.download_size_kb, sizeBytes / 1024L)
+        // VidMate style: two-decimal MB (v1.15.22).
+        else -> "~%.2fMB".format(sizeBytes / (1024.0 * 1024.0))
     }
 
     /**
@@ -2810,6 +2810,10 @@ class MainActivity : AppCompatActivity() {
         sheetView.findViewById<TextView>(R.id.qualitySheetTitle).text = streams.title
         val thumb = sheetView.findViewById<ImageView>(R.id.qualitySheetThumb)
         if (currentThumbnailUrl.isNotBlank()) thumbnailLoader.load(currentThumbnailUrl, thumb)
+        val durationBadge = sheetView.findViewById<TextView>(R.id.qualitySheetDuration)
+        val durationText = formatDuration(streams.durationSeconds)
+        durationBadge.text = durationText
+        durationBadge.visibility = if (durationText.isEmpty()) View.GONE else View.VISIBLE
         val renameField = sheetView.findViewById<EditText>(R.id.qualitySheetRename)
         renameField.setText(QualitySelector.safeFileName(streams.title))
         sheetView.findViewById<View>(R.id.qualitySheetRenameLink).setOnClickListener {
@@ -2845,12 +2849,20 @@ class MainActivity : AppCompatActivity() {
             override fun onNothingSelected(p: AdapterView<*>?) {}
         }
         sheetView.findViewById<View>(R.id.qualitySheetChangeLink).setOnClickListener {
+            folderSpinner.visibility = View.VISIBLE
             folderSpinner.performClick()
         }
         // Storage: free / total on the public volume.
         val (free, total) = storageBytes()
         sheetView.findViewById<TextView>(R.id.qualitySheetFreeSpace).text =
             getString(R.string.sheet_storage, formatBytes(free), formatBytes(total))
+        sheetView.findViewById<android.widget.ProgressBar>(
+            R.id.qualitySheetStorageBar
+        ).progress = if (total > 0) {
+            ((total - free) * 100 / total).toInt().coerceIn(0, 100)
+        } else {
+            0
+        }
 
         // Sections Music / Video / Subtitles with radio select;
         // the big DOWNLOAD button starts the selected option.
@@ -2858,6 +2870,7 @@ class MainActivity : AppCompatActivity() {
         val defaultSelected = QualitySelector.selectVideo(streams.videoStreams, effectiveDefault)
         var selected: QualityOption? = null
         val radioViews = mutableListOf<Pair<QualityOption, ImageView>>()
+        val labelViews = mutableListOf<Pair<QualityOption, TextView>>()
         val sublabelViews = mutableListOf<Pair<QualityOption, TextView>>()
         fun refreshRadios() {
             for ((opt, radio) in radioViews) {
@@ -2865,10 +2878,37 @@ class MainActivity : AppCompatActivity() {
                     if (opt === selected) R.drawable.ic_radio_on else R.drawable.ic_radio_off
                 )
             }
+            for ((opt, label) in labelViews) {
+                label.setTextColor(
+                    ContextCompat.getColor(
+                        this@MainActivity,
+                        if (opt === selected) R.color.lt_red
+                        else R.color.lt_text_primary
+                    )
+                )
+            }
         }
         for (section in listOf("MUSIC", "VIDEO", "SUBTITLES")) {
             val sectionOptions = options.filter { it.section == section }
             if (sectionOptions.isEmpty()) continue
+            // Section header: red circle icon + name (VidMate).
+            val headerRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = android.view.Gravity.CENTER_VERTICAL
+                setPadding(0, 20, 0, 8)
+            }
+            val headerIcon = ImageView(this).apply {
+                layoutParams = LinearLayout.LayoutParams(56, 56)
+                setBackgroundResource(R.drawable.sheet_icon_bg)
+                setImageResource(
+                    if (section == "MUSIC") R.drawable.ic_music_note
+                    else R.drawable.ic_play
+                )
+                imageTintList = ColorStateList.valueOf(
+                    android.graphics.Color.WHITE
+                )
+                setPadding(12, 12, 12, 12)
+            }
             val header = TextView(this).apply {
                 text = getString(
                     when (section) {
@@ -2877,47 +2917,72 @@ class MainActivity : AppCompatActivity() {
                         else -> R.string.sheet_video
                     }
                 )
-                textSize = 16f
+                textSize = 17f
                 setTypeface(typeface, android.graphics.Typeface.BOLD)
                 setTextColor(ContextCompat.getColor(this@MainActivity, R.color.lt_text_primary))
-                setPadding(0, 28, 0, 4)
+                setPadding(24, 0, 0, 0)
             }
-            container.addView(header)
-            for (option in sectionOptions) {
-                val row = layoutInflater.inflate(R.layout.download_quality_row, container, false)
-                val label = row.findViewById<TextView>(R.id.qualityRowLabel)
-                val sublabel = row.findViewById<TextView>(R.id.qualityRowSublabel)
-                val radio = row.findViewById<ImageView>(R.id.qualityRowRadio)
-                row.findViewById<ImageView>(R.id.qualityRowCheck).visibility = View.GONE
-                label.text = option.label
-                if (option === selected || selected == null && option.enabled &&
-                    option.section == "VIDEO" &&
-                    option.quality != DownloadQuality.AUDIO &&
-                    option.subtitleStream == null &&
-                    defaultSelected?.stream?.url == option.streamUrl
-                ) {
-                    selected = option
+            headerRow.addView(headerIcon)
+            headerRow.addView(header)
+            container.addView(headerRow)
+            // Two-column grid like the VidMate sheet.
+            for (pair in sectionOptions.chunked(2)) {
+                val gridRow = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
                 }
-                if (selected == null && option.enabled && option.section == "VIDEO") {
-                    selected = option
-                }
-                sublabel.text = option.sublabel
-                sublabel.visibility = if (option.sublabel.isEmpty()) View.GONE else View.VISIBLE
-                row.isEnabled = option.enabled
-                row.alpha = if (option.enabled) 1f else 0.5f
-                row.setOnClickListener {
-                    if (!option.enabled) {
-                        Toast.makeText(
-                            this, R.string.download_unavailable_toast, Toast.LENGTH_SHORT
-                        ).show()
-                        return@setOnClickListener
+                for (option in pair) {
+                    val row = layoutInflater.inflate(
+                        R.layout.download_quality_row, gridRow, false
+                    )
+                    row.layoutParams = LinearLayout.LayoutParams(
+                        0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f
+                    )
+                    val label = row.findViewById<TextView>(R.id.qualityRowLabel)
+                    val sublabel = row.findViewById<TextView>(R.id.qualityRowSublabel)
+                    val radio = row.findViewById<ImageView>(R.id.qualityRowRadio)
+                    row.findViewById<ImageView>(R.id.qualityRowCheck).visibility = View.GONE
+                    label.text = option.label
+                    label.textSize = 15f
+                    if (option === selected || selected == null && option.enabled &&
+                        option.section == "VIDEO" &&
+                        option.quality != DownloadQuality.AUDIO &&
+                        option.subtitleStream == null &&
+                        defaultSelected?.stream?.url == option.streamUrl
+                    ) {
+                        selected = option
                     }
-                    selected = option
-                    refreshRadios()
+                    if (selected == null && option.enabled && option.section == "VIDEO") {
+                        selected = option
+                    }
+                    sublabel.text = option.sublabel
+                    sublabel.visibility =
+                        if (option.sublabel.isEmpty()) View.GONE else View.VISIBLE
+                    row.isEnabled = option.enabled
+                    row.alpha = if (option.enabled) 1f else 0.5f
+                    row.setOnClickListener {
+                        if (!option.enabled) {
+                            Toast.makeText(
+                                this, R.string.download_unavailable_toast,
+                                Toast.LENGTH_SHORT
+                            ).show()
+                            return@setOnClickListener
+                        }
+                        selected = option
+                        refreshRadios()
+                    }
+                    gridRow.addView(row)
+                    radioViews.add(option to radio)
+                    labelViews.add(option to label)
+                    sublabelViews.add(option to sublabel)
                 }
-                container.addView(row)
-                radioViews.add(option to radio)
-                sublabelViews.add(option to sublabel)
+                if (pair.size == 1) {
+                    gridRow.addView(View(this).apply {
+                        layoutParams = LinearLayout.LayoutParams(
+                            0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f
+                        )
+                    })
+                }
+                container.addView(gridRow)
             }
         }
         if (selected == null) selected = options.firstOrNull { it.enabled }
@@ -3024,6 +3089,17 @@ class MainActivity : AppCompatActivity() {
             else -> DownloadQuality.DASH_144
         }
 
+    /** VidMate label: "720P HD (MP4)", "1080P60 HD (MP4)", "480P (MP4)". */
+    private fun sheetVideoLabel(actualLabel: String, container: String): String {
+        val match = Regex("""(\d+)p(\d+)?""").find(actualLabel)
+        if (match == null) return "$actualLabel ($container)"
+        val height = match.groupValues[1].toInt()
+        val fps = match.groupValues[2].toIntOrNull() ?: 0
+        val hd = if (height >= 720) " HD" else ""
+        val fpsText = if (fps > 30) fps.toString() else ""
+        return "${height}P$fpsText$hd ($container)"
+    }
+
     private fun qualitySheetOptions(streams: StreamSet): List<QualityOption> {
         val options = mutableListOf<QualityOption>()
         val seenUrls = mutableSetOf<String>()
@@ -3046,7 +3122,7 @@ class MainActivity : AppCompatActivity() {
                 options.add(
                     QualityOption(
                         quality = dashQualityForHeight(height, webm = false),
-                        label = "${dash.actualLabel} · MP4",
+                        label = sheetVideoLabel(dash.actualLabel, "MP4"),
                         sublabel = formatEstimatedSize(size),
                         sublabelPrefix = "",
                         estimatedSizeBytes = size,
@@ -3073,7 +3149,7 @@ class MainActivity : AppCompatActivity() {
                 options.add(
                     QualityOption(
                         quality = dashQualityForHeight(height, webm = true),
-                        label = "${webm.actualLabel} · ${getString(R.string.download_format_webm)}",
+                        label = sheetVideoLabel(webm.actualLabel, "WebM"),
                         sublabel = formatEstimatedSize(size),
                         sublabelPrefix = "",
                         estimatedSizeBytes = size,
@@ -3110,12 +3186,10 @@ class MainActivity : AppCompatActivity() {
                         quality = dashQualityForHeight(
                             height, webm = sabrWebm != null
                         ),
-                        label = if (sabrWebm != null) {
-                            "${sabr.actualLabel} · " +
-                                getString(R.string.download_format_webm)
-                        } else {
-                            "${sabr.actualLabel} · MP4"
-                        },
+                        label = sheetVideoLabel(
+                            sabr.actualLabel,
+                            if (sabrWebm != null) "WebM" else "MP4"
+                        ),
                         sublabel = formatEstimatedSize(size),
                         sublabelPrefix = "",
                         estimatedSizeBytes = size,
@@ -3146,7 +3220,7 @@ class MainActivity : AppCompatActivity() {
             options.add(
                 QualityOption(
                     quality = dashQualityForHeight(height, webm = false),
-                    label = "${height}p · MP4",
+                    label = sheetVideoLabel("${height}p", "MP4"),
                     sublabel = reason,
                     sublabelPrefix = "",
                     estimatedSizeBytes = -1L,
@@ -3163,12 +3237,11 @@ class MainActivity : AppCompatActivity() {
             val url = selected.stream.url ?: continue
             if (!seenUrls.add(url)) continue
             val size = QualitySelector.estimateVideoSizeBytes(selected.stream, streams.durationSeconds)
-            val label = if (quality == DownloadQuality.BEST) {
-                getString(R.string.settings_quality_best)
-            } else {
-                selected.actualLabel
-            }
-            val prefix = if (quality == DownloadQuality.BEST) selected.actualLabel else ""
+            val label = sheetVideoLabel(
+                selected.actualLabel,
+                QualitySelector.videoExtension(selected.stream).uppercase()
+            )
+            val prefix = ""
             val sizeText = formatEstimatedSize(size)
             val sublabel = listOf(prefix, sizeText).filter { it.isNotEmpty() }.joinToString(" • ")
             options.add(
@@ -3187,17 +3260,19 @@ class MainActivity : AppCompatActivity() {
                 streams.audioStreams, requireUrl = false
             ).filter { it.deliveryMethod == DeliveryMethod.SABR }
         }
+        val seenAudio = mutableSetOf<String>()
         for (audio in audioOptions) {
             val url = audio.url
             val ext = QualitySelector.audioExtension(audio).uppercase()
-            val bitrate = if (audio.averageBitrate > 0) {
-                getString(R.string.download_audio_bitrate, audio.averageBitrate / 1000)
-            } else {
-                ""
+            // Bitrate may already be kbps (128) or bps (128000);
+            // never show "0 kbps" (v1.15.22).
+            val kbps = when {
+                audio.averageBitrate <= 0 -> 0
+                audio.averageBitrate < 1000 -> audio.averageBitrate
+                else -> audio.averageBitrate / 1000
             }
-            val labelParts = listOf(getString(R.string.quality_audio), ext, bitrate)
-                .filter { it.isNotEmpty() }
-            val label = labelParts.joinToString(" · ")
+            if (!seenAudio.add("$kbps-$ext")) continue
+            val label = if (kbps > 0) "${kbps}K ($ext)" else "Audio ($ext)"
             val size = QualitySelector.estimateAudioSizeBytes(audio, streams.durationSeconds)
             val sublabel = formatEstimatedSize(size)
             options.add(
@@ -3208,7 +3283,8 @@ class MainActivity : AppCompatActivity() {
                     sublabelPrefix = "",
                     estimatedSizeBytes = size,
                     streamUrl = url,
-                    audioStream = audio
+                    audioStream = audio,
+                    section = "MUSIC"
                 )
             )
         }
@@ -3227,7 +3303,8 @@ class MainActivity : AppCompatActivity() {
                     sublabelPrefix = prefix,
                     estimatedSizeBytes = -1L,
                     streamUrl = null,
-                    subtitleStream = sub
+                    subtitleStream = sub,
+                    section = "SUBTITLES"
                 )
             )
         }
@@ -3287,8 +3364,7 @@ class MainActivity : AppCompatActivity() {
      *  estimate. Empty when unknown. */
     private fun formatExactSize(sizeBytes: Long): String = when {
         sizeBytes <= 0 -> ""
-        sizeBytes >= 1024L * 1024L -> getString(R.string.download_size_exact_mb, sizeBytes / (1024L * 1024L))
-        else -> getString(R.string.download_size_exact_kb, sizeBytes / 1024L)
+        else -> "%.2fMB".format(sizeBytes / (1024.0 * 1024.0))
     }
 
     /** Human size for a byte count ("2.3 GB", "850 MB") for free-space
@@ -3372,7 +3448,7 @@ class MainActivity : AppCompatActivity() {
                         videoTitle.text = state.streams.title
                         videoMeta.text = listOf(
                             SearchResultsAdapter.formatViewCount(state.streams.viewCount),
-                            state.streams.uploadAge
+                            SearchResultsAdapter.formatUploadAge(state.streams.uploadAge)
                         ).filter { it.isNotBlank() }.joinToString(" • ")
                         updatePlayerChrome(state.streams)
                         statusText.text = ""
@@ -3392,6 +3468,9 @@ class MainActivity : AppCompatActivity() {
                         // hidden when the video has none.
                         relatedAdapter.submit(state.streams.relatedItems)
                         showRelatedSectionIfAny()
+                        // New video: scroll back to title (v1.15.22).
+                        (playerScrollContent as? androidx.core.widget.NestedScrollView)
+                            ?.scrollTo(0, 0)
                         // Resume (v1.13.0, §4): a saved position past
                         // 10 s (and not near the end) seeks there with
                         // a toast — automatic, no prompt, TV-friendly.
@@ -6057,7 +6136,7 @@ class MainActivity : AppCompatActivity() {
             hideEndScreen()
             hidePlayerError()
         } else {
-            playerCloseButton.visibility = View.VISIBLE
+            playerCloseButton.visibility = View.GONE // minimize chevron replaces close (v1.15.22)
             bottomNav.visibility = View.VISIBLE
             if (!isFullscreen) {
                 videoTitle.visibility = View.VISIBLE

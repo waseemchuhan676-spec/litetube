@@ -406,7 +406,13 @@ object QualitySelector {
 
     /** Same estimate for an audio stream (average bitrate). */
     fun estimateAudioSizeBytes(stream: AudioStream, durationSeconds: Long): Long {
-        val bps = stream.averageBitrate
+        // Extractor reports some audio bitrates already in kbps
+        // (128, not 128000) — normalise so size/kbps never read 0.
+        val bps = if (stream.averageBitrate in 1..9999) {
+            stream.averageBitrate * 1000
+        } else {
+            stream.averageBitrate
+        }
         if (bps <= 0 || durationSeconds <= 0) return -1L
         return bps.toLong() * durationSeconds / 8L
     }

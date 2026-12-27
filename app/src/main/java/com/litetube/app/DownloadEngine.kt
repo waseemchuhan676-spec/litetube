@@ -277,10 +277,22 @@ object DownloadEngine {
         if (startAt > 0 && downloaded != startAt) downloaded = tempFile.length()
         var total = -1L
         var failures = 0
+        var chunkBytes = CHUNK_BYTES
+        var lastDetail = ""
+        fun failDetail(): String {
+            val mb = downloaded / (1024.0 * 1024.0)
+            val totalMb = if (total > 0) {
+                " / %.1f MB".format(total / (1024.0 * 1024.0))
+            } else {
+                ""
+            }
+            return "%.1f MB%s par ruka".format(mb, totalMb) +
+                if (lastDetail.isNotEmpty()) " — $lastDetail" else ""
+        }
         while (true) {
             if (isCancelled()) return FetchResult.Cancelled
             if (total > 0 && downloaded >= total) break
-            val end = downloaded + CHUNK_BYTES - 1
+            val end = downloaded + chunkBytes - 1
             try {
                 val request = Request.Builder()
                     .url(url)
@@ -298,20 +310,35 @@ object DownloadEngine {
                             tempFile.delete(); downloaded = 0; failures++
                             return@use
                         }
-                        return FetchResult.Failed("Server refused resume")
+                        lastDetail = "server HTTP 416"
+                        return FetchResult.Failed(failDetail())
                     }
                     if (!response.isSuccessful) {
-                        return FetchResult.Failed("HTTP ${response.code}")
+                        // 403/429/5xx are often transient on
+                        // googlevideo: shrink the chunk and retry
+                        // from the same offset before giving up.
+                        lastDetail = "server HTTP ${response.code}"
+                        if ((response.code == 403 || response.code == 429 ||
+                                response.code >= 500) && ++failures <= 3
+                        ) {
+                            chunkBytes = (chunkBytes / 2).coerceAtLeast(1024L * 1024L)
+                            Thread.sleep(700L * failures)
+                            return@use
+                        }
+                        return FetchResult.Failed(failDetail())
                     }
-                    val body = response.body
-                        ?: return FetchResult.Failed("Empty response")
+                    val body = response.body ?: run {
+                        lastDetail = "empty response"
+                        return FetchResult.Failed(failDetail())
+                    }
                     if (response.code == 200) {
                         // Server ignored Range: whole file in one go.
                         // Only safe from byte 0.
                         if (downloaded > 0) {
                             tempFile.delete(); downloaded = 0
                             if (++failures > 1) {
-                                return FetchResult.Failed("Server ignored resume")
+                                lastDetail = "server ignored resume"
+                                return FetchResult.Failed(failDetail())
                             }
                             return@use
                         }
@@ -348,15 +375,18 @@ object DownloadEngine {
                 // at the same offset give up honestly.
                 val onDisk = if (tempFile.exists()) tempFile.length() else 0L
                 if (onDisk > downloaded) downloaded = onDisk
-                if (++failures > 2) {
-                    return FetchResult.Failed(e.message?.takeIf { it.isNotBlank() } ?: "network/server error, dobara try karein")
+                lastDetail = e.javaClass.simpleName +
+                    (e.message?.takeIf { it.isNotBlank() }?.let { ": $it" } ?: "")
+                chunkBytes = (chunkBytes / 2).coerceAtLeast(1024L * 1024L)
+                if (++failures > 3) {
+                    return FetchResult.Failed(failDetail())
                 }
+                Thread.sleep(700L * failures)
             }
         }
         if (total > 0 && downloaded < total) {
-            return FetchResult.Failed(
-                "Incomplete download ($downloaded of $total bytes)"
-            )
+            lastDetail = "incomplete"
+            return FetchResult.Failed(failDetail())
         }
         if (downloaded <= 0L) return FetchResult.Failed("Empty download")
         return FetchResult.Success

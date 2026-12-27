@@ -366,8 +366,18 @@ class DownloadWorker(
                 }
             }
             is DownloadEngine.EngineResult.Failed -> {
+                // Error names the quality tried (v1.15.22).
+                val qualityLabel = when {
+                    isAudio -> "Audio"
+                    isDash -> item.quality.name.substringAfterLast('_') + "p" +
+                        if (isWebm) " WebM" else " MP4"
+                    else -> item.quality.name
+                }
                 queue.update(item.id) {
-                    it.copy(status = QueueStatus.FAILED, error = result.reason)
+                    it.copy(
+                        status = QueueStatus.FAILED,
+                        error = "$qualityLabel: ${result.reason}"
+                    )
                 }
             }
         }

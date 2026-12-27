@@ -202,7 +202,7 @@ class SearchResultsAdapter(
         resultHolder.meta.text = listOf(
             item.uploader,
             formatViewCount(item.viewCount),
-            item.uploadAge
+            formatUploadAge(item.uploadAge)
         ).filter { it.isNotBlank() }.joinToString(" • ")
         resultHolder.itemView.setOnClickListener { onItemClick(item) }
         resultHolder.downloadButton.setOnClickListener { onDownloadClick(item) }
@@ -260,6 +260,37 @@ class SearchResultsAdapter(
         fun avatarColor(name: String): Int =
             if (name.isBlank()) Color.GRAY
             else AVATAR_COLORS[(name.hashCode() and Int.MAX_VALUE) % AVATAR_COLORS.size]
+
+        /** "7d ago" / "2 weeks ago" (v1.15.22): extractor sometimes
+         *  gives a raw ISO date ("2026-12-19T21:30:10-08:00") instead
+         *  of "7 days ago" — parse it, never show the raw string.
+         *  Already-human text passes through unchanged. */
+        fun formatUploadAge(raw: String): String {
+            val text = raw.trim()
+            if (text.isEmpty()) return ""
+            val iso = Regex("""(\d{4})-(\d{2})-(\d{2})""").find(text)
+                ?: return text
+            return try {
+                val cal = java.util.Calendar.getInstance()
+                cal.set(
+                    iso.groupValues[1].toInt(),
+                    iso.groupValues[2].toInt() - 1,
+                    iso.groupValues[3].toInt(), 0, 0, 0
+                )
+                val days = ((System.currentTimeMillis() - cal.timeInMillis) /
+                    86_400_000L).coerceAtLeast(0)
+                when {
+                    days <= 0L -> "today"
+                    days == 1L -> "1d ago"
+                    days < 7 -> "${days}d ago"
+                    days < 30 -> "${days / 7} week${if (days / 7 == 1L) "" else "s"} ago"
+                    days < 365 -> "${days / 30} month${if (days / 30 == 1L) "" else "s"} ago"
+                    else -> "${days / 365} year${if (days / 365 == 1L) "" else "s"} ago"
+                }
+            } catch (e: Exception) {
+                ""
+            }
+        }
 
         /** "703K views" / "1.2M views"; empty when unknown. */
         fun formatViewCount(count: Long): String = when {
