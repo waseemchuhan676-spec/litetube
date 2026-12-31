@@ -253,14 +253,9 @@ class MainActivity : AppCompatActivity() {
     /** Last home feed on disk (v1.13.2, Issue 1): shown instantly on
      *  launch while the fresh feed loads in the background. */
     private lateinit var homeFeedCache: HomeFeedCache
-    /** Watch history (v1.13.0, §4): SharedPreferences, same pattern
-     *  as SearchHistory. */
-    private lateinit var watchHistory: WatchHistory
-    /** Thumbnail of the currently loaded video, for the history entry
-     *  (feed cards carry one; a pasted link has none). */
+    /** Thumbnail of the currently loaded video (feed cards carry
+     *  one; a pasted link has none). */
     private var currentThumbnailUrl = ""
-    /** Periodic position save while a video plays (15 s, §4). */
-    private var historySaveJob: Job? = null
     /** What the current single download is, so the Done observer can
      *  record it in the local download index (v1.13.0, §2). */
     private var pendingDownloadTitle = ""
@@ -1143,9 +1138,6 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_RESTORE_THUMBNAIL = "restore_thumbnail"
         private const val KEY_RESTORE_POSITION_MS = "restore_position_ms"
         private const val KEY_RESTORE_FULLSCREEN = "restore_fullscreen"
-        /** "Continue watching" cards at the top of the home feed
-         *  (v1.13.0, §4); the row is omitted when history is empty. */
-        private const val MAX_CONTINUE_WATCHING = 5
         /** Rows from the end that trigger load-more (v1.15.24). */
         private const val LOAD_MORE_THRESHOLD = 6
         /** Intent extras FilesActivity sends when a local file is
@@ -1247,7 +1239,10 @@ class MainActivity : AppCompatActivity() {
         audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         downloader = GalleryDownloader(this, okHttpClient)
         searchHistory = SearchHistory(this)
-        watchHistory = WatchHistory(this)
+        // (v1.15.40) Resume playback removed by user order: purge
+        // any positions saved by older versions so no video ever
+        // resumes after this update.
+        WatchHistory.clearSavedPositions(this)
         homeFeedCache = HomeFeedCache(this)
         settings = AppSettings(this)
         // One shared thumbnail loader (one 4 MB cache) for both lists.
@@ -1622,7 +1617,6 @@ class MainActivity : AppCompatActivity() {
         // the device (Save, Share, Download). Popup and Play Audio
         // stay. updatePlayerChrome restores everything online.
         findViewById<View>(R.id.playerChannelRow).visibility = View.GONE
-        findViewById<View>(R.id.actionSave).visibility = View.GONE
         findViewById<View>(R.id.actionShare).visibility = View.GONE
         findViewById<View>(R.id.actionDownload).visibility = View.GONE
         if (::playerCcButton.isInitialized) {
@@ -1903,35 +1897,9 @@ class MainActivity : AppCompatActivity() {
     private fun showHomeFeed(items: List<VideoItem>) {
         cachedFeedItems = items
         showingHomeFeed = true
-        // "Continue watching" (v1.13.0, §4): the newest saved positions
-        // head the feed under their own header, reusing the same cards.
-        // Tapping one loads the video and resumes it (see Ready).
-        val historyItems = watchHistory.load()
-            .take(MAX_CONTINUE_WATCHING)
-            .map { entry ->
-                VideoItem(
-                    title = entry.title,
-                    uploader = entry.uploader,
-                    durationSeconds = entry.durationSeconds,
-                    url = entry.pageUrl,
-                    thumbnailUrl = entry.thumbnailUrl
-                )
-            }
-        // (v1.15.24) A Continue-watching video must not repeat in
-        // the feed below it (the Guzarish-twice bug), and the feed
-        // itself is deduped by video id.
-        val historyIds = historyItems.mapTo(HashSet()) { videoIdOf(it.url) }
-        val feedItems = dedupeVideos(items)
-            .filter { videoIdOf(it.url) !in historyIds }
-        if (historyItems.isNotEmpty()) {
-            resultsAdapter.submitWithHeader(
-                getString(R.string.history_continue_watching),
-                historyItems,
-                feedItems
-            )
-        } else {
-            resultsAdapter.submit(feedItems)
-        }
+        // (v1.15.40) No "Continue watching" row: resume playback
+        // was removed, every video starts from the beginning.
+        resultsAdapter.submit(dedupeVideos(items))
         statusText.text = ""
         updateEmptyWatermark()
     }
@@ -2070,7 +2038,6 @@ class MainActivity : AppCompatActivity() {
             val next = currentStreams?.relatedItems?.firstOrNull()
             if (next != null) playRelatedVideo(next)
         }
-        findViewById<View>(R.id.actionSave).setOnClickListener { saveCurrentToContinue() }
         findViewById<View>(R.id.actionPopup).setOnClickListener { enterPipMode() }
         findViewById<View>(R.id.actionPlayAudio).setOnClickListener { playAsMusic() }
         findViewById<View>(R.id.actionShare).setOnClickListener { shareCurrentVideo() }
@@ -2393,38 +2360,6 @@ class MainActivity : AppCompatActivity() {
         playerView.setControllerShowTimeoutMs(CONTROLLER_TIMEOUT_MS)
     }
 
-    /** Watch history (v1.13.0, §4): writes the current position every
-     *  15 s while a video plays. Positions < 5 s and positions within
-     *  10 s of the end are dropped by WatchHistory.save (a finished
-     *  video leaves the "Continue watching" row). */
-    private fun startHistorySaving() {
-        historySaveJob?.cancel()
-        historySaveJob = lifecycleScope.launch {
-            while (isActive) {
-                delay(WatchHistory.HISTORY_SAVE_INTERVAL_MS)
-                saveWatchPosition()
-            }
-        }
-    }
-
-    private fun stopHistorySaving() {
-        historySaveJob?.cancel()
-        historySaveJob = null
-    }
-
-    private fun saveWatchPosition() {
-        val streams = currentStreams ?: return
-        if (!isVideoLoaded()) return
-        watchHistory.save(
-            pageUrl = streams.pageUrl,
-            title = streams.title,
-            uploader = streams.uploader,
-            thumbnailUrl = currentThumbnailUrl,
-            durationSeconds = streams.durationSeconds,
-            positionSeconds = playerManager.player.currentPosition / 1000
-        )
-    }
-
     /** Fullscreen player (v1.11.0, P0-2): the player fills the screen
      *  and every other control hides; BACK or the button again exits.
      *  The frame height is computed from the screen at runtime because
@@ -2557,9 +2492,6 @@ class MainActivity : AppCompatActivity() {
         hidePlayerError()
         hideEndScreen()
         hideRelatedSection()
-        // Save the position before the player is stopped (§4).
-        saveWatchPosition()
-        stopHistorySaving()
         // (v1.15.2, P0-7) playerManager is lateinit and is only built
         // lazily (prewarm / first Ready): tapping × while the first
         // video is still resolving used to crash here.
@@ -3944,35 +3876,14 @@ class MainActivity : AppCompatActivity() {
                         // New video: scroll back to title (v1.15.22).
                         (playerScrollContent as? androidx.core.widget.NestedScrollView)
                             ?.scrollTo(0, 0)
-                        // Resume (v1.13.0, §4): a saved position past
-                        // 10 s (and not near the end) seeks there with
-                        // a toast — automatic, no prompt, TV-friendly.
-                        // seekTo before the player is ready is queued
-                        // by ExoPlayer and applied on prepare.
-                        // A pending seek (rotation restore / retry,
-                        // v1.13.3) wins over the history position.
+                        // (v1.15.40) No resume: a reopened video
+                        // always starts from the beginning. Only a
+                        // pending seek (rotation restore / retry,
+                        // v1.13.3) is applied.
                         val pendingSeek = pendingSeekMs
                         pendingSeekMs = null
                         if (pendingSeek != null && pendingSeek > 0) {
                             playerManager.player.seekTo(pendingSeek)
-                        } else {
-                            val saved = watchHistory.find(state.streams.pageUrl)
-                            if (saved != null &&
-                                saved.positionSeconds >= WatchHistory.MIN_RESUME_POSITION_SECONDS &&
-                                (state.streams.durationSeconds <= 0 ||
-                                    saved.positionSeconds <
-                                    state.streams.durationSeconds - WatchHistory.END_MARGIN_SECONDS)
-                            ) {
-                                playerManager.player.seekTo(saved.positionSeconds * 1000)
-                                Toast.makeText(
-                                    this@MainActivity,
-                                    getString(
-                                        R.string.history_resumed,
-                                        formatDuration(saved.positionSeconds)
-                                    ),
-                                    Toast.LENGTH_SHORT
-                                ).show()
-                            }
                         }
                         // A restored video that was fullscreen goes back
                         // to fullscreen (v1.13.3).
@@ -3980,7 +3891,6 @@ class MainActivity : AppCompatActivity() {
                             pendingRestoreFullscreen = false
                             setFullscreen(true)
                         }
-                        startHistorySaving()
                     }
                     is VideoState.Error -> {
                         loadingBar.visibility = View.GONE
@@ -5878,8 +5788,6 @@ class MainActivity : AppCompatActivity() {
                 handedOverPositionMs = positionMs
                 handedOverPageUrl = streams.pageUrl
                 handedOverToService = true
-                saveWatchPosition()
-                stopHistorySaving()
                 playerManager.stopPlayback()
             } else {
                 playerManager.pause()
@@ -5896,8 +5804,6 @@ class MainActivity : AppCompatActivity() {
         handedOverPositionMs = positionMs
         handedOverPageUrl = streams.pageUrl
         handedOverToService = true
-        saveWatchPosition()
-        stopHistorySaving()
         playerManager.stopPlayback()
     }
 
@@ -6522,27 +6428,11 @@ class MainActivity : AppCompatActivity() {
         popup.show()
     }
 
-    /** Save action: bookmark into Continue watching (real, local). */
-    private fun saveCurrentToContinue() {
-        val streams = currentStreams ?: return
-        val position = if (::playerManager.isInitialized) {
-            playerManager.player.currentPosition / 1000
-        } else 0L
-        watchHistory.save(
-            pageUrl = streams.pageUrl, title = streams.title,
-            uploader = streams.uploader, thumbnailUrl = currentThumbnailUrl,
-            durationSeconds = streams.durationSeconds,
-            positionSeconds = position, force = true
-        )
-        Toast.makeText(this, R.string.saved_to_continue, Toast.LENGTH_SHORT).show()
-    }
-
     /** Refresh top-bar + channel row for the loaded video. */
     private fun updatePlayerChrome(streams: StreamSet) {
         // (v1.15.29) Undo the local-file chrome hiding: an online
         // video always shows its channel row and full action row.
         findViewById<View>(R.id.playerChannelRow).visibility = View.VISIBLE
-        findViewById<View>(R.id.actionSave).visibility = View.VISIBLE
         findViewById<View>(R.id.actionShare).visibility = View.VISIBLE
         findViewById<View>(R.id.actionDownload).visibility = View.VISIBLE
         if (::playerQualityLabel.isInitialized) {
@@ -6910,7 +6800,6 @@ class MainActivity : AppCompatActivity() {
                         resumePosition, wasPlaying
                     )
                     applyQualityTrackConstraints(currentQuality)
-                    if (wasPlaying) startHistorySaving()
                 }
             }
         }
@@ -6927,9 +6816,6 @@ class MainActivity : AppCompatActivity() {
         speechRecognizer?.cancel()
         speechRecognizer?.destroy()
         speechRecognizer = null
-        // Save the position before the player is paused (§4): the user
-        // may come back hours later and resume from here.
-        saveWatchPosition()
         // The player may never have been created (no video played yet).
         // In picture-in-picture the activity pauses but playback must
         // keep going (v1.13.3).

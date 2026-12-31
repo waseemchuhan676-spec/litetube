@@ -58,24 +58,6 @@ class MeActivity : AppCompatActivity() {
             }
         }
 
-        // "Clear watch history" (v1.13.0, §4): shown only while there
-        // is history to clear.
-        val watchHistory = WatchHistory(this)
-        val clearHistoryButton = findViewById<Button>(R.id.meClearHistoryButton)
-        if (watchHistory.load().isEmpty()) {
-            clearHistoryButton.visibility = View.GONE
-        } else {
-            clearHistoryButton.setOnClickListener {
-                watchHistory.clear()
-                clearHistoryButton.visibility = View.GONE
-                Toast.makeText(
-                    this,
-                    R.string.history_cleared,
-                    Toast.LENGTH_SHORT
-                ).show()
-            }
-        }
-
         // "Stop background audio" (v1.13.0, §1): shown only while the
         // service is playing.
         val stopAudioButton = findViewById<Button>(R.id.meStopAudioButton)
