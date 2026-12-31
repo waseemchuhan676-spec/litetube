@@ -4,12 +4,50 @@
          layout provides its own header row), white/light-grey background,
          near-black primary text, grey secondary text, brand-red accent.
          The old dark theme (#0B0F14 background, white text) is gone. -->
-    <style name="Theme.LiteTube" parent="Theme.AppCompat.NoActionBar">
+    <!-- Parent MUST be the Light variant (v1.15.38): the plain
+         Theme.AppCompat base is dark, so popup menus and dropdowns got
+         a black background while textColorPrimary above forced dark
+         text — unreadable black-on-black menu (user screenshot
+         31 Dec). Light base + explicit popup styles below keep every
+         menu white with dark text. -->
+    <style name="Theme.LiteTube" parent="Theme.AppCompat.Light.NoActionBar">
         <item name="android:windowBackground">@color/lt_background</item>
         <item name="android:textColorPrimary">@color/lt_text_primary</item>
         <item name="android:textColorSecondary">@color/lt_text_secondary</item>
         <item name="colorPrimary">@color/lt_red</item>
         <item name="colorPrimaryDark">@color/lt_red_dark</item>
+        <item name="colorAccent">@color/lt_red</item>
+        <item name="android:popupMenuStyle">@style/LiteTube.PopupMenu</item>
+        <item name="popupMenuStyle">@style/LiteTube.PopupMenu</item>
+        <item name="android:dropDownListViewStyle">@style/LiteTube.DropDownList</item>
+        <item name="alertDialogTheme">@style/LiteTube.AlertDialog</item>
+        <item name="android:alertDialogTheme">@style/LiteTube.AlertDialog</item>
+    </style>
+
+    <!-- Popup menus (file 3-dots, queue menu, All Files filter, home
+         row menu, player quality/subtitle/more menus): white rounded
+         background, dark readable text. -->
+    <style name="LiteTube.PopupMenu" parent="@android:style/Widget.Material.Light.PopupMenu">
+        <item name="android:popupBackground">@drawable/lt_popup_bg</item>
+        <item name="android:textAppearanceLargePopupMenu">@style/LiteTube.PopupMenuText</item>
+        <item name="android:textAppearanceSmallPopupMenu">@style/LiteTube.PopupMenuText</item>
+    </style>
+
+    <style name="LiteTube.PopupMenuText" parent="@android:style/TextAppearance.Material.Widget.PopupMenu.Large">
+        <item name="android:textColor">@color/lt_text_primary</item>
+        <item name="android:textSize">16sp</item>
+    </style>
+
+    <!-- Spinner dropdowns (Settings quality/limits, quality-sheet
+         folder): same white background and dark text. -->
+    <style name="LiteTube.DropDownList" parent="@android:style/Widget.Material.Light.ListView.DropDown">
+        <item name="android:popupBackground">@drawable/lt_popup_bg</item>
+    </style>
+
+    <style name="LiteTube.AlertDialog" parent="Theme.AppCompat.Light.Dialog.Alert">
+        <item name="android:windowBackground">@drawable/lt_popup_bg</item>
+        <item name="android:textColorPrimary">@color/lt_text_primary</item>
+        <item name="android:textColorSecondary">@color/lt_text_secondary</item>
         <item name="colorAccent">@color/lt_red</item>
     </style>
 
