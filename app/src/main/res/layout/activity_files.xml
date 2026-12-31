@@ -1,104 +1,118 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- My Files (v1.13.0, §2): Downloads / Videos / Music tabs over the
-     app's own MediaStore library. D-Pad: tabs first, then the list,
-     then the overflow button. -->
+<!-- My Files (v1.15.30 stylish): big title, pill queue button, pill
+     tab bar, active-download cards, downloaded file cards. -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:background="@color/lt_background"
     android:orientation="vertical"
     android:padding="16dp">
-
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:gravity="center_vertical"
         android:orientation="horizontal">
-
+        <ImageView
+            android:layout_width="44dp"
+            android:layout_height="44dp"
+            android:background="@drawable/lt_icon_circle_red"
+            android:contentDescription="@null"
+            android:padding="11dp"
+            android:src="@drawable/ic_download_white" />
         <TextView
             android:layout_width="0dp"
             android:layout_height="wrap_content"
+            android:layout_marginStart="12dp"
             android:layout_weight="1"
             android:text="@string/files_title"
             android:textColor="@color/lt_text_primary"
-            android:textSize="20sp"
+            android:textSize="22sp"
             android:textStyle="bold" />
-
         <Button
             android:id="@+id/filesQueueButton"
             android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
+            android:layout_height="44dp"
+            android:background="@drawable/lt_pill_outline"
             android:focusable="true"
             android:focusableInTouchMode="true"
-            android:text="@string/files_queue" />
-
+            android:minHeight="44dp"
+            android:paddingStart="16dp"
+            android:paddingEnd="16dp"
+            android:text="@string/files_queue"
+            android:textColor="@color/lt_red"
+            android:textSize="13sp"
+            android:textStyle="bold" />
         <ImageButton
             android:id="@+id/filesOverflowButton"
-            android:layout_width="40dp"
-            android:layout_height="40dp"
-            android:background="@android:color/transparent"
+            android:layout_width="44dp"
+            android:layout_height="44dp"
+            android:layout_marginStart="8dp"
+            android:background="@drawable/lt_icon_circle_grey"
             android:contentDescription="@string/files_open_system"
             android:focusable="true"
             android:focusableInTouchMode="true"
-            android:padding="8dp"
-            android:src="@android:drawable/ic_menu_more" />
-
+            android:padding="10dp"
+            android:src="@drawable/ic_more_vert" />
     </LinearLayout>
-
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="12dp"
-        android:orientation="horizontal">
-
+        android:layout_marginTop="16dp"
+        android:background="@drawable/lt_tab_bar"
+        android:elevation="2dp"
+        android:orientation="horizontal"
+        android:padding="4dp">
         <Button
             android:id="@+id/filesTabDownloads"
             android:layout_width="0dp"
-            android:layout_height="wrap_content"
+            android:layout_height="44dp"
             android:layout_weight="1"
+            android:background="@drawable/lt_tab_selected"
             android:focusable="true"
             android:focusableInTouchMode="true"
-            android:text="@string/files_tab_downloads" />
-
+            android:minHeight="44dp"
+            android:text="@string/files_tab_downloads"
+            android:textSize="13sp"
+            android:textStyle="bold" />
         <Button
             android:id="@+id/filesTabVideos"
             android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="8dp"
+            android:layout_height="44dp"
+            android:layout_marginStart="4dp"
             android:layout_weight="1"
+            android:background="@drawable/lt_tab_idle"
             android:focusable="true"
             android:focusableInTouchMode="true"
-            android:text="@string/files_tab_videos" />
-
+            android:minHeight="44dp"
+            android:text="@string/files_tab_videos"
+            android:textSize="13sp"
+            android:textStyle="bold" />
         <Button
             android:id="@+id/filesTabMusic"
             android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="8dp"
+            android:layout_height="44dp"
+            android:layout_marginStart="4dp"
             android:layout_weight="1"
+            android:background="@drawable/lt_tab_idle"
             android:focusable="true"
             android:focusableInTouchMode="true"
-            android:text="@string/files_tab_music" />
-
+            android:minHeight="44dp"
+            android:text="@string/files_tab_music"
+            android:textSize="13sp"
+            android:textStyle="bold" />
     </LinearLayout>
-
-    <!-- Active downloads (v1.15.29): queue rows with live progress
-         + speed, above the finished files. Hidden when idle. -->
     <ScrollView
         android:id="@+id/filesActiveScroll"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="12dp"
+        android:layout_marginTop="14dp"
         android:visibility="gone">
-
         <LinearLayout
             android:id="@+id/filesActiveDownloads"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:orientation="vertical" />
-
     </ScrollView>
-
     <TextView
         android:id="@+id/filesEmptyText"
         android:layout_width="match_parent"
@@ -109,12 +123,12 @@
         android:textColor="@color/lt_text_secondary"
         android:textSize="16sp"
         android:visibility="gone" />
-
     <androidx.recyclerview.widget.RecyclerView
         android:id="@+id/filesList"
         android:layout_width="match_parent"
         android:layout_height="0dp"
-        android:layout_marginTop="8dp"
-        android:layout_weight="1" />
-
+        android:layout_marginTop="6dp"
+        android:layout_weight="1"
+        android:clipToPadding="false"
+        android:paddingTop="8dp" />
 </LinearLayout>

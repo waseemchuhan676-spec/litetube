@@ -1,42 +1,32 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!--
-  ME tab screen (v1.15.27): app name + version and the real Me
-  actions (Settings / check updates / website / clear history /
-  stop background audio). Same light theme + D-Pad rules as
-  activity_settings: only actionable controls are focusable, the
-  ScrollView keeps everything reachable on a small TV.
--->
+<!-- ME tab (v1.15.30 stylish): gradient profile header with logo,
+     icon menu cards. Same actions/ids as before. -->
 <ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:background="@color/lt_background"
     android:fillViewport="true">
-
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="vertical"
         android:padding="16dp">
-
-        <!-- Top row: back + title -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:gravity="center_vertical"
             android:orientation="horizontal">
-
             <ImageButton
                 android:id="@+id/meBack"
                 android:layout_width="48dp"
                 android:layout_height="48dp"
-                android:background="@drawable/focus_border"
+                android:background="@drawable/lt_icon_circle_grey"
                 android:contentDescription="@string/settings_back_desc"
                 android:focusable="true"
-                android:nextFocusDown="@id/meSettingsButton"
+                android:nextFocusDown="@+id/meSettingsButton"
                 android:padding="12dp"
                 android:src="@drawable/ic_arrow_back"
                 android:tint="@color/lt_text_primary" />
-
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
@@ -44,111 +34,159 @@
                 android:focusable="false"
                 android:text="@string/me_title"
                 android:textColor="@color/lt_text_primary"
-                android:textSize="20sp"
+                android:textSize="22sp"
                 android:textStyle="bold" />
         </LinearLayout>
-
-        <!-- App + version -->
-        <TextView
+        <!-- Profile header -->
+        <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="24dp"
-            android:focusable="false"
-            android:text="@string/app_name"
-            android:textColor="@color/lt_text_primary"
-            android:textSize="22sp"
-            android:textStyle="bold" />
-
-        <TextView
-            android:id="@+id/meVersion"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="4dp"
-            android:focusable="false"
-            android:textColor="@color/lt_text_secondary"
-            android:textSize="15sp" />
-
+            android:layout_marginTop="18dp"
+            android:background="@drawable/lt_profile_header"
+            android:elevation="4dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:padding="20dp">
+            <ImageView
+                android:layout_width="72dp"
+                android:layout_height="52dp"
+                android:contentDescription="@null"
+                android:src="@drawable/ic_littletube_logo" />
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="16dp"
+                android:layout_weight="1"
+                android:orientation="vertical">
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:focusable="false"
+                    android:text="@string/app_name"
+                    android:textColor="@color/lt_surface"
+                    android:textSize="24sp"
+                    android:textStyle="bold" />
+                <TextView
+                    android:id="@+id/meVersion"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="3dp"
+                    android:focusable="false"
+                    android:textColor="#E8E8E8"
+                    android:textSize="14sp" />
+            </LinearLayout>
+        </LinearLayout>
         <Button
             android:id="@+id/meSettingsButton"
             android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="24dp"
-            android:background="@drawable/focus_border"
+            android:layout_height="60dp"
+            android:layout_marginTop="18dp"
+            android:background="@drawable/lt_card"
+            android:drawableStart="@drawable/ic_settings"
+            android:drawablePadding="14dp"
+            android:elevation="2dp"
             android:focusable="true"
             android:focusableInTouchMode="true"
-            android:nextFocusDown="@id/meCheckUpdatesButton"
-            android:nextFocusUp="@id/meBack"
-            android:padding="14dp"
+            android:gravity="start|center_vertical"
+            android:minHeight="60dp"
+            android:nextFocusDown="@+id/meCheckUpdatesButton"
+            android:nextFocusUp="@+id/meBack"
+            android:paddingStart="18dp"
+            android:paddingEnd="18dp"
             android:text="@string/me_settings"
-            android:textColor="@color/lt_red"
-            android:textSize="15sp" />
-
+            android:textColor="@color/lt_text_primary"
+            android:textSize="16sp"
+            android:textStyle="bold" />
         <Button
             android:id="@+id/meCheckUpdatesButton"
             android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:background="@drawable/focus_border"
+            android:layout_height="60dp"
+            android:layout_marginTop="10dp"
+            android:background="@drawable/lt_card"
+            android:drawableStart="@drawable/ic_refresh"
+            android:drawablePadding="14dp"
+            android:elevation="2dp"
             android:focusable="true"
             android:focusableInTouchMode="true"
-            android:nextFocusDown="@id/meVisitSiteButton"
-            android:nextFocusUp="@id/meSettingsButton"
-            android:padding="14dp"
+            android:gravity="start|center_vertical"
+            android:minHeight="60dp"
+            android:nextFocusDown="@+id/meVisitSiteButton"
+            android:nextFocusUp="@+id/meSettingsButton"
+            android:paddingStart="18dp"
+            android:paddingEnd="18dp"
             android:text="@string/me_check_updates"
-            android:textColor="@color/lt_red"
-            android:textSize="15sp" />
-
+            android:textColor="@color/lt_text_primary"
+            android:textSize="16sp"
+            android:textStyle="bold" />
         <TextView
             android:id="@+id/meCheckStatus"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="4dp"
+            android:layout_marginTop="6dp"
             android:focusable="false"
             android:textColor="@color/lt_text_secondary"
             android:textSize="14sp" />
-
         <Button
             android:id="@+id/meVisitSiteButton"
             android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:background="@drawable/focus_border"
+            android:layout_height="60dp"
+            android:layout_marginTop="10dp"
+            android:background="@drawable/lt_card"
+            android:drawableStart="@drawable/ic_globe"
+            android:drawablePadding="14dp"
+            android:elevation="2dp"
             android:focusable="true"
             android:focusableInTouchMode="true"
-            android:nextFocusDown="@id/meClearHistoryButton"
-            android:nextFocusUp="@id/meCheckUpdatesButton"
-            android:padding="14dp"
+            android:gravity="start|center_vertical"
+            android:minHeight="60dp"
+            android:nextFocusDown="@+id/meClearHistoryButton"
+            android:nextFocusUp="@+id/meCheckUpdatesButton"
+            android:paddingStart="18dp"
+            android:paddingEnd="18dp"
             android:text="@string/me_visit_site"
-            android:textColor="@color/lt_red"
-            android:textSize="15sp" />
-
+            android:textColor="@color/lt_text_primary"
+            android:textSize="16sp"
+            android:textStyle="bold" />
         <Button
             android:id="@+id/meClearHistoryButton"
             android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:background="@drawable/focus_border"
+            android:layout_height="60dp"
+            android:layout_marginTop="10dp"
+            android:background="@drawable/lt_card"
+            android:drawableStart="@drawable/ic_history"
+            android:drawablePadding="14dp"
+            android:elevation="2dp"
             android:focusable="true"
             android:focusableInTouchMode="true"
-            android:nextFocusDown="@id/meStopAudioButton"
-            android:nextFocusUp="@id/meVisitSiteButton"
-            android:padding="14dp"
+            android:gravity="start|center_vertical"
+            android:minHeight="60dp"
+            android:nextFocusDown="@+id/meStopAudioButton"
+            android:nextFocusUp="@+id/meVisitSiteButton"
+            android:paddingStart="18dp"
+            android:paddingEnd="18dp"
             android:text="@string/history_clear"
-            android:textColor="@color/lt_red"
-            android:textSize="15sp" />
-
+            android:textColor="@color/lt_text_primary"
+            android:textSize="16sp"
+            android:textStyle="bold" />
         <Button
             android:id="@+id/meStopAudioButton"
             android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:background="@drawable/focus_border"
+            android:layout_height="60dp"
+            android:layout_marginTop="10dp"
+            android:background="@drawable/lt_card"
+            android:drawableStart="@drawable/ic_headphones_dark"
+            android:drawablePadding="14dp"
+            android:elevation="2dp"
             android:focusable="true"
             android:focusableInTouchMode="true"
-            android:nextFocusUp="@id/meClearHistoryButton"
-            android:padding="14dp"
+            android:gravity="start|center_vertical"
+            android:minHeight="60dp"
+            android:nextFocusUp="@+id/meClearHistoryButton"
+            android:paddingStart="18dp"
+            android:paddingEnd="18dp"
             android:text="@string/stop_background_audio"
-            android:textColor="@color/lt_red"
-            android:textSize="15sp" />
+            android:textColor="@color/lt_text_primary"
+            android:textSize="16sp"
+            android:textStyle="bold" />
     </LinearLayout>
 </ScrollView>

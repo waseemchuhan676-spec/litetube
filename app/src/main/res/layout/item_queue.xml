@@ -1,63 +1,92 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- One queue item (v1.13.0, §5): title, status line (incl. % while
-     downloading, reason while failed), Pause/Resume + Remove. -->
+<!-- One queue item (v1.15.30 stylish card): icon, title, big percent,
+     status with speed, red progress bar, pill Pause/Resume + Remove. -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
+    android:layout_marginBottom="10dp"
+    android:background="@drawable/lt_card"
+    android:elevation="2dp"
     android:orientation="vertical"
-    android:paddingBottom="8dp"
-    android:paddingTop="8dp">
-
-    <TextView
-        android:id="@+id/queueTitle"
+    android:padding="14dp">
+    <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:ellipsize="end"
-        android:maxLines="2"
-        android:textColor="@color/lt_text_primary"
-        android:textSize="15sp" />
-
-    <TextView
-        android:id="@+id/queueStatus"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="2dp"
-        android:textColor="@color/lt_text_secondary"
-        android:textSize="13sp" />
-
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+        <ImageView
+            android:layout_width="44dp"
+            android:layout_height="44dp"
+            android:background="@drawable/lt_icon_circle_red"
+            android:contentDescription="@null"
+            android:padding="11dp"
+            android:src="@drawable/ic_download_white" />
+        <TextView
+            android:id="@+id/queueTitle"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="12dp"
+            android:layout_weight="1"
+            android:ellipsize="end"
+            android:maxLines="2"
+            android:textColor="@color/lt_text_primary"
+            android:textSize="15sp"
+            android:textStyle="bold" />
+        <TextView
+            android:id="@+id/queuePercent"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="8dp"
+            android:textColor="@color/lt_red"
+            android:textSize="20sp"
+            android:textStyle="bold" />
+    </LinearLayout>
     <ProgressBar
         android:id="@+id/queueProgress"
         style="?android:attr/progressBarStyleHorizontal"
         android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="4dp"
+        android:layout_height="8dp"
+        android:layout_marginTop="12dp"
         android:max="100"
+        android:progressDrawable="@drawable/lt_progress"
         android:visibility="gone" />
-
+    <TextView
+        android:id="@+id/queueStatus"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:textColor="@color/lt_text_secondary"
+        android:textSize="13sp" />
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="4dp"
+        android:layout_marginTop="10dp"
         android:orientation="horizontal">
-
         <Button
             android:id="@+id/queueActionButton"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
+            android:layout_width="0dp"
+            android:layout_height="44dp"
+            android:layout_weight="1"
+            android:background="@drawable/lt_pill_red"
             android:focusable="true"
             android:focusableInTouchMode="true"
-            android:minHeight="36dp" />
-
+            android:minHeight="44dp"
+            android:textColor="@color/lt_surface"
+            android:textSize="14sp"
+            android:textStyle="bold" />
         <Button
             android:id="@+id/queueRemoveButton"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="8dp"
+            android:layout_width="0dp"
+            android:layout_height="44dp"
+            android:layout_marginStart="10dp"
+            android:layout_weight="1"
+            android:background="@drawable/lt_pill_outline"
             android:focusable="true"
             android:focusableInTouchMode="true"
-            android:minHeight="36dp"
-            android:text="@string/queue_remove" />
-
+            android:minHeight="44dp"
+            android:text="@string/queue_remove"
+            android:textColor="@color/lt_text_primary"
+            android:textSize="14sp"
+            android:textStyle="bold" />
     </LinearLayout>
-
 </LinearLayout>

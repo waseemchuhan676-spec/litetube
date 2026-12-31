@@ -85,7 +85,7 @@ class FilesActivity : AppCompatActivity() {
     private val activeRefreshRunnable = object : Runnable {
         override fun run() {
             refreshActiveDownloads()
-            queueRefreshHandler.postDelayed(this, 2000)
+            queueRefreshHandler.postDelayed(this, 1000)
         }
     }
     private val queueRefreshHandler = Handler(Looper.getMainLooper())
@@ -142,7 +142,7 @@ class FilesActivity : AppCompatActivity() {
         loadFiles()
         refreshActiveDownloads()
         queueRefreshHandler.removeCallbacks(activeRefreshRunnable)
-        queueRefreshHandler.postDelayed(activeRefreshRunnable, 2000)
+        queueRefreshHandler.postDelayed(activeRefreshRunnable, 1000)
     }
 
     override fun onPause() {
@@ -158,9 +158,8 @@ class FilesActivity : AppCompatActivity() {
     }
 
     private fun updateTabButtons() {
-        val selectedBg = ContextCompat.getColor(this, R.color.lt_red)
+        // (v1.15.30) Pill tab bar: red gradient selected, clear idle.
         val selectedText = ContextCompat.getColor(this, R.color.lt_surface)
-        val idleBg = ContextCompat.getColor(this, R.color.lt_pill_grey)
         val idleText = ContextCompat.getColor(this, R.color.lt_text_primary)
         val tabs = listOf(
             tabDownloads to Tab.DOWNLOADS,
@@ -169,7 +168,9 @@ class FilesActivity : AppCompatActivity() {
         )
         for ((button, tab) in tabs) {
             val selected = tab == currentTab
-            button.setBackgroundColor(if (selected) selectedBg else idleBg)
+            button.setBackgroundResource(
+                if (selected) R.drawable.lt_tab_selected else R.drawable.lt_tab_idle
+            )
             button.setTextColor(if (selected) selectedText else idleText)
         }
     }
@@ -208,10 +209,10 @@ class FilesActivity : AppCompatActivity() {
         activeContainer.removeAllViews()
         activeContainer.addView(TextView(this).apply {
             text = getString(R.string.files_active_downloads)
-            textSize = 15f
+            textSize = 16f
             setTypeface(typeface, android.graphics.Typeface.BOLD)
             setTextColor(ContextCompat.getColor(this@FilesActivity, R.color.lt_text_primary))
-            setPadding(0, 0, 0, 4)
+            setPadding(4, 0, 0, 10)
         })
         for (item in items) {
             activeContainer.addView(
@@ -539,6 +540,15 @@ class FilesActivity : AppCompatActivity() {
         val removeButton = row.findViewById<Button>(R.id.queueRemoveButton)
         titleView.text = item.title
         statusView.text = queueStatusText(item)
+        // (v1.15.30) Big percent on the card; blank when no total.
+        val percentView = row.findViewById<TextView>(R.id.queuePercent)
+        percentView.text = if (
+            item.status == QueueStatus.DOWNLOADING && item.totalBytes > 0
+        ) {
+            "${(item.bytesDownloaded * 100 / item.totalBytes).toInt().coerceIn(0, 100)}%"
+        } else {
+            ""
+        }
         if (item.status == QueueStatus.DOWNLOADING && item.totalBytes > 0) {
             progressBar.visibility = View.VISIBLE
             progressBar.progress =
@@ -644,6 +654,8 @@ class FilesActivity : AppCompatActivity() {
             val title: TextView = view.findViewById(R.id.fileTitle)
             val meta: TextView = view.findViewById(R.id.fileMeta)
             val menuButton: ImageButton = view.findViewById(R.id.fileMenuButton)
+            val thumbIcon: android.widget.ImageView =
+                view.findViewById(R.id.fileThumbIcon)
         }
 
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): FileViewHolder {
@@ -659,6 +671,15 @@ class FilesActivity : AppCompatActivity() {
             val date = DateFormat.getDateInstance(DateFormat.MEDIUM)
                 .format(Date(file.dateAddedSeconds * 1000))
             holder.meta.text = "$size • $date"
+            // (v1.15.30) Thumbnail box: navy + play for video,
+            // red/orange + music note for audio.
+            if (file.isAudio) {
+                holder.thumbIcon.setBackgroundResource(R.drawable.lt_thumb_audio)
+                holder.thumbIcon.setImageResource(R.drawable.ic_music_note)
+            } else {
+                holder.thumbIcon.setBackgroundResource(R.drawable.lt_thumb_video)
+                holder.thumbIcon.setImageResource(R.drawable.ic_play_white)
+            }
             holder.itemView.setOnClickListener { onPlay(file) }
             holder.menuButton.setOnClickListener { onMenu(file, it) }
         }

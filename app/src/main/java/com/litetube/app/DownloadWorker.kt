@@ -285,12 +285,15 @@ class DownloadWorker(
             { downloaded, total ->
                 val now = System.currentTimeMillis()
                 val fivePercent = if (total > 0) total / 20 else Long.MAX_VALUE
+                // (v1.15.30) 1 s cadence so the speed reading
+                // appears quickly and tracks the network; the
+                // screenshot's 0 B/s was the first sample only.
                 if (downloaded - lastPersistedBytes >= fivePercent ||
-                    now - lastPersistedAt >= 2000
+                    now - lastPersistedAt >= 1000
                 ) {
                     lastPersistedBytes = downloaded
                     lastPersistedAt = now
-                    if (speedPrevBytes >= 0 && now - speedPrevAt >= 1000) {
+                    if (speedPrevBytes >= 0 && now - speedPrevAt >= 500) {
                         val instant = ((downloaded - speedPrevBytes) * 1000 /
                             (now - speedPrevAt)).coerceAtLeast(0)
                         speedEma = if (speedEma == 0L) instant

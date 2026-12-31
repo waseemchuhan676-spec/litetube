@@ -1,23 +1,31 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- One downloaded file (v1.13.0, §2): name, size + date, ⋮ menu with
-     Play / Play as Music / Rename / Delete / Share. -->
+<!-- One downloaded file (v1.15.30 stylish card): thumbnail box with
+     play/music icon, name, size + date, menu. -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
-    android:background="@color/lt_surface"
+    android:layout_marginBottom="10dp"
+    android:background="@drawable/lt_card"
+    android:elevation="2dp"
+    android:focusable="true"
     android:gravity="center_vertical"
     android:orientation="horizontal"
-    android:paddingBottom="12dp"
-    android:paddingLeft="12dp"
-    android:paddingRight="4dp"
-    android:paddingTop="12dp">
-
+    android:padding="12dp">
+    <ImageView
+        android:id="@+id/fileThumbIcon"
+        android:layout_width="76dp"
+        android:layout_height="56dp"
+        android:background="@drawable/lt_thumb_video"
+        android:contentDescription="@null"
+        android:padding="16dp"
+        android:scaleType="centerInside"
+        android:src="@drawable/ic_play_white" />
     <LinearLayout
         android:layout_width="0dp"
         android:layout_height="wrap_content"
+        android:layout_marginStart="12dp"
         android:layout_weight="1"
         android:orientation="vertical">
-
         <TextView
             android:id="@+id/fileTitle"
             android:layout_width="match_parent"
@@ -25,27 +33,24 @@
             android:ellipsize="end"
             android:maxLines="2"
             android:textColor="@color/lt_text_primary"
-            android:textSize="15sp" />
-
+            android:textSize="15sp"
+            android:textStyle="bold" />
         <TextView
             android:id="@+id/fileMeta"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="2dp"
+            android:layout_marginTop="4dp"
             android:textColor="@color/lt_text_secondary"
             android:textSize="13sp" />
-
     </LinearLayout>
-
     <ImageButton
         android:id="@+id/fileMenuButton"
-        android:layout_width="40dp"
-        android:layout_height="40dp"
-        android:background="@android:color/transparent"
+        android:layout_width="44dp"
+        android:layout_height="44dp"
+        android:background="@drawable/lt_icon_circle_grey"
         android:contentDescription="@string/files_share"
         android:focusable="true"
         android:focusableInTouchMode="true"
-        android:padding="8dp"
-        android:src="@android:drawable/ic_menu_more" />
-
+        android:padding="10dp"
+        android:src="@drawable/ic_more_vert" />
 </LinearLayout>
