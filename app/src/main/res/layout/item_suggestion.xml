@@ -5,7 +5,6 @@
     android:layout_height="wrap_content"
     android:background="@drawable/focus_border"
     android:focusable="true"
-    android:focusableInTouchMode="true"
     android:orientation="vertical"
     android:padding="12dp">
 

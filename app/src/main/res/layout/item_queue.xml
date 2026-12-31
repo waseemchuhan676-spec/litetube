@@ -109,7 +109,6 @@
         android:background="?android:attr/selectableItemBackgroundBorderless"
         android:contentDescription="@string/files_queue"
         android:focusable="true"
-        android:focusableInTouchMode="true"
         android:padding="10dp"
         android:src="@drawable/ic_more_vert" />
 </LinearLayout>
