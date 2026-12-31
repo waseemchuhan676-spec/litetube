@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Animated splash background (v1.15.31): deep navy to red-tinted
+     gradient, clearly different from the old flat navy splash. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <gradient
+        android:angle="270"
+        android:startColor="#0A1628"
+        android:centerColor="#12294D"
+        android:endColor="#3D0A14"
+        android:type="linear" />
+</shape>

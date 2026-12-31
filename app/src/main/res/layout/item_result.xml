@@ -49,6 +49,25 @@
             android:padding="11dp"
             android:src="@drawable/ic_play_white" />
 
+        <!-- Views badge, bottom-left (v1.15.34, user screenshot:
+             "18M views"). Hidden when unknown. -->
+        <TextView
+            android:id="@+id/resultViewsBadge"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="bottom|start"
+            android:layout_margin="8dp"
+            android:background="@drawable/duration_badge_bg"
+            android:focusable="false"
+            android:paddingLeft="6dp"
+            android:paddingTop="2dp"
+            android:paddingRight="6dp"
+            android:paddingBottom="2dp"
+            android:textColor="@android:color/white"
+            android:textSize="12sp"
+            android:textStyle="bold"
+            android:visibility="gone" />
+
         <!-- Duration badge, bottom-right. Hidden when unknown. -->
         <TextView
             android:id="@+id/resultDurationBadge"

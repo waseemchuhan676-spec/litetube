@@ -112,7 +112,6 @@
                 android:layout_height="match_parent"
                 android:clipToPadding="false"
                 android:focusable="true"
-                android:focusableInTouchMode="true"
                 android:nextFocusDown="@+id/bottomHome"
                 android:nextFocusUp="@+id/shortcutYouTube"
                 android:paddingBottom="96dp" />
@@ -176,7 +175,6 @@
                     android:drawablePadding="6dp"
                     android:clickable="true"
                     android:focusable="true"
-                    android:focusableInTouchMode="true"
                     android:nextFocusDown="@+id/shortcutYouTube"
                     android:paddingBottom="8dp"
                     android:paddingLeft="16dp"
@@ -193,7 +191,6 @@
                     android:background="@drawable/chip_unselected"
                     android:clickable="true"
                     android:focusable="true"
-                    android:focusableInTouchMode="true"
                     android:nextFocusDown="@+id/shortcutYouTube"
                     android:paddingBottom="8dp"
                     android:paddingLeft="16dp"
@@ -210,7 +207,6 @@
                     android:background="@drawable/chip_unselected"
                     android:clickable="true"
                     android:focusable="true"
-                    android:focusableInTouchMode="true"
                     android:nextFocusDown="@+id/shortcutYouTube"
                     android:paddingBottom="8dp"
                     android:paddingLeft="16dp"
@@ -228,7 +224,6 @@
                     android:background="@drawable/chip_unselected"
                     android:clickable="true"
                     android:focusable="true"
-                    android:focusableInTouchMode="true"
                     android:nextFocusDown="@+id/shortcutYouTube"
                     android:paddingBottom="8dp"
                     android:paddingLeft="16dp"
@@ -246,7 +241,6 @@
                     android:background="@drawable/chip_unselected"
                     android:clickable="true"
                     android:focusable="true"
-                    android:focusableInTouchMode="true"
                     android:nextFocusDown="@+id/shortcutYouTube"
                     android:paddingBottom="8dp"
                     android:paddingLeft="16dp"
@@ -262,7 +256,6 @@
                     android:background="@drawable/chip_unselected"
                     android:clickable="true"
                     android:focusable="true"
-                    android:focusableInTouchMode="true"
                     android:nextFocusDown="@+id/shortcutYouTube"
                     android:paddingBottom="8dp"
                     android:paddingLeft="16dp"
@@ -280,7 +273,6 @@
                     android:background="@drawable/chip_unselected"
                     android:clickable="true"
                     android:focusable="true"
-                    android:focusableInTouchMode="true"
                     android:nextFocusDown="@+id/shortcutYouTube"
                     android:paddingBottom="8dp"
                     android:paddingLeft="16dp"
@@ -325,7 +317,6 @@
                 android:background="@drawable/shortcut_bg"
                 android:clickable="true"
                 android:focusable="true"
-                android:focusableInTouchMode="true"
                 android:gravity="center_horizontal"
                 android:nextFocusDown="@+id/resultsList"
                 android:nextFocusUp="@+id/chipAll"
@@ -359,7 +350,6 @@
                 android:background="@drawable/shortcut_bg"
                 android:clickable="true"
                 android:focusable="true"
-                android:focusableInTouchMode="true"
                 android:gravity="center_horizontal"
                 android:nextFocusDown="@+id/resultsList"
                 android:nextFocusUp="@+id/chipAll"
@@ -393,7 +383,6 @@
                 android:background="@drawable/shortcut_bg"
                 android:clickable="true"
                 android:focusable="true"
-                android:focusableInTouchMode="true"
                 android:gravity="center_horizontal"
                 android:nextFocusDown="@+id/resultsList"
                 android:nextFocusUp="@+id/chipAll"
@@ -427,7 +416,6 @@
                 android:background="@drawable/shortcut_bg"
                 android:clickable="true"
                 android:focusable="true"
-                android:focusableInTouchMode="true"
                 android:gravity="center_horizontal"
                 android:nextFocusDown="@+id/resultsList"
                 android:nextFocusUp="@+id/chipAll"
@@ -461,7 +449,6 @@
                 android:background="@drawable/shortcut_bg"
                 android:clickable="true"
                 android:focusable="true"
-                android:focusableInTouchMode="true"
                 android:gravity="center_horizontal"
                 android:nextFocusDown="@+id/resultsList"
                 android:nextFocusUp="@+id/chipAll"
@@ -520,7 +507,6 @@
                 android:drawableStart="@drawable/ic_search"
                 android:drawablePadding="8dp"
                 android:focusable="true"
-                android:focusableInTouchMode="true"
                 android:hint="@string/search_hint"
                 android:imeOptions="actionSearch"
                 android:inputType="textUri"
@@ -544,7 +530,6 @@
                 android:background="@drawable/icon_button_bg"
                 android:contentDescription="@string/voice_search"
                 android:focusable="true"
-                android:focusableInTouchMode="true"
                 android:nextFocusDown="@+id/chipAll"
                 android:nextFocusLeft="@+id/searchInput"
                 android:nextFocusRight="@+id/downloadsButton"
@@ -562,7 +547,6 @@
                 android:background="@drawable/icon_button_bg"
                 android:contentDescription="@string/settings_title"
                 android:focusable="true"
-                android:focusableInTouchMode="true"
                 android:nextFocusDown="@+id/chipAll"
                 android:nextFocusLeft="@+id/voiceButton"
                 android:nextFocusUp="@+id/searchInput"
@@ -582,7 +566,6 @@
                     android:background="@drawable/icon_button_bg"
                     android:contentDescription="@string/downloads_title"
                     android:focusable="true"
-                    android:focusableInTouchMode="true"
                     android:nextFocusDown="@+id/chipShorts"
                     android:nextFocusLeft="@+id/settingsButton"
                     android:padding="12dp"
@@ -631,7 +614,6 @@
                 android:background="@drawable/focus_border"
                 android:clickable="true"
                 android:focusable="true"
-                android:focusableInTouchMode="true"
                 android:nextFocusDown="@+id/suggestionsList"
                 android:nextFocusUp="@+id/searchInput"
                 android:padding="6dp"
@@ -646,7 +628,6 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:focusable="true"
-            android:focusableInTouchMode="true"
             android:nextFocusDown="@+id/chipAll"
             android:nextFocusUp="@+id/searchInput"
             android:visibility="gone" />
@@ -765,7 +746,6 @@
                                 android:layout_height="wrap_content"
                                 android:layout_marginTop="12dp"
                                 android:focusable="true"
-                                android:focusableInTouchMode="true"
                                 android:text="@string/player_retry" />
 
                             <!-- Copy diagnostics (v1.15.10): copies the
@@ -778,7 +758,6 @@
                                 android:layout_height="wrap_content"
                                 android:layout_marginTop="8dp"
                                 android:focusable="true"
-                                android:focusableInTouchMode="true"
                                 android:text="@string/player_copy_diagnostics" />
                         </LinearLayout>
                     </ScrollView>
@@ -840,7 +819,6 @@
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:focusable="true"
-                            android:focusableInTouchMode="true"
                             android:text="@string/player_up_next_play_now" />
 
                         <Button
@@ -849,7 +827,6 @@
                             android:layout_height="wrap_content"
                             android:layout_marginStart="12dp"
                             android:focusable="true"
-                            android:focusableInTouchMode="true"
                             android:text="@string/player_up_next_cancel" />
                     </LinearLayout>
                 </LinearLayout>
@@ -883,7 +860,6 @@
                     android:background="@drawable/seek_feedback_bg"
                     android:contentDescription="@string/player_close"
                     android:focusable="true"
-                    android:focusableInTouchMode="true"
                     android:nextFocusDown="@+id/exo_pause"
                     android:padding="8dp"
                     android:src="@drawable/ic_close"
@@ -974,24 +950,12 @@
                     </LinearLayout>
 
                     <!-- Action row (v1.15.26, VidMate simple): icon over
-                         label, five equal columns, Download red. -->
+                         label, four equal columns, Download red. -->
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="8dp"
                         android:orientation="horizontal">
-                        <LinearLayout android:id="@+id/actionSave"
-                            android:layout_width="0dp" android:layout_height="wrap_content"
-                            android:layout_weight="1" android:clickable="true"
-                            android:focusable="true" android:gravity="center_horizontal"
-                            android:orientation="vertical" android:paddingTop="6dp" android:paddingBottom="6dp">
-                            <ImageView android:layout_width="26dp" android:layout_height="26dp"
-                                android:focusable="false" android:src="@drawable/ic_save_plus" />
-                            <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
-                                android:layout_marginTop="4dp" android:focusable="false"
-                                android:singleLine="true" android:text="@string/action_save"
-                                android:textColor="@color/lt_text_primary" android:textSize="12sp" />
-                        </LinearLayout>
                         <LinearLayout android:id="@+id/actionPopup"
                             android:layout_width="0dp" android:layout_height="wrap_content"
                             android:layout_weight="1" android:clickable="true"
@@ -1064,7 +1028,6 @@
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:focusable="true"
-                        android:focusableInTouchMode="true"
                         android:nestedScrollingEnabled="false"
                         android:visibility="gone" />
                 </LinearLayout>
@@ -1103,7 +1066,6 @@
             android:background="@drawable/tab_bg"
             android:clickable="true"
             android:focusable="true"
-            android:focusableInTouchMode="true"
             android:gravity="center_horizontal"
             android:nextFocusUp="@+id/playerDownloadButton"
             android:orientation="vertical"
@@ -1139,7 +1101,6 @@
             android:background="@drawable/tab_bg"
             android:clickable="true"
             android:focusable="true"
-            android:focusableInTouchMode="true"
             android:gravity="center_horizontal"
             android:nextFocusUp="@+id/playerDownloadButton"
             android:orientation="vertical"
@@ -1175,7 +1136,6 @@
             android:background="@drawable/tab_bg"
             android:clickable="true"
             android:focusable="true"
-            android:focusableInTouchMode="true"
             android:gravity="center_horizontal"
             android:nextFocusUp="@+id/playerDownloadButton"
             android:orientation="vertical"
@@ -1211,7 +1171,6 @@
             android:background="@drawable/tab_bg"
             android:clickable="true"
             android:focusable="true"
-            android:focusableInTouchMode="true"
             android:gravity="center_horizontal"
             android:nextFocusUp="@+id/playerDownloadButton"
             android:orientation="vertical"
@@ -1247,7 +1206,6 @@
             android:background="@drawable/tab_bg"
             android:clickable="true"
             android:focusable="true"
-            android:focusableInTouchMode="true"
             android:gravity="center_horizontal"
             android:nextFocusUp="@+id/playerDownloadButton"
             android:orientation="vertical"

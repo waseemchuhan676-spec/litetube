@@ -253,14 +253,9 @@ class MainActivity : AppCompatActivity() {
     /** Last home feed on disk (v1.13.2, Issue 1): shown instantly on
      *  launch while the fresh feed loads in the background. */
     private lateinit var homeFeedCache: HomeFeedCache
-    /** Watch history (v1.13.0, §4): SharedPreferences, same pattern
-     *  as SearchHistory. */
-    private lateinit var watchHistory: WatchHistory
-    /** Thumbnail of the currently loaded video, for the history entry
-     *  (feed cards carry one; a pasted link has none). */
+    /** Thumbnail of the currently loaded video (feed cards carry
+     *  one; a pasted link has none). */
     private var currentThumbnailUrl = ""
-    /** Periodic position save while a video plays (15 s, §4). */
-    private var historySaveJob: Job? = null
     /** What the current single download is, so the Done observer can
      *  record it in the local download index (v1.13.0, §2). */
     private var pendingDownloadTitle = ""
@@ -275,6 +270,11 @@ class MainActivity : AppCompatActivity() {
     private lateinit var chipIndianPop: TextView
     private lateinit var chipComedy: TextView
     private lateinit var downloadsBadge: TextView
+    /** (v1.15.29) Badge/completion poll while resumed: single
+     *  downloads run in the queue worker now, so the badge must
+     *  fall and the Done toast must fire without a screen change. */
+    private var downloadsPollJob: kotlinx.coroutines.Job? = null
+    private var lastQueueStatuses: Map<String, QueueStatus> = emptyMap()
     private lateinit var playerAutoplayToggle: androidx.appcompat.widget.SwitchCompat
     private lateinit var playerCcButton: TextView
     private lateinit var playerQualityLabel: TextView
@@ -609,6 +609,19 @@ class MainActivity : AppCompatActivity() {
                 (error.cause?.javaClass?.simpleName ?: "") +
                     (causeMsg?.let { ": $it" } ?: "")
             )
+            // (v1.15.29) A local file (My Files) has no online
+            // recovery: SABR, re-resolve and the 360p/merged
+            // downgrades all need stream URLs this file does not
+            // have. Show the overlay at once; Retry replays the
+            // same content:// URI through the local data source.
+            if (currentIsLocalFile) {
+                trail("local>overlay")
+                showPlayerError(
+                    getString(R.string.player_error_playback),
+                    playerErrorDetail(error)
+                )
+                return
+            }
             // (v1.14.0) SABR session errors FIRST, before the URL
             // fallbacks: a SABR source has no URL, so every lookup
             // below returns null and the once-per-video URL flags
@@ -1125,9 +1138,6 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_RESTORE_THUMBNAIL = "restore_thumbnail"
         private const val KEY_RESTORE_POSITION_MS = "restore_position_ms"
         private const val KEY_RESTORE_FULLSCREEN = "restore_fullscreen"
-        /** "Continue watching" cards at the top of the home feed
-         *  (v1.13.0, §4); the row is omitted when history is empty. */
-        private const val MAX_CONTINUE_WATCHING = 5
         /** Rows from the end that trigger load-more (v1.15.24). */
         private const val LOAD_MORE_THRESHOLD = 6
         /** Intent extras FilesActivity sends when a local file is
@@ -1229,7 +1239,10 @@ class MainActivity : AppCompatActivity() {
         audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         downloader = GalleryDownloader(this, okHttpClient)
         searchHistory = SearchHistory(this)
-        watchHistory = WatchHistory(this)
+        // (v1.15.40) Resume playback removed by user order: purge
+        // any positions saved by older versions so no video ever
+        // resumes after this update.
+        WatchHistory.clearSavedPositions(this)
         homeFeedCache = HomeFeedCache(this)
         settings = AppSettings(this)
         // One shared thumbnail loader (one 4 MB cache) for both lists.
@@ -1335,7 +1348,8 @@ class MainActivity : AppCompatActivity() {
         // VidMate-style scroll hide (v1.8.0): scrolling the home feed
         // down hides the search row, the category chips and the social
         // shortcuts so the videos get the full screen; scrolling up
-        // brings them back. The bottom nav stays visible.
+        // brings them back. (v1.15.34) The bottom nav hides and
+        // returns with them.
         emptyWatermark = findViewById(R.id.emptyWatermark)
         topSearchRow = findViewById(R.id.topSearchRow)
         chipsScroll = findViewById(R.id.chipsScroll)
@@ -1573,7 +1587,12 @@ class MainActivity : AppCompatActivity() {
      */
     private fun handleLocalFileIntent(intent: Intent) {
         val uriString = intent.getStringExtra(EXTRA_LOCAL_URI) ?: return
-        val title = intent.getStringExtra(EXTRA_LOCAL_TITLE) ?: ""
+        // (v1.15.29) The intent title is the file name — strip the
+        // extension so the player title does not end in ".mp4".
+        val rawTitle = intent.getStringExtra(EXTRA_LOCAL_TITLE) ?: ""
+        val title = rawTitle.replace(
+            Regex("\\.(mp4|webm|mkv|m4a|mp3|opus|ogg)$", RegexOption.IGNORE_CASE), ""
+        )
         // One player only (§1): stop the background service first.
         stopService(Intent(this, PlaybackService::class.java))
         currentStreams = StreamSet(
@@ -1590,6 +1609,22 @@ class MainActivity : AppCompatActivity() {
         videoTitle.text = title
         videoMeta.text = ""
         statusText.text = ""
+        // (v1.15.29) Local-file chrome: this path never called
+        // updatePlayerChrome, so the previous online video's
+        // channel row and like pill stayed on screen. A downloaded
+        // file has no channel/likes — hide the row, and hide the
+        // action items that make no sense for a file already on
+        // the device (Save, Share, Download). Popup and Play Audio
+        // stay. updatePlayerChrome restores everything online.
+        findViewById<View>(R.id.playerChannelRow).visibility = View.GONE
+        findViewById<View>(R.id.actionShare).visibility = View.GONE
+        findViewById<View>(R.id.actionDownload).visibility = View.GONE
+        if (::playerCcButton.isInitialized) {
+            playerCcButton.visibility = View.GONE
+        }
+        if (::playerQualityLabel.isInitialized) {
+            playerQualityLabel.text = ""
+        }
         hideSuggestions()
         playerView.visibility = View.VISIBLE
         feedSection.visibility = View.GONE
@@ -1862,35 +1897,9 @@ class MainActivity : AppCompatActivity() {
     private fun showHomeFeed(items: List<VideoItem>) {
         cachedFeedItems = items
         showingHomeFeed = true
-        // "Continue watching" (v1.13.0, §4): the newest saved positions
-        // head the feed under their own header, reusing the same cards.
-        // Tapping one loads the video and resumes it (see Ready).
-        val historyItems = watchHistory.load()
-            .take(MAX_CONTINUE_WATCHING)
-            .map { entry ->
-                VideoItem(
-                    title = entry.title,
-                    uploader = entry.uploader,
-                    durationSeconds = entry.durationSeconds,
-                    url = entry.pageUrl,
-                    thumbnailUrl = entry.thumbnailUrl
-                )
-            }
-        // (v1.15.24) A Continue-watching video must not repeat in
-        // the feed below it (the Guzarish-twice bug), and the feed
-        // itself is deduped by video id.
-        val historyIds = historyItems.mapTo(HashSet()) { videoIdOf(it.url) }
-        val feedItems = dedupeVideos(items)
-            .filter { videoIdOf(it.url) !in historyIds }
-        if (historyItems.isNotEmpty()) {
-            resultsAdapter.submitWithHeader(
-                getString(R.string.history_continue_watching),
-                historyItems,
-                feedItems
-            )
-        } else {
-            resultsAdapter.submit(feedItems)
-        }
+        // (v1.15.40) No "Continue watching" row: resume playback
+        // was removed, every video starts from the beginning.
+        resultsAdapter.submit(dedupeVideos(items))
         statusText.text = ""
         updateEmptyWatermark()
     }
@@ -1920,7 +1929,7 @@ class MainActivity : AppCompatActivity() {
         selectChip(chipAll)
         downloadsBadge = findViewById(R.id.downloadsBadge)
         findViewById<View>(R.id.downloadsButton).setOnClickListener {
-            startActivity(Intent(this, FilesActivity::class.java))
+            openScreen(FilesActivity::class.java, "My Files")
         }
         refreshDownloadsBadge()
 
@@ -2029,7 +2038,6 @@ class MainActivity : AppCompatActivity() {
             val next = currentStreams?.relatedItems?.firstOrNull()
             if (next != null) playRelatedVideo(next)
         }
-        findViewById<View>(R.id.actionSave).setOnClickListener { saveCurrentToContinue() }
         findViewById<View>(R.id.actionPopup).setOnClickListener { enterPipMode() }
         findViewById<View>(R.id.actionPlayAudio).setOnClickListener { playAsMusic() }
         findViewById<View>(R.id.actionShare).setOnClickListener { shareCurrentVideo() }
@@ -2191,14 +2199,14 @@ class MainActivity : AppCompatActivity() {
             // My Files (v1.13.0, §2): the in-app library screen. The
             // old system-Downloads intent survives as the fallback
             // inside FilesActivity (and openDownloadsFolder below).
-            startActivity(Intent(this, FilesActivity::class.java))
+            openScreen(FilesActivity::class.java, "My Files")
         }
         findViewById<View>(R.id.bottomMe).setOnClickListener {
             selectBottomTab(TAB_ME)
             // (v1.15.27) Real Me screen. The old dialog set both a
             // message and items; Android showed only the message
             // (version + Close), so the tab looked dead.
-            startActivity(Intent(this, MeActivity::class.java))
+            openScreen(MeActivity::class.java, "Me")
         }
         selectBottomTab(TAB_HOME)
     }
@@ -2349,38 +2357,6 @@ class MainActivity : AppCompatActivity() {
         playerView.setControllerShowTimeoutMs(CONTROLLER_TIMEOUT_MS)
     }
 
-    /** Watch history (v1.13.0, §4): writes the current position every
-     *  15 s while a video plays. Positions < 5 s and positions within
-     *  10 s of the end are dropped by WatchHistory.save (a finished
-     *  video leaves the "Continue watching" row). */
-    private fun startHistorySaving() {
-        historySaveJob?.cancel()
-        historySaveJob = lifecycleScope.launch {
-            while (isActive) {
-                delay(WatchHistory.HISTORY_SAVE_INTERVAL_MS)
-                saveWatchPosition()
-            }
-        }
-    }
-
-    private fun stopHistorySaving() {
-        historySaveJob?.cancel()
-        historySaveJob = null
-    }
-
-    private fun saveWatchPosition() {
-        val streams = currentStreams ?: return
-        if (!isVideoLoaded()) return
-        watchHistory.save(
-            pageUrl = streams.pageUrl,
-            title = streams.title,
-            uploader = streams.uploader,
-            thumbnailUrl = currentThumbnailUrl,
-            durationSeconds = streams.durationSeconds,
-            positionSeconds = playerManager.player.currentPosition / 1000
-        )
-    }
-
     /** Fullscreen player (v1.11.0, P0-2): the player fills the screen
      *  and every other control hides; BACK or the button again exits.
      *  The frame height is computed from the screen at runtime because
@@ -2424,7 +2400,8 @@ class MainActivity : AppCompatActivity() {
             videoMeta.visibility = View.VISIBLE
             showRelatedSectionIfAny()
             playerScrollContent.visibility = View.VISIBLE
-            bottomNav.visibility = View.VISIBLE
+            bottomNav.visibility =
+                if (bottomNavScrollHidden) View.GONE else View.VISIBLE
             playerFullscreenButton.setImageResource(R.drawable.ic_fullscreen)
             if (!isControllerLocked) {
                 requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
@@ -2451,12 +2428,26 @@ class MainActivity : AppCompatActivity() {
      * v1.6.0 reference) and returns the others to the plain white pill
      * style. Null clears the selection (used by GAME, which has no chip).
      */
-    /** Active-download badge on the top download icon (v1.15.21). */
+    /**
+     * Active-download badge on the top download icon (v1.15.21).
+     * The queue file is read on IO (v1.15.34), never on the main
+     * thread; only the badge update comes back to the UI.
+     */
     private fun refreshDownloadsBadge() {
         if (!::downloadsBadge.isInitialized) return
-        val active = try {
-            DownloadQueue(this).load().count { it.status != QueueStatus.DONE }
-        } catch (e: Exception) { 0 }
+        lifecycleScope.launch {
+            val active = withContext(Dispatchers.IO) {
+                try {
+                    DownloadQueue(this@MainActivity).load()
+                        .count { it.status != QueueStatus.DONE }
+                } catch (e: Exception) { 0 }
+            }
+            updateDownloadsBadge(active)
+        }
+    }
+
+    private fun updateDownloadsBadge(active: Int) {
+        if (!::downloadsBadge.isInitialized) return
         downloadsBadge.text = if (active > 9) "9+" else active.toString()
         downloadsBadge.visibility = if (active > 0) View.VISIBLE else View.GONE
     }
@@ -2498,9 +2489,6 @@ class MainActivity : AppCompatActivity() {
         hidePlayerError()
         hideEndScreen()
         hideRelatedSection()
-        // Save the position before the player is stopped (§4).
-        saveWatchPosition()
-        stopHistorySaving()
         // (v1.15.2, P0-7) playerManager is lateinit and is only built
         // lazily (prewarm / first Ready): tapping × while the first
         // video is still resolving used to crash here.
@@ -2634,7 +2622,24 @@ class MainActivity : AppCompatActivity() {
 
     /** Opens the professional Settings screen (v1.5.0). */
     private fun openSettings() {
-        startActivity(Intent(this, SettingsActivity::class.java))
+        openScreen(SettingsActivity::class.java, "Settings")
+    }
+
+    /**
+     * Opens an in-app screen with a visible failure (v1.15.34): if
+     * the launch ever fails, the user sees why in a toast instead
+     * of a tap that silently does nothing.
+     */
+    private fun openScreen(cls: Class<*>, name: String) {
+        try {
+            startActivity(Intent(this, cls))
+        } catch (e: Exception) {
+            Toast.makeText(
+                this,
+                name + " could not open: " + (e.message ?: e.javaClass.simpleName),
+                Toast.LENGTH_LONG
+            ).show()
+        }
     }
 
     /**
@@ -2705,6 +2710,10 @@ class MainActivity : AppCompatActivity() {
         // only the three header views relayout — the RecyclerView
         // just gets taller, its rows are not rebound.
         animateHeader(searchShow = !hidden, chromeShow = !hidden && !searchMode)
+        // (v1.15.34, user order) Bottom nav follows the header:
+        // scroll down = icons gone, feed full screen; scroll back
+        // up (or reach the top) = icons return.
+        animateBottomNav(hidden)
         // Search mode (v1.13.4): bringing the top back restores only
         // the search row — the chips and shortcuts stay hidden until
         // the user clears the search (showHome) or picks a category
@@ -2791,6 +2800,46 @@ class MainActivity : AppCompatActivity() {
         }
         headerAnimator = animator
         animator.start()
+    }
+
+    private var bottomNavScrollHidden = false
+
+    /**
+     * Slides the bottom pill nav down/up with the header collapse
+     * (v1.15.34). Translation only, ~220 ms like the header, so no
+     * jhatka; GONE at the end of hiding gives the feed the space
+     * (top-anchored rows do not move, more feed just shows below).
+     * Fullscreen/PiP own the nav's visibility then — scroll state
+     * never resurrects it there.
+     */
+    private fun animateBottomNav(hidden: Boolean) {
+        if (!::bottomNav.isInitialized) return
+        if (hidden == bottomNavScrollHidden) return
+        bottomNavScrollHidden = hidden
+        if (isFullscreen) return
+        bottomNav.animate().cancel()
+        if (hidden) {
+            val shift = (bottomNav.height + dpToPx(16)).toFloat()
+            bottomNav.animate()
+                .translationY(shift)
+                .alpha(0f)
+                .setDuration(220)
+                .setInterpolator(DecelerateInterpolator())
+                .withEndAction {
+                    if (bottomNavScrollHidden && !isFullscreen) {
+                        bottomNav.visibility = View.GONE
+                    }
+                }
+                .start()
+        } else {
+            bottomNav.visibility = View.VISIBLE
+            bottomNav.animate()
+                .translationY(0f)
+                .alpha(1f)
+                .setDuration(220)
+                .setInterpolator(DecelerateInterpolator())
+                .start()
+        }
     }
 
     /** Snap header overlay + feed padding to the current state
@@ -2974,7 +3023,10 @@ class MainActivity : AppCompatActivity() {
         imm?.hideSoftInputFromWindow(searchInput.windowToken, 0)
     }
 
+    private var selectedBottomTab = TAB_HOME
+
     private fun selectBottomTab(index: Int) {
+        selectedBottomTab = index
         val selectedColor = ContextCompat.getColor(this, R.color.lt_red)
         // Idle tabs are dark on the white pill bar (v1.13.4); white
         // belonged to the old dark navy bar and was invisible here.
@@ -3090,8 +3142,13 @@ class MainActivity : AppCompatActivity() {
         // Sections Music / Video / Subtitles with radio select;
         // the big DOWNLOAD button starts the selected option.
         val effectiveDefault = settings.lastUsedQuality ?: settings.defaultQuality
-        val defaultSelected = QualitySelector.selectVideo(streams.videoStreams, effectiveDefault)
-        var selected: QualityOption? = null
+        // (v1.15.36) Pre-select the Settings default row BEFORE any
+        // row is rendered. The old in-loop fallback selected the
+        // first VIDEO row it met — the tallest DASH row (2160p /
+        // 1440p VP9) — so a plain DOWNLOAD tap fetched the biggest,
+        // laggiest file and the Settings default never applied.
+        var selected: QualityOption? =
+            defaultSheetOption(options, streams, effectiveDefault)
         val radioViews = mutableListOf<Pair<QualityOption, ImageView>>()
         val labelViews = mutableListOf<Pair<QualityOption, TextView>>()
         val sublabelViews = mutableListOf<Pair<QualityOption, TextView>>()
@@ -3166,17 +3223,6 @@ class MainActivity : AppCompatActivity() {
                     row.findViewById<ImageView>(R.id.qualityRowCheck).visibility = View.GONE
                     label.text = option.label
                     label.textSize = 15f
-                    if (option === selected || selected == null && option.enabled &&
-                        option.section == "VIDEO" &&
-                        option.quality != DownloadQuality.AUDIO &&
-                        option.subtitleStream == null &&
-                        defaultSelected?.stream?.url == option.streamUrl
-                    ) {
-                        selected = option
-                    }
-                    if (selected == null && option.enabled && option.section == "VIDEO") {
-                        selected = option
-                    }
                     sublabel.text = option.sublabel
                     sublabel.visibility =
                         if (option.sublabel.isEmpty()) View.GONE else View.VISIBLE
@@ -3217,16 +3263,12 @@ class MainActivity : AppCompatActivity() {
             val subfolder = folderValues.getOrElse(folderSpinner.selectedItemPosition) { "" }
             if (option.subtitleStream != null) {
                 downloadSubtitleFile(streams, option.subtitleStream)
-            } else if (option.dashVideo != null && option.dashAudio != null) {
-                downloadDashStreams(
-                    streams, option.quality, option.dashVideo, option.dashAudio,
-                    fileNameOverride = rename, subfolderOverride = subfolder
-                )
             } else {
-                downloadStreams(
-                    streams, option.quality, audioStream = option.audioStream,
-                    fileNameOverride = rename, subfolderOverride = subfolder
-                )
+                // (v1.15.29) Single downloads go through the queue
+                // too, so My Files shows the active download with
+                // progress + speed (the old GalleryDownloader path
+                // was invisible while it ran). Subtitles stay direct.
+                enqueueSingleDownload(streams, option, rename, subfolder)
             }
             refreshDownloadsBadge()
         }
@@ -3328,6 +3370,56 @@ class MainActivity : AppCompatActivity() {
         return "${height}P$fpsText$hd ($container)"
     }
 
+    /** (v1.15.36) The row the sheet pre-selects: the Settings
+     *  default (or last-used progressive quality), never the
+     *  tallest row. BEST / P720 and friends resolve to the actual
+     *  progressive stream QualitySelector picks — usually the
+     *  720p H.264 MP4 — and that exact row is selected. When no
+     *  progressive row exists (SABR-only video), the tallest MP4
+     *  row at or below the default's height cap wins (BEST caps
+     *  at 720p here: "best available" must not silently mean a
+     *  2160p VP9 file that lags in other players; higher rows
+     *  stay one tap away for the user to choose). */
+    private fun defaultSheetOption(
+        options: List<QualityOption>,
+        streams: StreamSet,
+        effectiveDefault: DownloadQuality
+    ): QualityOption? {
+        val videoOptions = options.filter {
+            it.enabled && it.section == "VIDEO" &&
+                it.quality != DownloadQuality.AUDIO &&
+                it.subtitleStream == null
+        }
+        if (videoOptions.isEmpty()) return null
+        val progressiveUrl = QualitySelector.selectVideo(
+            streams.videoStreams, effectiveDefault
+        )?.stream?.url
+        if (progressiveUrl != null) {
+            videoOptions.firstOrNull { it.streamUrl == progressiveUrl }
+                ?.let { return it }
+        }
+        videoOptions.firstOrNull { it.quality == effectiveDefault }
+            ?.let { return it }
+        val cap = when (effectiveDefault) {
+            DownloadQuality.P1080 -> 1080
+            DownloadQuality.P480 -> 480
+            DownloadQuality.P360 -> 360
+            DownloadQuality.P144 -> 144
+            // BEST and P720 both land on the smooth 720p row.
+            else -> 720
+        }
+        fun heightOfOption(option: QualityOption): Int =
+            Regex("""(\d+)P""").find(option.label)
+                ?.groupValues?.get(1)?.toIntOrNull() ?: 0
+        val atOrBelowCap = videoOptions.filter { heightOfOption(it) in 1..cap }
+        // MP4 (H.264) before WebM VP9 at the same height.
+        return atOrBelowCap.sortedWith(
+            compareByDescending<QualityOption> { heightOfOption(it) }
+                .thenByDescending { !it.quality.name.startsWith("DASH_WEBM_") }
+        ).firstOrNull()
+            ?: videoOptions.minByOrNull { heightOfOption(it) }
+    }
+
     private fun qualitySheetOptions(streams: StreamSet): List<QualityOption> {
         val options = mutableListOf<QualityOption>()
         val seenUrls = mutableSetOf<String>()
@@ -3336,9 +3428,27 @@ class MainActivity : AppCompatActivity() {
         // video-only + SABR streams; streams.videoStreams alone
         // hid every direct 1080p/1440p/2160p DASH pair.
         val downloadable = streams.downloadableVideoStreams()
+        // (v1.15.36) Heights a progressive H.264 stream already
+        // covers (720p and below on most videos): the progressive
+        // row below is the one offered, not a muxed DASH row of
+        // the same height. The progressive file is smaller and
+        // plays smoothly in every player; it is also the Settings
+        // default the sheet pre-selects. DASH rows at these
+        // heights only appear when no progressive stream exists
+        // (SABR-only videos).
+        val progressiveHeights = streams.videoStreams
+            .filter {
+                !it.isVideoOnly && QualitySelector.isAvcOrUnknown(it)
+            }
+            .mapNotNull {
+                Regex("""(\d+)p""").find(it.resolution)
+                    ?.groupValues?.get(1)?.toIntOrNull()
+            }
+            .toSet()
         // DASH (v1.13.2 MP4; v1.13.10 WebM): real 2160p / 1440p /
         // 1080p — video-only + audio, muxed into one file.
         for (height in listOf(2160, 1440, 1080, 720, 480, 360, 240, 144)) {
+            if (height <= 720 && height in progressiveHeights) continue
             val dash = QualitySelector.selectDash(
                 downloadable, streams.audioStreams, height
             )
@@ -3379,7 +3489,7 @@ class MainActivity : AppCompatActivity() {
                 options.add(
                     QualityOption(
                         quality = dashQualityForHeight(height, webm = true),
-                        label = sheetVideoLabel(webm.actualLabel, "WebM"),
+                        label = sheetVideoLabel(webm.actualLabel, "WebM VP9"),
                         sublabel = formatEstimatedSize(size),
                         sublabelPrefix = "",
                         estimatedSizeBytes = size,
@@ -3419,7 +3529,7 @@ class MainActivity : AppCompatActivity() {
                         ),
                         label = sheetVideoLabel(
                             sabr.actualLabel,
-                            if (sabrWebm != null) "WebM" else "MP4"
+                            if (sabrWebm != null) "WebM VP9" else "MP4"
                         ),
                         sublabel = formatEstimatedSize(size),
                         sublabelPrefix = "",
@@ -3722,35 +3832,14 @@ class MainActivity : AppCompatActivity() {
                         // New video: scroll back to title (v1.15.22).
                         (playerScrollContent as? androidx.core.widget.NestedScrollView)
                             ?.scrollTo(0, 0)
-                        // Resume (v1.13.0, §4): a saved position past
-                        // 10 s (and not near the end) seeks there with
-                        // a toast — automatic, no prompt, TV-friendly.
-                        // seekTo before the player is ready is queued
-                        // by ExoPlayer and applied on prepare.
-                        // A pending seek (rotation restore / retry,
-                        // v1.13.3) wins over the history position.
+                        // (v1.15.40) No resume: a reopened video
+                        // always starts from the beginning. Only a
+                        // pending seek (rotation restore / retry,
+                        // v1.13.3) is applied.
                         val pendingSeek = pendingSeekMs
                         pendingSeekMs = null
                         if (pendingSeek != null && pendingSeek > 0) {
                             playerManager.player.seekTo(pendingSeek)
-                        } else {
-                            val saved = watchHistory.find(state.streams.pageUrl)
-                            if (saved != null &&
-                                saved.positionSeconds >= WatchHistory.MIN_RESUME_POSITION_SECONDS &&
-                                (state.streams.durationSeconds <= 0 ||
-                                    saved.positionSeconds <
-                                    state.streams.durationSeconds - WatchHistory.END_MARGIN_SECONDS)
-                            ) {
-                                playerManager.player.seekTo(saved.positionSeconds * 1000)
-                                Toast.makeText(
-                                    this@MainActivity,
-                                    getString(
-                                        R.string.history_resumed,
-                                        formatDuration(saved.positionSeconds)
-                                    ),
-                                    Toast.LENGTH_SHORT
-                                ).show()
-                            }
                         }
                         // A restored video that was fullscreen goes back
                         // to fullscreen (v1.13.3).
@@ -3758,7 +3847,6 @@ class MainActivity : AppCompatActivity() {
                             pendingRestoreFullscreen = false
                             setFullscreen(true)
                         }
-                        startHistorySaving()
                     }
                     is VideoState.Error -> {
                         loadingBar.visibility = View.GONE
@@ -3970,6 +4058,67 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /**
+     * (v1.15.29) Single sheet download via the queue: the worker
+     * resolves fresh streams for the queued quality (exact audio
+     * itag and the sheet rename/subfolder ride the row), and My
+     * Files shows the active row with progress + speed. Downloads
+     * are sequential now — one at a time, like the playlist queue.
+     */
+    private fun enqueueSingleDownload(
+        streams: StreamSet,
+        option: QualityOption,
+        rename: String,
+        subfolder: String
+    ) {
+        if (!hasLegacyStoragePermission()) {
+            requestLegacyStoragePermission()
+            val text = getString(R.string.status_error)
+            statusText.text = text
+            Toast.makeText(this, text, Toast.LENGTH_SHORT).show()
+            return
+        }
+        settings.lastUsedQuality = option.quality
+        val queue = DownloadQueue(this)
+        val id = WatchHistory.extractVideoId(streams.pageUrl)
+            .ifBlank { streams.pageUrl }
+        val existing = queue.load().firstOrNull {
+            it.id == id && it.status != QueueStatus.DONE
+        }
+        if (existing != null) {
+            Toast.makeText(this, R.string.queue_already, Toast.LENGTH_SHORT).show()
+            return
+        }
+        val item = QueueItem(
+            id = id,
+            pageUrl = streams.pageUrl,
+            title = streams.title,
+            quality = option.quality,
+            fileName = QualitySelector.safeFileName(streams.title),
+            subfolder = subfolder,
+            status = QueueStatus.QUEUED,
+            bytesDownloaded = 0,
+            totalBytes = option.estimatedSizeBytes.takeIf { it > 0 } ?: -1,
+            error = null,
+            fileNameOverride = rename.trim(),
+            audioItag = option.audioStream?.itag ?: -1
+        )
+        if (!queue.enqueue(item)) {
+            Toast.makeText(this, R.string.queue_full, Toast.LENGTH_SHORT).show()
+            return
+        }
+        DownloadNotifications.requestPermissionIfNeeded(this)
+        DownloadWorker.enqueueDrainWork(this, settings.wifiOnlyDownloads)
+        val wifiWait = settings.wifiOnlyDownloads &&
+            settings.currentNetworkType() != NetworkType.WIFI
+        Toast.makeText(
+            this,
+            if (wifiWait) R.string.queue_wifi_wait else R.string.status_downloading,
+            Toast.LENGTH_SHORT
+        ).show()
+        refreshDownloadsBadge()
+    }
+
     /** Enqueues a playlist batch (v1.13.7): every video gets the
      *  same quality and the same batch id, so the queue dialog can
      *  summarise the batch (downloaded / failed / remaining).
@@ -4019,6 +4168,7 @@ class MainActivity : AppCompatActivity() {
         if (enqueued > 0) {
             // One drain worker for the whole queue (KEEP: a running
             // drain is left alone). WiFi-only is its constraint.
+            DownloadNotifications.requestPermissionIfNeeded(this)
             DownloadWorker.enqueueDrainWork(this, settings.wifiOnlyDownloads)
         }
         if (enqueued > 0 || skipped > 0) {
@@ -5594,8 +5744,6 @@ class MainActivity : AppCompatActivity() {
                 handedOverPositionMs = positionMs
                 handedOverPageUrl = streams.pageUrl
                 handedOverToService = true
-                saveWatchPosition()
-                stopHistorySaving()
                 playerManager.stopPlayback()
             } else {
                 playerManager.pause()
@@ -5612,8 +5760,6 @@ class MainActivity : AppCompatActivity() {
         handedOverPositionMs = positionMs
         handedOverPageUrl = streams.pageUrl
         handedOverToService = true
-        saveWatchPosition()
-        stopHistorySaving()
         playerManager.stopPlayback()
     }
 
@@ -6238,23 +6384,13 @@ class MainActivity : AppCompatActivity() {
         popup.show()
     }
 
-    /** Save action: bookmark into Continue watching (real, local). */
-    private fun saveCurrentToContinue() {
-        val streams = currentStreams ?: return
-        val position = if (::playerManager.isInitialized) {
-            playerManager.player.currentPosition / 1000
-        } else 0L
-        watchHistory.save(
-            pageUrl = streams.pageUrl, title = streams.title,
-            uploader = streams.uploader, thumbnailUrl = currentThumbnailUrl,
-            durationSeconds = streams.durationSeconds,
-            positionSeconds = position, force = true
-        )
-        Toast.makeText(this, R.string.saved_to_continue, Toast.LENGTH_SHORT).show()
-    }
-
     /** Refresh top-bar + channel row for the loaded video. */
     private fun updatePlayerChrome(streams: StreamSet) {
+        // (v1.15.29) Undo the local-file chrome hiding: an online
+        // video always shows its channel row and full action row.
+        findViewById<View>(R.id.playerChannelRow).visibility = View.VISIBLE
+        findViewById<View>(R.id.actionShare).visibility = View.VISIBLE
+        findViewById<View>(R.id.actionDownload).visibility = View.VISIBLE
         if (::playerQualityLabel.isInitialized) {
             playerQualityLabel.text = qualityLabel(currentQuality)
         }
@@ -6423,7 +6559,8 @@ class MainActivity : AppCompatActivity() {
             hidePlayerError()
         } else {
             playerCloseButton.visibility = View.GONE // minimize chevron replaces close (v1.15.22)
-            bottomNav.visibility = View.VISIBLE
+            bottomNav.visibility =
+                if (bottomNavScrollHidden) View.GONE else View.VISIBLE
             if (!isFullscreen) {
                 videoTitle.visibility = View.VISIBLE
                 videoMeta.visibility = View.VISIBLE
@@ -6517,7 +6654,62 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        // (v1.15.35) Back on home after My Files / Me: the pill must
+        // show HOME again, not the screen we came back from — a
+        // stale red MY FILES made screenshots unreadable.
+        if (selectedBottomTab == TAB_FILES || selectedBottomTab == TAB_ME) {
+            selectBottomTab(TAB_HOME)
+        }
         refreshDownloadsBadge()
+        // (v1.15.29) Poll the queue every 3 s while visible: badge
+        // count + a toast when a download finishes or fails.
+        downloadsPollJob?.cancel()
+        downloadsPollJob = lifecycleScope.launch {
+            // Queue reads run on IO (v1.15.34); the main thread only
+            // applies the badge/toast results.
+            lastQueueStatuses = withContext(Dispatchers.IO) {
+                try {
+                    DownloadQueue(this@MainActivity).load()
+                        .associate { it.id to it.status }
+                } catch (e: Exception) {
+                    emptyMap()
+                }
+            }
+            while (true) {
+                delay(3000)
+                val items = withContext(Dispatchers.IO) {
+                    try {
+                        DownloadQueue(this@MainActivity).load()
+                    } catch (e: Exception) {
+                        emptyList()
+                    }
+                }
+                updateDownloadsBadge(
+                    items.count { it.status != QueueStatus.DONE }
+                )
+                for (item in items) {
+                    val before = lastQueueStatuses[item.id]
+                    if (before != null && before != item.status) {
+                        if (item.status == QueueStatus.DONE) {
+                            Toast.makeText(
+                                this@MainActivity,
+                                getString(R.string.queue_done) + ": " + item.title,
+                                Toast.LENGTH_LONG
+                            ).show()
+                        } else if (item.status == QueueStatus.FAILED) {
+                            Toast.makeText(
+                                this@MainActivity,
+                                getString(
+                                    R.string.queue_failed, item.error ?: "?"
+                                ),
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
+                    }
+                }
+                lastQueueStatuses = items.associate { it.id to it.status }
+            }
+        }
         // Returning from the "Install unknown apps" settings screen?
         // Install the already-downloaded update at once, no re-download.
         (application as LiteTubeApp).updateManager.installPendingUpdate()
@@ -6561,7 +6753,6 @@ class MainActivity : AppCompatActivity() {
                         resumePosition, wasPlaying
                     )
                     applyQualityTrackConstraints(currentQuality)
-                    if (wasPlaying) startHistorySaving()
                 }
             }
         }
@@ -6570,15 +6761,14 @@ class MainActivity : AppCompatActivity() {
 
     override fun onPause() {
         super.onPause()
+        downloadsPollJob?.cancel()
+        downloadsPollJob = null
         // Never leave the mic open while the activity is not visible:
         // clear `listening` first so the cancel's late onError is ignored.
         listening = false
         speechRecognizer?.cancel()
         speechRecognizer?.destroy()
         speechRecognizer = null
-        // Save the position before the player is paused (§4): the user
-        // may come back hours later and resume from here.
-        saveWatchPosition()
         // The player may never have been created (no video played yet).
         // In picture-in-picture the activity pauses but playback must
         // keep going (v1.13.3).

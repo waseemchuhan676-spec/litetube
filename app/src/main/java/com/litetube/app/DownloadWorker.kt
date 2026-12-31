@@ -47,13 +47,17 @@ class DownloadWorker(
         while (true) {
             val item = queue.load().firstOrNull { it.status == QueueStatus.QUEUED }
                 ?: return Result.success()
-            queue.update(item.id) { it.copy(status = QueueStatus.DOWNLOADING) }
+            queue.update(item.id) { it.copy(status = QueueStatus.DOWNLOADING, speedBytesPerSec = 0) }
+            // (v1.15.32) Notification-bar progress from the start.
+            queue.load().firstOrNull { it.id == item.id }?.let {
+                DownloadNotifications.showProgress(applicationContext, it)
+            }
             // (v1.15.25) Failed attempt retries with a fresh resolve
             // from the next ladder client; parts on disk resume.
             for (attempt in 0..2) {
                 if (attempt > 0) {
                     queue.update(item.id) {
-                        it.copy(status = QueueStatus.DOWNLOADING, error = null)
+                        it.copy(status = QueueStatus.DOWNLOADING, error = null, speedBytesPerSec = 0)
                     }
                 }
                 downloadOne(queue, repository, settings, okHttpClient, item, attempt)
@@ -61,6 +65,13 @@ class DownloadWorker(
                 if (after == null || after.status != QueueStatus.FAILED) break
                 val err = after.error.orEmpty()
                 if (err.contains("limit") || err.contains("No stream")) break
+            }
+            // (v1.15.32) Final failure (retries exhausted) gets a
+            // notification with Resume; per-attempt failures don't.
+            queue.load().firstOrNull { it.id == item.id }?.let {
+                if (it.status == QueueStatus.FAILED) {
+                    DownloadNotifications.showFailed(applicationContext, it)
+                }
             }
         }
     }
@@ -126,7 +137,12 @@ class DownloadWorker(
         }
 
         if (isAudio) {
-            val audio = QualitySelector.selectAudio(
+            // (v1.15.29) The exact audio row the user picked in the
+            // sheet wins; best-audio is the fallback (playlist
+            // rows carry audioItag -1).
+            val audio = streams.audioStreams.firstOrNull {
+                it.itag == item.audioItag && !it.url.isNullOrBlank()
+            } ?: QualitySelector.selectAudio(
                 streams.audioStreams.filter { !it.url.isNullOrBlank() }
             )
             if (audio != null) {
@@ -137,7 +153,9 @@ class DownloadWorker(
                     audio, streams.durationSeconds
                 )
             } else {
-                val sabrAudio = QualitySelector.selectSabrAudio(
+                val sabrAudio = streams.audioStreams.firstOrNull {
+                    it.itag == item.audioItag
+                } ?: QualitySelector.selectSabrAudio(
                     streams.audioStreams
                 )
                 if (sabrAudio != null) {
@@ -254,7 +272,10 @@ class DownloadWorker(
             else -> Unit // Allowed (or WiFi-only, already constrained)
         }
 
-        val fileName = QualitySelector.fileNameFor(streams.title, null, extension)
+        // (v1.15.29) Sheet rename rides the queue row; blank = title.
+        val fileName = QualitySelector.fileNameFor(
+            streams.title, item.fileNameOverride.ifBlank { null }, extension
+        )
         queue.update(item.id) { it.copy(fileName = fileName) }
 
         // Throttled progress writes: every ~2 s or 5% of the total,
@@ -262,17 +283,53 @@ class DownloadWorker(
         // Shared by both engine calls below (single file and DASH).
         var lastPersistedBytes = item.bytesDownloaded
         var lastPersistedAt = 0L
+        // (v1.15.29) Speed sample state: previous persisted point +
+        // EMA-smoothed bytes/sec, written in the same throttled
+        // queue update (no extra JSON write). The first sample is
+        // skipped — resumed .part bytes would spike it — and a
+        // sample needs >=1s so the 5% throttle on a fast network
+        // cannot produce a wild reading.
+        var speedPrevBytes = -1L
+        var speedPrevAt = 0L
+        var speedEma = 0L
         val reportProgress: (downloaded: Long, total: Long) -> Unit =
             { downloaded, total ->
                 val now = System.currentTimeMillis()
                 val fivePercent = if (total > 0) total / 20 else Long.MAX_VALUE
+                // (v1.15.30) 1 s cadence so the speed reading
+                // appears quickly and tracks the network; the
+                // screenshot's 0 B/s was the first sample only.
                 if (downloaded - lastPersistedBytes >= fivePercent ||
-                    now - lastPersistedAt >= 2000
+                    now - lastPersistedAt >= 1000
                 ) {
                     lastPersistedBytes = downloaded
                     lastPersistedAt = now
+                    if (speedPrevBytes >= 0 && now - speedPrevAt >= 500) {
+                        val instant = ((downloaded - speedPrevBytes) * 1000 /
+                            (now - speedPrevAt)).coerceAtLeast(0)
+                        speedEma = if (speedEma == 0L) instant
+                        else (speedEma + instant) / 2
+                    }
+                    speedPrevBytes = downloaded
+                    speedPrevAt = now
+                    val speed = speedEma
                     queue.update(item.id) {
-                        it.copy(bytesDownloaded = downloaded, totalBytes = total)
+                        it.copy(
+                            bytesDownloaded = downloaded,
+                            totalBytes = total,
+                            speedBytesPerSec = speed
+                        )
+                    }
+                    // (v1.15.32) Same 1 s cadence updates the
+                    // notification bar. Only while still
+                    // DOWNLOADING — a just-tapped Pause must not
+                    // be overwritten by a progress notification.
+                    queue.load().firstOrNull { it.id == item.id }?.let {
+                        if (it.status == QueueStatus.DOWNLOADING) {
+                            DownloadNotifications.showProgress(
+                                applicationContext, it
+                            )
+                        }
                     }
                 }
             }
@@ -360,11 +417,15 @@ class DownloadWorker(
                         status = QueueStatus.DONE,
                         fileName = actualFileName,
                         bytesDownloaded = it.totalBytes.coerceAtLeast(it.bytesDownloaded),
-                        error = null
+                        error = null,
+                        speedBytesPerSec = 0
                     )
                 }
                 // The finished file joins the local download index
                 // (§2), so My Files and the index agree.
+                queue.load().firstOrNull { it.id == item.id }?.let {
+                    DownloadNotifications.showComplete(applicationContext, it)
+                }
                 DownloadIndex(applicationContext).record(
                     pageUrl = item.pageUrl,
                     title = streams.title,
@@ -377,10 +438,20 @@ class DownloadWorker(
                 // user set it (PAUSED keeps its bytes for resume).
                 queue.update(item.id) {
                     if (it.status == QueueStatus.DOWNLOADING) {
-                        it.copy(status = QueueStatus.PAUSED)
+                        it.copy(status = QueueStatus.PAUSED, speedBytesPerSec = 0)
                     } else {
-                        it
+                        it.copy(speedBytesPerSec = 0)
                     }
+                }
+                // (v1.15.32) Paused stays in the notification bar
+                // with Resume; removed row = no notification.
+                val current = queue.load().firstOrNull { it.id == item.id }
+                if (current != null && current.status == QueueStatus.PAUSED) {
+                    DownloadNotifications.showProgress(
+                        applicationContext, current
+                    )
+                } else if (current == null) {
+                    DownloadNotifications.cancel(applicationContext, item.id)
                 }
             }
             is DownloadEngine.EngineResult.Failed -> {
@@ -394,7 +465,8 @@ class DownloadWorker(
                 queue.update(item.id) {
                     it.copy(
                         status = QueueStatus.FAILED,
-                        error = "$qualityLabel: ${result.reason}"
+                        error = "$qualityLabel: ${result.reason}",
+                        speedBytesPerSec = 0
                     )
                 }
             }
@@ -404,9 +476,15 @@ class DownloadWorker(
     companion object {
         const val UNIQUE_WORK_NAME = "litetube_download_queue"
 
-        /** Starts the drain worker (KEEP: a running drain is left
-         *  alone). The WiFi-only Settings gate is a constraint here,
-         *  so the work waits for WiFi instead of failing on mobile. */
+        /** Starts the drain worker. (v1.15.32) APPEND_OR_REPLACE,
+         *  not KEEP: with KEEP, a Resume tapped in the moment the
+         *  old drain had finished its loop but WorkManager had not
+         *  marked it complete was silently discarded and the item
+         *  stayed QUEUED forever. Appended work runs after the
+         *  current drain, so downloads stay sequential; a chained
+         *  run that finds nothing QUEUED exits at once. The
+         *  WiFi-only Settings gate is a constraint here, so the
+         *  work waits for WiFi instead of failing on mobile. */
         fun enqueueDrainWork(context: Context, wifiOnly: Boolean) {
             val constraints = androidx.work.Constraints.Builder().apply {
                 if (wifiOnly) {
@@ -418,7 +496,7 @@ class DownloadWorker(
                 .build()
             WorkManager.getInstance(context).beginUniqueWork(
                 UNIQUE_WORK_NAME,
-                ExistingWorkPolicy.KEEP,
+                ExistingWorkPolicy.APPEND_OR_REPLACE,
                 request
             ).enqueue()
         }

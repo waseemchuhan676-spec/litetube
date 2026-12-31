@@ -1,48 +1,33 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!--
-  Settings screen (v1.5.0): Updates / Downloads / About, in the light
-  theme. A ScrollView so the whole screen fits on a small TV or phone
-  (nothing is ever cut off). D-Pad rules, same as the main screen:
-  only actionable controls are focusable (back button, switches,
-  buttons, spinners); labels and values are focusable="false" so the
-  remote can never get trapped. nextFocusDown chains the order
-  top-to-bottom; the ScrollView scrolls the focused control into view.
--->
+<!-- Settings (v1.15.30 stylish): icon section headings, white cards,
+     red pill buttons, red switches. Same ids/order/focus as before. -->
 <ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:background="@color/lt_background"
     android:fillViewport="true">
-
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="vertical"
         android:padding="16dp">
-
-        <!-- Top row: back + title -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:gravity="center_vertical"
             android:orientation="horizontal">
-
-            <!-- Arrow-only back (v1.13.6, §5): a professional app
-                 shows just the arrow, no "Back" text. 48dp touch
-                 target, D-Pad focusable, no focusableInTouchMode
-                 (the first touch must fire, not just focus). -->
             <ImageButton
                 android:id="@+id/settingsBack"
                 android:layout_width="48dp"
                 android:layout_height="48dp"
-                android:background="@drawable/focus_border"
+                android:background="@drawable/lt_icon_circle_grey"
                 android:contentDescription="@string/settings_back_desc"
                 android:focusable="true"
                 android:nextFocusDown="@+id/autoUpdateSwitch"
                 android:padding="12dp"
                 android:src="@drawable/ic_arrow_back"
                 android:tint="@color/lt_text_primary" />
-
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
@@ -50,400 +35,124 @@
                 android:focusable="false"
                 android:text="@string/settings_title"
                 android:textColor="@color/lt_text_primary"
-                android:textSize="20sp"
+                android:textSize="22sp"
                 android:textStyle="bold" />
         </LinearLayout>
-
-        <!-- Updates -->
-        <TextView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="20dp"
-            android:focusable="false"
-            android:text="@string/settings_section_updates"
-            android:textColor="@color/lt_text_primary"
-            android:textSize="15sp"
-            android:textStyle="bold" />
-
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:background="@drawable/focus_border"
-            android:gravity="center_vertical"
-            android:orientation="horizontal"
-            android:padding="12dp">
-
-            <LinearLayout
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:orientation="vertical">
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:focusable="false"
-                    android:text="@string/settings_auto_update"
-                    android:textColor="@color/lt_text_primary"
-                    android:textSize="15sp"
-                    android:textStyle="bold" />
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:focusable="false"
-                    android:paddingTop="2dp"
-                    android:text="@string/settings_auto_update_desc"
-                    android:textColor="@color/lt_text_secondary"
-                    android:textSize="13sp" />
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="20dp" android:gravity="center_vertical" android:orientation="horizontal">
+            <ImageView android:layout_width="36dp" android:layout_height="36dp" android:background="@drawable/lt_icon_circle_red" android:contentDescription="@null" android:padding="9dp" android:src="@drawable/ic_refresh" />
+            <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginStart="10dp" android:focusable="false" android:text="@string/settings_section_updates" android:textColor="@color/lt_text_primary" android:textSize="17sp" android:textStyle="bold" />
+        </LinearLayout>
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="10dp" android:background="@drawable/lt_card" android:elevation="2dp" android:orientation="vertical" android:padding="16dp">
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="0dp" android:gravity="center_vertical" android:orientation="horizontal">
+                <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:orientation="vertical">
+                    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:focusable="false" android:text="@string/settings_auto_update" android:textColor="@color/lt_text_primary" android:textSize="15sp" android:textStyle="bold" />
+                    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:focusable="false" android:paddingTop="2dp" android:text="@string/settings_auto_update_desc" android:textColor="@color/lt_text_secondary" android:textSize="13sp" />
+                </LinearLayout>
+                <androidx.appcompat.widget.SwitchCompat android:id="@+id/autoUpdateSwitch" android:layout_width="wrap_content" android:layout_height="wrap_content" android:focusable="true" android:nextFocusDown="@+id/checkNowButton" android:nextFocusUp="@+id/settingsBack" app:thumbTint="@color/lt_surface" app:trackTint="@color/lt_red" />
             </LinearLayout>
-
-            <androidx.appcompat.widget.SwitchCompat
-                android:id="@+id/autoUpdateSwitch"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:focusable="true"
-                android:focusableInTouchMode="true"
-                android:nextFocusDown="@+id/checkNowButton"
-                android:nextFocusUp="@+id/settingsBack" />
-        </LinearLayout>
-
-        <Button
-            android:id="@+id/checkNowButton"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:background="@drawable/focus_border"
-            android:focusable="true"
-            android:focusableInTouchMode="true"
-            android:nextFocusDown="@+id/defaultQualitySpinner"
-            android:nextFocusUp="@+id/autoUpdateSwitch"
-            android:padding="14dp"
-            android:text="@string/settings_check_now"
-            android:textColor="@color/lt_red"
-            android:textSize="15sp"
-            android:textStyle="bold" />
-
-        <TextView
-            android:id="@+id/checkStatus"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:focusable="false"
-            android:paddingTop="6dp"
-            android:textColor="@color/lt_text_secondary"
-            android:textSize="14sp" />
-
-        <!-- Version info (display-only rows) -->
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
-            android:orientation="horizontal">
-
-            <TextView
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:focusable="false"
-                android:text="@string/settings_version"
-                android:textColor="@color/lt_text_secondary"
-                android:textSize="14sp" />
-
-            <TextView
-                android:id="@+id/versionValue"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:focusable="false"
-                android:textColor="@color/lt_text_primary"
-                android:textSize="14sp" />
-        </LinearLayout>
-
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
-            android:orientation="horizontal">
-
-            <TextView
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:focusable="false"
-                android:text="@string/settings_package"
-                android:textColor="@color/lt_text_secondary"
-                android:textSize="14sp" />
-
-            <TextView
-                android:id="@+id/packageValue"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:focusable="false"
-                android:textColor="@color/lt_text_primary"
-                android:textSize="14sp" />
-        </LinearLayout>
-
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
-            android:orientation="horizontal">
-
-            <TextView
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:focusable="false"
-                android:text="@string/settings_extractor"
-                android:textColor="@color/lt_text_secondary"
-                android:textSize="14sp" />
-
-            <TextView
-                android:id="@+id/extractorValue"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:focusable="false"
-                android:textColor="@color/lt_text_primary"
-                android:textSize="14sp" />
-        </LinearLayout>
-
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
-            android:orientation="horizontal">
-
-            <TextView
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:focusable="false"
-                android:text="@string/settings_channel"
-                android:textColor="@color/lt_text_secondary"
-                android:textSize="14sp" />
-
-            <TextView
-                android:id="@+id/channelValue"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:focusable="false"
-                android:textColor="@color/lt_text_primary"
-                android:textSize="14sp" />
-        </LinearLayout>
-
-        <!-- Downloads -->
-        <TextView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="20dp"
-            android:focusable="false"
-            android:text="@string/settings_section_downloads"
-            android:textColor="@color/lt_text_primary"
-            android:textSize="15sp"
-            android:textStyle="bold" />
-
-        <TextView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
-            android:focusable="false"
-            android:text="@string/settings_default_quality"
-            android:textColor="@color/lt_text_primary"
-            android:textSize="14sp" />
-
-        <Spinner
-            android:id="@+id/defaultQualitySpinner"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="4dp"
-            android:background="@drawable/focus_border"
-            android:focusable="true"
-            android:focusableInTouchMode="true"
-            android:nextFocusDown="@+id/changeFolderButton"
-            android:nextFocusUp="@+id/checkNowButton"
-            android:padding="10dp" />
-
-        <TextView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
-            android:focusable="false"
-            android:text="@string/settings_download_folder"
-            android:textColor="@color/lt_text_primary"
-            android:textSize="14sp" />
-
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="4dp"
-            android:gravity="center_vertical"
-            android:orientation="horizontal">
-
-            <TextView
-                android:id="@+id/folderPathText"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:focusable="false"
-                android:textColor="@color/lt_text_secondary"
-                android:textSize="14sp" />
-
             <Button
-                android:id="@+id/changeFolderButton"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginStart="8dp"
-                android:background="@drawable/focus_border"
+                android:id="@+id/checkNowButton"
+                android:layout_width="match_parent"
+                android:layout_height="52dp"
+                android:layout_marginTop="16dp"
+                android:background="@drawable/lt_pill_red"
+                android:elevation="2dp"
                 android:focusable="true"
-                android:focusableInTouchMode="true"
-                android:nextFocusDown="@+id/wifiOnlySwitch"
-                android:nextFocusUp="@+id/defaultQualitySpinner"
-                android:padding="12dp"
-                android:text="@string/settings_change_folder"
+                android:minHeight="52dp"
+                android:nextFocusDown="@+id/defaultQualitySpinner"
+                android:nextFocusUp="@+id/autoUpdateSwitch"
+                android:text="@string/settings_check_now"
+                android:textColor="@color/lt_surface"
+                android:textSize="15sp"
+                android:textStyle="bold" />
+            <TextView
+                android:id="@+id/checkStatus"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:focusable="false"
+                android:paddingTop="8dp"
+                android:textColor="@color/lt_text_secondary"
+                android:textSize="14sp" />
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="12dp" android:orientation="horizontal">
+                <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:focusable="false" android:text="@string/settings_version" android:textColor="@color/lt_text_secondary" android:textSize="14sp" />
+                <TextView android:id="@+id/versionValue" android:layout_width="wrap_content" android:layout_height="wrap_content" android:focusable="false" android:textColor="@color/lt_text_primary" android:textSize="14sp" android:textStyle="bold" />
+            </LinearLayout>
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:orientation="horizontal">
+                <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:focusable="false" android:text="@string/settings_package" android:textColor="@color/lt_text_secondary" android:textSize="14sp" />
+                <TextView android:id="@+id/packageValue" android:layout_width="wrap_content" android:layout_height="wrap_content" android:focusable="false" android:textColor="@color/lt_text_primary" android:textSize="14sp" android:textStyle="bold" />
+            </LinearLayout>
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:orientation="horizontal">
+                <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:focusable="false" android:text="@string/settings_extractor" android:textColor="@color/lt_text_secondary" android:textSize="14sp" />
+                <TextView android:id="@+id/extractorValue" android:layout_width="wrap_content" android:layout_height="wrap_content" android:focusable="false" android:textColor="@color/lt_text_primary" android:textSize="14sp" android:textStyle="bold" />
+            </LinearLayout>
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:orientation="horizontal">
+                <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:focusable="false" android:text="@string/settings_channel" android:textColor="@color/lt_text_secondary" android:textSize="14sp" />
+                <TextView android:id="@+id/channelValue" android:layout_width="wrap_content" android:layout_height="wrap_content" android:focusable="false" android:textColor="@color/lt_text_primary" android:textSize="14sp" android:textStyle="bold" />
+            </LinearLayout>
+        </LinearLayout>
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="22dp" android:gravity="center_vertical" android:orientation="horizontal">
+            <ImageView android:layout_width="36dp" android:layout_height="36dp" android:background="@drawable/lt_icon_circle_red" android:contentDescription="@null" android:padding="9dp" android:src="@drawable/ic_download_white" />
+            <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginStart="10dp" android:focusable="false" android:text="@string/settings_section_downloads" android:textColor="@color/lt_text_primary" android:textSize="17sp" android:textStyle="bold" />
+        </LinearLayout>
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="10dp" android:background="@drawable/lt_card" android:elevation="2dp" android:orientation="vertical" android:padding="16dp">
+            <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="0dp" android:focusable="false" android:text="@string/settings_default_quality" android:textColor="@color/lt_text_primary" android:textSize="14sp" android:textStyle="bold" />
+            <Spinner android:id="@+id/defaultQualitySpinner" android:layout_width="match_parent" android:layout_height="52dp" android:layout_marginTop="6dp" android:background="@drawable/lt_pill_outline" android:focusable="true" android:nextFocusDown="@+id/changeFolderButton" android:nextFocusUp="@+id/checkNowButton" android:paddingStart="16dp" android:paddingEnd="16dp" />
+            <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="16dp" android:focusable="false" android:text="@string/settings_download_folder" android:textColor="@color/lt_text_primary" android:textSize="14sp" android:textStyle="bold" />
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="6dp" android:gravity="center_vertical" android:orientation="horizontal">
+                <TextView android:id="@+id/folderPathText" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:focusable="false" android:textColor="@color/lt_text_secondary" android:textSize="14sp" />
+                <Button android:id="@+id/changeFolderButton" android:layout_width="wrap_content" android:layout_height="44dp" android:layout_marginStart="8dp" android:background="@drawable/lt_pill_outline" android:focusable="true" android:minHeight="44dp" android:nextFocusDown="@+id/wifiOnlySwitch" android:nextFocusUp="@+id/defaultQualitySpinner" android:paddingStart="18dp" android:paddingEnd="18dp" android:text="@string/settings_change_folder" android:textColor="@color/lt_red" android:textSize="14sp" android:textStyle="bold" />
+            </LinearLayout>
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="16dp" android:gravity="center_vertical" android:orientation="horizontal">
+                <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:orientation="vertical">
+                    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:focusable="false" android:text="@string/settings_wifi_only" android:textColor="@color/lt_text_primary" android:textSize="15sp" android:textStyle="bold" />
+                    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:focusable="false" android:paddingTop="2dp" android:text="@string/settings_wifi_only_desc" android:textColor="@color/lt_text_secondary" android:textSize="13sp" />
+                </LinearLayout>
+                <androidx.appcompat.widget.SwitchCompat android:id="@+id/wifiOnlySwitch" android:layout_width="wrap_content" android:layout_height="wrap_content" android:focusable="true" android:nextFocusDown="@+id/mobileLimitSpinner" android:nextFocusUp="@+id/changeFolderButton" app:thumbTint="@color/lt_surface" app:trackTint="@color/lt_red" />
+            </LinearLayout>
+            <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="14dp" android:focusable="false" android:text="@string/settings_mobile_limit" android:textColor="@color/lt_text_primary" android:textSize="14sp" android:textStyle="bold" />
+            <Spinner android:id="@+id/mobileLimitSpinner" android:layout_width="match_parent" android:layout_height="52dp" android:layout_marginTop="6dp" android:background="@drawable/lt_pill_outline" android:focusable="true" android:nextFocusDown="@+id/wifiLimitSpinner" android:nextFocusUp="@+id/wifiOnlySwitch" android:paddingStart="16dp" android:paddingEnd="16dp" />
+            <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="14dp" android:focusable="false" android:text="@string/settings_wifi_limit" android:textColor="@color/lt_text_primary" android:textSize="14sp" android:textStyle="bold" />
+            <Spinner android:id="@+id/wifiLimitSpinner" android:layout_width="match_parent" android:layout_height="52dp" android:layout_marginTop="6dp" android:background="@drawable/lt_pill_outline" android:focusable="true" android:nextFocusDown="@+id/websiteButton" android:nextFocusUp="@+id/mobileLimitSpinner" android:paddingStart="16dp" android:paddingEnd="16dp" />
+        </LinearLayout>
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="22dp" android:gravity="center_vertical" android:orientation="horizontal">
+            <ImageView android:layout_width="36dp" android:layout_height="36dp" android:background="@drawable/lt_icon_circle_red" android:contentDescription="@null" android:padding="9dp" android:src="@drawable/ic_globe" />
+            <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginStart="10dp" android:focusable="false" android:text="@string/settings_section_about" android:textColor="@color/lt_text_primary" android:textSize="17sp" android:textStyle="bold" />
+        </LinearLayout>
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="10dp" android:background="@drawable/lt_card" android:elevation="2dp" android:orientation="vertical" android:padding="16dp">
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:focusable="false"
+                android:text="@string/settings_about_text"
+                android:textColor="@color/lt_text_secondary"
+                android:textSize="14sp" />
+            <Button
+                android:id="@+id/websiteButton"
+                android:layout_width="match_parent"
+                android:layout_height="52dp"
+                android:layout_marginTop="14dp"
+                android:background="@drawable/lt_pill_outline"
+                android:focusable="true"
+                android:minHeight="52dp"
+                android:nextFocusDown="@+id/diagnosticsButton"
+                android:nextFocusUp="@+id/wifiLimitSpinner"
+                android:text="@string/settings_website"
                 android:textColor="@color/lt_red"
-                android:textSize="14sp"
+                android:textSize="15sp"
+                android:textStyle="bold" />
+            <Button
+                android:id="@+id/diagnosticsButton"
+                android:layout_width="match_parent"
+                android:layout_height="52dp"
+                android:layout_marginTop="10dp"
+                android:background="@drawable/lt_pill_outline"
+                android:focusable="true"
+                android:minHeight="52dp"
+                android:nextFocusUp="@+id/websiteButton"
+                android:text="@string/settings_diagnostics"
+                android:textColor="@color/lt_red"
+                android:textSize="15sp"
                 android:textStyle="bold" />
         </LinearLayout>
-
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
-            android:background="@drawable/focus_border"
-            android:gravity="center_vertical"
-            android:orientation="horizontal"
-            android:padding="12dp">
-
-            <LinearLayout
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:orientation="vertical">
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:focusable="false"
-                    android:text="@string/settings_wifi_only"
-                    android:textColor="@color/lt_text_primary"
-                    android:textSize="15sp"
-                    android:textStyle="bold" />
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:focusable="false"
-                    android:paddingTop="2dp"
-                    android:text="@string/settings_wifi_only_desc"
-                    android:textColor="@color/lt_text_secondary"
-                    android:textSize="13sp" />
-            </LinearLayout>
-
-            <androidx.appcompat.widget.SwitchCompat
-                android:id="@+id/wifiOnlySwitch"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:focusable="true"
-                android:focusableInTouchMode="true"
-                android:nextFocusDown="@+id/mobileLimitSpinner"
-                android:nextFocusUp="@+id/changeFolderButton" />
-        </LinearLayout>
-
-        <TextView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
-            android:focusable="false"
-            android:text="@string/settings_mobile_limit"
-            android:textColor="@color/lt_text_primary"
-            android:textSize="14sp" />
-
-        <Spinner
-            android:id="@+id/mobileLimitSpinner"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="4dp"
-            android:background="@drawable/focus_border"
-            android:focusable="true"
-            android:focusableInTouchMode="true"
-            android:nextFocusDown="@+id/wifiLimitSpinner"
-            android:nextFocusUp="@+id/wifiOnlySwitch"
-            android:padding="10dp" />
-
-        <TextView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
-            android:focusable="false"
-            android:text="@string/settings_wifi_limit"
-            android:textColor="@color/lt_text_primary"
-            android:textSize="14sp" />
-
-        <Spinner
-            android:id="@+id/wifiLimitSpinner"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="4dp"
-            android:background="@drawable/focus_border"
-            android:focusable="true"
-            android:focusableInTouchMode="true"
-            android:nextFocusDown="@+id/websiteButton"
-            android:nextFocusUp="@+id/mobileLimitSpinner"
-            android:padding="10dp" />
-
-        <!-- About -->
-        <TextView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="20dp"
-            android:focusable="false"
-            android:text="@string/settings_section_about"
-            android:textColor="@color/lt_text_primary"
-            android:textSize="15sp"
-            android:textStyle="bold" />
-
-        <TextView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:focusable="false"
-            android:text="@string/settings_about_text"
-            android:textColor="@color/lt_text_secondary"
-            android:textSize="14sp" />
-
-        <Button
-            android:id="@+id/websiteButton"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:background="@drawable/focus_border"
-            android:focusable="true"
-            android:focusableInTouchMode="true"
-            android:nextFocusDown="@+id/diagnosticsButton"
-            android:nextFocusUp="@+id/wifiLimitSpinner"
-            android:padding="14dp"
-            android:text="@string/settings_website"
-            android:textColor="@color/lt_red"
-            android:textSize="15sp"
-            android:textStyle="bold" />
-
-        <!-- Copy diagnostics (v1.15.10): same persisted playback
-             snapshot as the error overlay's button, for reporting a
-             failure without opening a video first. -->
-        <Button
-            android:id="@+id/diagnosticsButton"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:background="@drawable/focus_border"
-            android:focusable="true"
-            android:focusableInTouchMode="true"
-            android:nextFocusUp="@+id/websiteButton"
-            android:padding="14dp"
-            android:text="@string/settings_diagnostics"
-            android:textColor="@color/lt_red"
-            android:textSize="15sp"
-            android:textStyle="bold" />
-
     </LinearLayout>
 </ScrollView>

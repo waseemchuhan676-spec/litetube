@@ -1,23 +1,70 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- One downloaded file (v1.13.0, §2): name, size + date, ⋮ menu with
-     Play / Play as Music / Rename / Delete / Share. -->
+<!-- One downloaded file (v1.15.33, screenshot layout): real video
+     thumbnail with quality bottom-left and duration bottom-right
+     overlays, title, "size | MP4 | date" meta, plain menu dots. -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
-    android:background="@color/lt_surface"
+    android:focusable="true"
     android:gravity="center_vertical"
     android:orientation="horizontal"
-    android:paddingBottom="12dp"
-    android:paddingLeft="12dp"
-    android:paddingRight="4dp"
-    android:paddingTop="12dp">
+    android:paddingStart="16dp"
+    android:paddingTop="8dp"
+    android:paddingEnd="4dp"
+    android:paddingBottom="8dp">
+
+    <FrameLayout
+        android:layout_width="128dp"
+        android:layout_height="72dp">
+        <ImageView
+            android:id="@+id/fileThumb"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:background="@drawable/lt_thumb_video"
+            android:contentDescription="@null"
+            android:scaleType="centerCrop" />
+        <ImageView
+            android:id="@+id/fileThumbIcon"
+            android:layout_width="28dp"
+            android:layout_height="28dp"
+            android:layout_gravity="center"
+            android:contentDescription="@null"
+            android:src="@drawable/ic_play_white" />
+        <TextView
+            android:id="@+id/fileQuality"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="bottom|start"
+            android:background="#99000000"
+            android:paddingStart="4dp"
+            android:paddingTop="1dp"
+            android:paddingEnd="4dp"
+            android:paddingBottom="1dp"
+            android:textColor="#FFD54F"
+            android:textSize="11sp"
+            android:textStyle="bold"
+            android:visibility="gone" />
+        <TextView
+            android:id="@+id/fileDuration"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="bottom|end"
+            android:background="#99000000"
+            android:paddingStart="4dp"
+            android:paddingTop="1dp"
+            android:paddingEnd="4dp"
+            android:paddingBottom="1dp"
+            android:textColor="@color/lt_surface"
+            android:textSize="11sp"
+            android:visibility="gone" />
+    </FrameLayout>
 
     <LinearLayout
         android:layout_width="0dp"
         android:layout_height="wrap_content"
+        android:layout_marginStart="12dp"
         android:layout_weight="1"
         android:orientation="vertical">
-
         <TextView
             android:id="@+id/fileTitle"
             android:layout_width="match_parent"
@@ -26,26 +73,22 @@
             android:maxLines="2"
             android:textColor="@color/lt_text_primary"
             android:textSize="15sp" />
-
         <TextView
             android:id="@+id/fileMeta"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="2dp"
+            android:layout_marginTop="5dp"
             android:textColor="@color/lt_text_secondary"
             android:textSize="13sp" />
-
     </LinearLayout>
 
     <ImageButton
         android:id="@+id/fileMenuButton"
-        android:layout_width="40dp"
-        android:layout_height="40dp"
-        android:background="@android:color/transparent"
+        android:layout_width="44dp"
+        android:layout_height="72dp"
+        android:background="?android:attr/selectableItemBackgroundBorderless"
         android:contentDescription="@string/files_share"
         android:focusable="true"
-        android:focusableInTouchMode="true"
-        android:padding="8dp"
-        android:src="@android:drawable/ic_menu_more" />
-
+        android:padding="10dp"
+        android:src="@drawable/ic_more_vert" />
 </LinearLayout>

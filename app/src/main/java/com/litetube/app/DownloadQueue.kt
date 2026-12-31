@@ -26,7 +26,19 @@ data class QueueItem(
      *  "Download all", so the queue dialog can summarise a batch
      *  (downloaded / failed / remaining). Blank for single
      *  downloads and for rows written by older builds. */
-    val batchId: String = ""
+    val batchId: String = "",
+    /** (v1.15.29) Rename typed in the download sheet, blank for
+     *  the title. Separate from [fileName], which the worker
+     *  overwrites with the real extension — reusing it would
+     *  orphan .part files on retry/resume. */
+    val fileNameOverride: String = "",
+    /** (v1.15.29) Exact audio stream the user picked in the sheet
+     *  (itag), -1 for "best audio" (playlist rows). */
+    val audioItag: Int = -1,
+    /** (v1.15.29) Live download speed, bytes/sec, written by the
+     *  worker with its throttled progress updates. 0 when not
+     *  downloading. */
+    val speedBytesPerSec: Long = 0
 )
 
 /**
@@ -51,8 +63,14 @@ class DownloadQueue(context: Context) {
     private val prefs = context.applicationContext
         .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
-    @Synchronized
-    fun load(): List<QueueItem> {
+    // (v1.15.32) One lock for ALL instances: every caller builds a
+    // fresh DownloadQueue, so @Synchronized on the instance locked
+    // nothing — the worker's 1 s progress write could overwrite the
+    // user's PAUSED/RESUME/Remove written in between, and Pause
+    // randomly "did not work".
+    fun load(): List<QueueItem> = synchronized(LOCK) { loadLocked() }
+
+    private fun loadLocked(): List<QueueItem> {
         val raw = prefs.getString(KEY_QUEUE, null) ?: return emptyList()
         return try {
             val array = JSONArray(raw)
@@ -64,37 +82,44 @@ class DownloadQueue(context: Context) {
 
     /** Adds [item]; false when the video is already queued or the
      *  active cap (20) is reached. */
-    @Synchronized
-    fun enqueue(item: QueueItem): Boolean {
-        val items = load().toMutableList()
-        if (items.any { it.id == item.id && it.status != QueueStatus.DONE }) return false
+    fun enqueue(item: QueueItem): Boolean = synchronized(LOCK) {
+        val items = loadLocked().toMutableList()
+        if (items.any { it.id == item.id && it.status != QueueStatus.DONE }) {
+            return@synchronized false
+        }
         val active = items.count { it.status != QueueStatus.DONE }
-        if (active >= MAX_ITEMS) return false
+        if (active >= MAX_ITEMS) return@synchronized false
+        // (v1.15.29) Re-downloading a finished video replaces its
+        // DONE row: two rows with one id made update/remove and
+        // the worker's isCancelled check read the old DONE row and
+        // cancel the new download at once.
+        items.removeAll { it.id == item.id && it.status == QueueStatus.DONE }
         items.add(item)
         save(items)
-        return true
+        true
     }
 
-    @Synchronized
     fun update(id: String, transform: (QueueItem) -> QueueItem) {
-        val items = load().toMutableList()
-        val index = items.indexOfFirst { it.id == id }
-        if (index < 0) return
-        items[index] = transform(items[index])
-        save(items)
+        synchronized(LOCK) {
+            val items = loadLocked().toMutableList()
+            val index = items.indexOfFirst { it.id == id }
+            if (index < 0) return
+            items[index] = transform(items[index])
+            save(items)
+        }
     }
 
-    @Synchronized
     fun remove(id: String) {
-        val items = load().filterNot { it.id == id }
-        save(items)
+        synchronized(LOCK) {
+            save(loadLocked().filterNot { it.id == id })
+        }
     }
 
     /** Removes DONE items (the queue dialog's "Clear finished"). */
-    @Synchronized
     fun clearFinished() {
-        val items = load().filterNot { it.status == QueueStatus.DONE }
-        save(items)
+        synchronized(LOCK) {
+            save(loadLocked().filterNot { it.status == QueueStatus.DONE })
+        }
     }
 
     private fun save(items: List<QueueItem>) {
@@ -114,6 +139,9 @@ class DownloadQueue(context: Context) {
         put("bytesDownloaded", item.bytesDownloaded)
         put("totalBytes", item.totalBytes)
         put("batchId", item.batchId)
+        put("fileNameOverride", item.fileNameOverride)
+        put("audioItag", item.audioItag)
+        put("speedBytesPerSec", item.speedBytesPerSec)
         if (item.error != null) put("error", item.error)
     }
 
@@ -136,10 +164,14 @@ class DownloadQueue(context: Context) {
         bytesDownloaded = json.optLong("bytesDownloaded"),
         totalBytes = json.optLong("totalBytes"),
         error = if (json.has("error")) json.optString("error") else null,
-        batchId = json.optString("batchId", "")
+        batchId = json.optString("batchId", ""),
+        fileNameOverride = json.optString("fileNameOverride", ""),
+        audioItag = json.optInt("audioItag", -1),
+        speedBytesPerSec = json.optLong("speedBytesPerSec", 0)
     )
 
     companion object {
+        private val LOCK = Any()
         private const val PREFS_NAME = "litetube_download_queue"
         private const val KEY_QUEUE = "queue"
         const val MAX_ITEMS = 100

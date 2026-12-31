@@ -251,6 +251,60 @@ class Phase2DownloadTest {
         )
     }
 
+    // ---- Codec preference (v1.15.36 download-lag fix) ----
+
+    private fun videoWithCodec(
+        itag: Int,
+        format: MediaFormat,
+        codec: String,
+        bitrate: Int
+    ): VideoStream = VideoStream.Builder()
+        .setId(itag.toString())
+        .setContent("https://x/$itag", true)
+        .setIsVideoOnly(true)
+        .setResolution("1080p")
+        .setMediaFormat(format)
+        .setDeliveryMethod(DeliveryMethod.DASH)
+        .setCodec(codec)
+        .setBitrate(bitrate)
+        .build()
+
+    @Test
+    fun selectDash_mp4RowIsH264NeverAv1() {
+        val av1 = videoWithCodec(
+            399, MediaFormat.MPEG_4, "av01.0.08M.08", 9000
+        )
+        val avc = videoWithCodec(
+            137, MediaFormat.MPEG_4, "avc1.640028", 4000
+        )
+        val a = audio(140, DeliveryMethod.DASH, MediaFormat.M4A, "https://x/a")
+        // AV1 has the higher bitrate but must not fill the MP4 row.
+        val pair = QualitySelector.selectDash(listOf(av1, avc), listOf(a), 1080)
+        assertNotNull(pair)
+        assertEquals(avc, pair!!.video)
+        // AV1 alone: no MP4 pair at all.
+        assertNull(QualitySelector.selectDash(listOf(av1), listOf(a), 1080))
+    }
+
+    @Test
+    fun selectDashWebm_webmRowIsVp9NeverAv1() {
+        val av1 = videoWithCodec(
+            399, MediaFormat.WEBM, "av01.0.08M.08", 9000
+        )
+        val vp9 = videoWithCodec(
+            248, MediaFormat.WEBM, "vp9", 4000
+        )
+        val a = audio(251, DeliveryMethod.DASH, MediaFormat.WEBM, "https://x/a")
+        val pair = QualitySelector.selectDashWebm(
+            listOf(av1, vp9), listOf(a), 1080
+        )
+        assertNotNull(pair)
+        assertEquals(vp9, pair!!.video)
+        assertNull(
+            QualitySelector.selectDashWebm(listOf(av1), listOf(a), 1080)
+        )
+    }
+
     // ---- Muxer container fallback ----
 
     @Test
@@ -286,5 +340,37 @@ class Phase2DownloadTest {
         )
         // AVC+Opus fits neither.
         assertNull(DashMuxer.containerFor("video/avc", "audio/opus", mp4))
+    }
+
+    // ---- A/V sync common-zero normalize (v1.15.39) ----
+
+    @Test
+    fun commonOffset_isEarlierTrackStart() {
+        // Video earliest frame 0, AAC priming -21ms: offset is the
+        // priming time, so audio starts at 0 and video at 21ms —
+        // the real gap is kept, neither track is zeroed alone.
+        assertEquals(-21_000L, DashMuxer.commonOffsetUs(0L, -21_000L))
+        // Segment-style start: both tracks seconds in.
+        assertEquals(
+            5_000_000L,
+            DashMuxer.commonOffsetUs(5_083_000L, 5_000_000L)
+        )
+        // Missing probe on one side falls back to the other.
+        assertEquals(83_000L, DashMuxer.commonOffsetUs(83_000L, null))
+        assertEquals(0L, DashMuxer.commonOffsetUs(null, null))
+    }
+
+    @Test
+    fun shiftedTime_primingLandsAtZero_gapPreserved() {
+        val offset = DashMuxer.commonOffsetUs(0L, -21_000L)
+        assertEquals(0L, DashMuxer.shiftedTimeUs(-21_000L, offset))
+        assertEquals(21_000L, DashMuxer.shiftedTimeUs(0L, offset))
+        // Same relative gap one minute in.
+        assertEquals(
+            60_021_000L, DashMuxer.shiftedTimeUs(60_000_000L, offset)
+        )
+        // Guard: a sample earlier than the scanned window pins
+        // to zero instead of going negative into MediaMuxer.
+        assertEquals(0L, DashMuxer.shiftedTimeUs(-50_000L, offset))
     }
 }
