@@ -132,8 +132,6 @@ class FilesActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // (v1.15.35) Diagnostics: proves this screen really opened.
-        Toast.makeText(this, "My Files khul gaya", Toast.LENGTH_SHORT).show()
         setContentView(R.layout.activity_files)
 
         tabDownloads = findViewById(R.id.filesTabDownloads)
