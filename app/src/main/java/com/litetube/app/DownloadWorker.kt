@@ -48,6 +48,10 @@ class DownloadWorker(
             val item = queue.load().firstOrNull { it.status == QueueStatus.QUEUED }
                 ?: return Result.success()
             queue.update(item.id) { it.copy(status = QueueStatus.DOWNLOADING, speedBytesPerSec = 0) }
+            // (v1.15.32) Notification-bar progress from the start.
+            queue.load().firstOrNull { it.id == item.id }?.let {
+                DownloadNotifications.showProgress(applicationContext, it)
+            }
             // (v1.15.25) Failed attempt retries with a fresh resolve
             // from the next ladder client; parts on disk resume.
             for (attempt in 0..2) {
@@ -61,6 +65,13 @@ class DownloadWorker(
                 if (after == null || after.status != QueueStatus.FAILED) break
                 val err = after.error.orEmpty()
                 if (err.contains("limit") || err.contains("No stream")) break
+            }
+            // (v1.15.32) Final failure (retries exhausted) gets a
+            // notification with Resume; per-attempt failures don't.
+            queue.load().firstOrNull { it.id == item.id }?.let {
+                if (it.status == QueueStatus.FAILED) {
+                    DownloadNotifications.showFailed(applicationContext, it)
+                }
             }
         }
     }
@@ -309,6 +320,17 @@ class DownloadWorker(
                             speedBytesPerSec = speed
                         )
                     }
+                    // (v1.15.32) Same 1 s cadence updates the
+                    // notification bar. Only while still
+                    // DOWNLOADING — a just-tapped Pause must not
+                    // be overwritten by a progress notification.
+                    queue.load().firstOrNull { it.id == item.id }?.let {
+                        if (it.status == QueueStatus.DOWNLOADING) {
+                            DownloadNotifications.showProgress(
+                                applicationContext, it
+                            )
+                        }
+                    }
                 }
             }
         // Pause / remove while downloading: the row's status changes
@@ -401,6 +423,9 @@ class DownloadWorker(
                 }
                 // The finished file joins the local download index
                 // (§2), so My Files and the index agree.
+                queue.load().firstOrNull { it.id == item.id }?.let {
+                    DownloadNotifications.showComplete(applicationContext, it)
+                }
                 DownloadIndex(applicationContext).record(
                     pageUrl = item.pageUrl,
                     title = streams.title,
@@ -417,6 +442,16 @@ class DownloadWorker(
                     } else {
                         it.copy(speedBytesPerSec = 0)
                     }
+                }
+                // (v1.15.32) Paused stays in the notification bar
+                // with Resume; removed row = no notification.
+                val current = queue.load().firstOrNull { it.id == item.id }
+                if (current != null && current.status == QueueStatus.PAUSED) {
+                    DownloadNotifications.showProgress(
+                        applicationContext, current
+                    )
+                } else if (current == null) {
+                    DownloadNotifications.cancel(applicationContext, item.id)
                 }
             }
             is DownloadEngine.EngineResult.Failed -> {
@@ -441,9 +476,15 @@ class DownloadWorker(
     companion object {
         const val UNIQUE_WORK_NAME = "litetube_download_queue"
 
-        /** Starts the drain worker (KEEP: a running drain is left
-         *  alone). The WiFi-only Settings gate is a constraint here,
-         *  so the work waits for WiFi instead of failing on mobile. */
+        /** Starts the drain worker. (v1.15.32) APPEND_OR_REPLACE,
+         *  not KEEP: with KEEP, a Resume tapped in the moment the
+         *  old drain had finished its loop but WorkManager had not
+         *  marked it complete was silently discarded and the item
+         *  stayed QUEUED forever. Appended work runs after the
+         *  current drain, so downloads stay sequential; a chained
+         *  run that finds nothing QUEUED exits at once. The
+         *  WiFi-only Settings gate is a constraint here, so the
+         *  work waits for WiFi instead of failing on mobile. */
         fun enqueueDrainWork(context: Context, wifiOnly: Boolean) {
             val constraints = androidx.work.Constraints.Builder().apply {
                 if (wifiOnly) {
@@ -455,7 +496,7 @@ class DownloadWorker(
                 .build()
             WorkManager.getInstance(context).beginUniqueWork(
                 UNIQUE_WORK_NAME,
-                ExistingWorkPolicy.KEEP,
+                ExistingWorkPolicy.APPEND_OR_REPLACE,
                 request
             ).enqueue()
         }

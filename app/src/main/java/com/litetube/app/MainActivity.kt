@@ -4055,6 +4055,7 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, R.string.queue_full, Toast.LENGTH_SHORT).show()
             return
         }
+        DownloadNotifications.requestPermissionIfNeeded(this)
         DownloadWorker.enqueueDrainWork(this, settings.wifiOnlyDownloads)
         val wifiWait = settings.wifiOnlyDownloads &&
             settings.currentNetworkType() != NetworkType.WIFI
@@ -4115,6 +4116,7 @@ class MainActivity : AppCompatActivity() {
         if (enqueued > 0) {
             // One drain worker for the whole queue (KEEP: a running
             // drain is left alone). WiFi-only is its constraint.
+            DownloadNotifications.requestPermissionIfNeeded(this)
             DownloadWorker.enqueueDrainWork(this, settings.wifiOnlyDownloads)
         }
         if (enqueued > 0 || skipped > 0) {

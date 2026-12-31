@@ -63,8 +63,14 @@ class DownloadQueue(context: Context) {
     private val prefs = context.applicationContext
         .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
-    @Synchronized
-    fun load(): List<QueueItem> {
+    // (v1.15.32) One lock for ALL instances: every caller builds a
+    // fresh DownloadQueue, so @Synchronized on the instance locked
+    // nothing — the worker's 1 s progress write could overwrite the
+    // user's PAUSED/RESUME/Remove written in between, and Pause
+    // randomly "did not work".
+    fun load(): List<QueueItem> = synchronized(LOCK) { loadLocked() }
+
+    private fun loadLocked(): List<QueueItem> {
         val raw = prefs.getString(KEY_QUEUE, null) ?: return emptyList()
         return try {
             val array = JSONArray(raw)
@@ -76,12 +82,13 @@ class DownloadQueue(context: Context) {
 
     /** Adds [item]; false when the video is already queued or the
      *  active cap (20) is reached. */
-    @Synchronized
-    fun enqueue(item: QueueItem): Boolean {
-        val items = load().toMutableList()
-        if (items.any { it.id == item.id && it.status != QueueStatus.DONE }) return false
+    fun enqueue(item: QueueItem): Boolean = synchronized(LOCK) {
+        val items = loadLocked().toMutableList()
+        if (items.any { it.id == item.id && it.status != QueueStatus.DONE }) {
+            return@synchronized false
+        }
         val active = items.count { it.status != QueueStatus.DONE }
-        if (active >= MAX_ITEMS) return false
+        if (active >= MAX_ITEMS) return@synchronized false
         // (v1.15.29) Re-downloading a finished video replaces its
         // DONE row: two rows with one id made update/remove and
         // the worker's isCancelled check read the old DONE row and
@@ -89,29 +96,30 @@ class DownloadQueue(context: Context) {
         items.removeAll { it.id == item.id && it.status == QueueStatus.DONE }
         items.add(item)
         save(items)
-        return true
+        true
     }
 
-    @Synchronized
     fun update(id: String, transform: (QueueItem) -> QueueItem) {
-        val items = load().toMutableList()
-        val index = items.indexOfFirst { it.id == id }
-        if (index < 0) return
-        items[index] = transform(items[index])
-        save(items)
+        synchronized(LOCK) {
+            val items = loadLocked().toMutableList()
+            val index = items.indexOfFirst { it.id == id }
+            if (index < 0) return
+            items[index] = transform(items[index])
+            save(items)
+        }
     }
 
-    @Synchronized
     fun remove(id: String) {
-        val items = load().filterNot { it.id == id }
-        save(items)
+        synchronized(LOCK) {
+            save(loadLocked().filterNot { it.id == id })
+        }
     }
 
     /** Removes DONE items (the queue dialog's "Clear finished"). */
-    @Synchronized
     fun clearFinished() {
-        val items = load().filterNot { it.status == QueueStatus.DONE }
-        save(items)
+        synchronized(LOCK) {
+            save(loadLocked().filterNot { it.status == QueueStatus.DONE })
+        }
     }
 
     private fun save(items: List<QueueItem>) {
@@ -163,6 +171,7 @@ class DownloadQueue(context: Context) {
     )
 
     companion object {
+        private val LOCK = Any()
         private const val PREFS_NAME = "litetube_download_queue"
         private const val KEY_QUEUE = "queue"
         const val MAX_ITEMS = 100

@@ -82,6 +82,10 @@ class FilesActivity : AppCompatActivity() {
     private lateinit var activeScroll: ScrollView
     private lateinit var activeContainer: LinearLayout
     private var lastActiveIds: Set<String> = emptySet()
+    /** (v1.15.32) Active rows kept and updated in place: rebuilding
+     *  every row each second ate Pause/Remove taps mid-rebuild. */
+    private val activeRows = mutableMapOf<String, View>()
+    private var activeRowSignature: String = ""
     private val activeRefreshRunnable = object : Runnable {
         override fun run() {
             refreshActiveDownloads()
@@ -201,23 +205,39 @@ class FilesActivity : AppCompatActivity() {
         val activeIds = items.map { it.id }.toSet()
         if (currentTab != Tab.DOWNLOADS || items.isEmpty()) {
             activeScroll.visibility = View.GONE
+            activeRowSignature = ""
+            activeRows.clear()
             if (lastActiveIds.isNotEmpty() && activeIds.isEmpty()) loadFiles()
             lastActiveIds = activeIds
             return
         }
         activeScroll.visibility = View.VISIBLE
-        activeContainer.removeAllViews()
-        activeContainer.addView(TextView(this).apply {
-            text = getString(R.string.files_active_downloads)
-            textSize = 16f
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
-            setTextColor(ContextCompat.getColor(this@FilesActivity, R.color.lt_text_primary))
-            setPadding(4, 0, 0, 10)
-        })
-        for (item in items) {
-            activeContainer.addView(
-                bindQueueRow(item, activeContainer) { refreshActiveDownloads() }
-            )
+        // Rebuild only when the item set or a status changed (the
+        // Pause/Resume button depends on status); progress-only
+        // ticks update the existing rows so taps are never eaten.
+        val signature = items.joinToString("|") { "${it.id}:${it.status}" }
+        if (signature != activeRowSignature) {
+            activeRowSignature = signature
+            activeRows.clear()
+            activeContainer.removeAllViews()
+            activeContainer.addView(TextView(this).apply {
+                text = getString(R.string.files_active_downloads)
+                textSize = 16f
+                setTypeface(typeface, android.graphics.Typeface.BOLD)
+                setTextColor(ContextCompat.getColor(this@FilesActivity, R.color.lt_text_primary))
+                setPadding(4, 0, 0, 10)
+            })
+            for (item in items) {
+                val row = bindQueueRow(item, activeContainer) {
+                    refreshActiveDownloads()
+                }
+                activeRows[item.id] = row
+                activeContainer.addView(row)
+            }
+        } else {
+            for (item in items) {
+                activeRows[item.id]?.let { updateQueueRowProgress(it, item) }
+            }
         }
         if (lastActiveIds.isNotEmpty() && !activeIds.containsAll(lastActiveIds)) {
             loadFiles()
@@ -534,31 +554,10 @@ class FilesActivity : AppCompatActivity() {
         val row = LayoutInflater.from(this)
             .inflate(R.layout.item_queue, parent, false)
         val titleView = row.findViewById<TextView>(R.id.queueTitle)
-        val statusView = row.findViewById<TextView>(R.id.queueStatus)
-        val progressBar = row.findViewById<android.widget.ProgressBar>(R.id.queueProgress)
         val actionButton = row.findViewById<Button>(R.id.queueActionButton)
         val removeButton = row.findViewById<Button>(R.id.queueRemoveButton)
         titleView.text = item.title
-        statusView.text = queueStatusText(item)
-        // (v1.15.30) Big percent on the card; blank when no total.
-        val percentView = row.findViewById<TextView>(R.id.queuePercent)
-        percentView.text = if (
-            item.status == QueueStatus.DOWNLOADING && item.totalBytes > 0
-        ) {
-            "${(item.bytesDownloaded * 100 / item.totalBytes).toInt().coerceIn(0, 100)}%"
-        } else {
-            ""
-        }
-        if (item.status == QueueStatus.DOWNLOADING && item.totalBytes > 0) {
-            progressBar.visibility = View.VISIBLE
-            progressBar.progress =
-                (item.bytesDownloaded * 100 / item.totalBytes).toInt().coerceIn(0, 100)
-        } else if (item.status == QueueStatus.DOWNLOADING) {
-            progressBar.visibility = View.VISIBLE
-            progressBar.isIndeterminate = true
-        } else {
-            progressBar.visibility = View.GONE
-        }
+        updateQueueRowProgress(row, item)
         when (item.status) {
             QueueStatus.QUEUED, QueueStatus.DOWNLOADING -> {
                 actionButton.text = getString(R.string.queue_pause)
@@ -581,6 +580,7 @@ class FilesActivity : AppCompatActivity() {
                             speedBytesPerSec = 0
                         )
                     }
+                    DownloadNotifications.requestPermissionIfNeeded(this)
                     DownloadWorker.enqueueDrainWork(
                         this, AppSettings(this).wifiOnlyDownloads
                     )
@@ -595,9 +595,40 @@ class FilesActivity : AppCompatActivity() {
             // Removing the downloading item also cancels its
             // engine run (the row disappears under it).
             queue.remove(item.id)
+            DownloadNotifications.cancel(this, item.id)
             refresh()
         }
         return row
+    }
+
+    /** Progress-only refresh of an existing queue row (v1.15.32):
+     *  status line, big percent and bar — buttons untouched, so a
+     *  tap in progress is never eaten by the 1 s refresh. Paused
+     *  keeps its percent/bar/MB instead of going blank. */
+    private fun updateQueueRowProgress(row: View, item: QueueItem) {
+        row.findViewById<TextView>(R.id.queueStatus).text =
+            queueStatusText(item)
+        val percentView = row.findViewById<TextView>(R.id.queuePercent)
+        val progressBar =
+            row.findViewById<android.widget.ProgressBar>(R.id.queueProgress)
+        val showProgress = item.status == QueueStatus.DOWNLOADING ||
+            item.status == QueueStatus.PAUSED
+        if (showProgress && item.totalBytes > 0) {
+            val percent =
+                (item.bytesDownloaded * 100 / item.totalBytes).toInt()
+                    .coerceIn(0, 100)
+            percentView.text = "$percent%"
+            progressBar.visibility = View.VISIBLE
+            progressBar.isIndeterminate = false
+            progressBar.progress = percent
+        } else if (item.status == QueueStatus.DOWNLOADING) {
+            percentView.text = ""
+            progressBar.visibility = View.VISIBLE
+            progressBar.isIndeterminate = true
+        } else {
+            percentView.text = ""
+            progressBar.visibility = View.GONE
+        }
     }
 
     private fun queueStatusText(item: QueueItem): String {
@@ -626,7 +657,17 @@ class FilesActivity : AppCompatActivity() {
                     )
                 }
             }
-            QueueStatus.PAUSED -> getString(R.string.queue_paused)
+            QueueStatus.PAUSED -> if (item.totalBytes > 0) {
+                getString(
+                    R.string.queue_paused_detail,
+                    (item.bytesDownloaded * 100 / item.totalBytes).toInt()
+                        .coerceIn(0, 100),
+                    formatBytes(item.bytesDownloaded),
+                    formatBytes(item.totalBytes)
+                )
+            } else {
+                getString(R.string.queue_paused)
+            }
             QueueStatus.DONE -> getString(R.string.queue_done)
             QueueStatus.FAILED -> getString(
                 R.string.queue_failed, item.error ?: "?"
