@@ -77,6 +77,17 @@ class FilesActivity : AppCompatActivity() {
      *  % and status lines track the drain worker. */
     private var queueDialog: AlertDialog? = null
     private var queueContainer: LinearLayout? = null
+    /** (v1.15.29) Inline active-downloads section above the file
+     *  list, refreshed every 2 s while this screen is resumed. */
+    private lateinit var activeScroll: ScrollView
+    private lateinit var activeContainer: LinearLayout
+    private var lastActiveIds: Set<String> = emptySet()
+    private val activeRefreshRunnable = object : Runnable {
+        override fun run() {
+            refreshActiveDownloads()
+            queueRefreshHandler.postDelayed(this, 2000)
+        }
+    }
     private val queueRefreshHandler = Handler(Looper.getMainLooper())
     private val queueRefreshRunnable = object : Runnable {
         override fun run() {
@@ -98,6 +109,8 @@ class FilesActivity : AppCompatActivity() {
         tabVideos.setOnClickListener { selectTab(Tab.VIDEOS) }
         tabMusic.setOnClickListener { selectTab(Tab.MUSIC) }
 
+        activeScroll = findViewById(R.id.filesActiveScroll)
+        activeContainer = findViewById(R.id.filesActiveDownloads)
         emptyText = findViewById(R.id.filesEmptyText)
         val list = findViewById<RecyclerView>(R.id.filesList)
         list.layoutManager = LinearLayoutManager(this)
@@ -127,12 +140,21 @@ class FilesActivity : AppCompatActivity() {
         // A file deleted / renamed elsewhere (or a download finished
         // while this screen was open) shows up on return.
         loadFiles()
+        refreshActiveDownloads()
+        queueRefreshHandler.removeCallbacks(activeRefreshRunnable)
+        queueRefreshHandler.postDelayed(activeRefreshRunnable, 2000)
+    }
+
+    override fun onPause() {
+        super.onPause()
+        queueRefreshHandler.removeCallbacks(activeRefreshRunnable)
     }
 
     private fun selectTab(tab: Tab) {
         currentTab = tab
         updateTabButtons()
         loadFiles()
+        refreshActiveDownloads()
     }
 
     private fun updateTabButtons() {
@@ -156,7 +178,51 @@ class FilesActivity : AppCompatActivity() {
         files.clear()
         files.addAll(queryLiteTubeFiles(currentTab))
         adapter.notifyDataSetChanged()
-        emptyText.visibility = if (files.isEmpty()) View.VISIBLE else View.GONE
+        // (v1.15.29) No "empty" text while a download is running
+        // above the list — the screen is not empty.
+        val activeShowing = ::activeScroll.isInitialized &&
+            activeScroll.visibility == View.VISIBLE
+        emptyText.visibility =
+            if (files.isEmpty() && !activeShowing) View.VISIBLE else View.GONE
+    }
+
+    /**
+     * (v1.15.29) Active queue rows inline above the finished
+     * files: progress bar, percent, downloaded/total and speed,
+     * with the same Pause/Resume/Remove as the queue dialog.
+     * Only on the DOWNLOADS tab; a row that finishes triggers a
+     * file-list reload so the finished file appears at once.
+     */
+    private fun refreshActiveDownloads() {
+        if (!::activeContainer.isInitialized) return
+        val items = DownloadQueue(this).load()
+            .filter { it.status != QueueStatus.DONE }
+        val activeIds = items.map { it.id }.toSet()
+        if (currentTab != Tab.DOWNLOADS || items.isEmpty()) {
+            activeScroll.visibility = View.GONE
+            if (lastActiveIds.isNotEmpty() && activeIds.isEmpty()) loadFiles()
+            lastActiveIds = activeIds
+            return
+        }
+        activeScroll.visibility = View.VISIBLE
+        activeContainer.removeAllViews()
+        activeContainer.addView(TextView(this).apply {
+            text = getString(R.string.files_active_downloads)
+            textSize = 15f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setTextColor(ContextCompat.getColor(this@FilesActivity, R.color.lt_text_primary))
+            setPadding(0, 0, 0, 4)
+        })
+        for (item in items) {
+            activeContainer.addView(
+                bindQueueRow(item, activeContainer) { refreshActiveDownloads() }
+            )
+        }
+        if (lastActiveIds.isNotEmpty() && !activeIds.containsAll(lastActiveIds)) {
+            loadFiles()
+        }
+        lastActiveIds = activeIds
+        if (files.isEmpty()) emptyText.visibility = View.GONE
     }
 
     /** MediaStore query for the current tab (see the class doc). */
@@ -433,7 +499,6 @@ class FilesActivity : AppCompatActivity() {
             })
             return
         }
-        val inflater = LayoutInflater.from(this)
         // Batch summary (v1.13.7): one line per playlist batch in
         // the queue — downloaded / failed / remaining — so the user
         // sees how a whole "Download all" is going without opening
@@ -453,59 +518,103 @@ class FilesActivity : AppCompatActivity() {
             })
         }
         for (item in items) {
-            val row = inflater.inflate(R.layout.item_queue, container, false)
-            val titleView = row.findViewById<TextView>(R.id.queueTitle)
-            val statusView = row.findViewById<TextView>(R.id.queueStatus)
-            val actionButton = row.findViewById<Button>(R.id.queueActionButton)
-            val removeButton = row.findViewById<Button>(R.id.queueRemoveButton)
-            titleView.text = item.title
-            statusView.text = queueStatusText(item)
-            when (item.status) {
-                QueueStatus.QUEUED, QueueStatus.DOWNLOADING -> {
-                    actionButton.text = getString(R.string.queue_pause)
-                    actionButton.setOnClickListener {
-                        // The drain worker sees PAUSED at the next
-                        // buffer and aborts, keeping the .part file.
-                        queue.update(item.id) { it.copy(status = QueueStatus.PAUSED) }
-                        refreshQueueList()
-                    }
-                }
-                QueueStatus.PAUSED, QueueStatus.FAILED -> {
-                    actionButton.text = getString(R.string.queue_resume)
-                    actionButton.setOnClickListener {
-                        queue.update(item.id) {
-                            it.copy(status = QueueStatus.QUEUED, error = null)
-                        }
-                        DownloadWorker.enqueueDrainWork(
-                            this, AppSettings(this).wifiOnlyDownloads
-                        )
-                        refreshQueueList()
-                    }
-                }
-                QueueStatus.DONE -> {
-                    actionButton.visibility = View.GONE
-                }
-            }
-            removeButton.setOnClickListener {
-                // Removing the downloading item also cancels its
-                // engine run (the row disappears under it).
-                queue.remove(item.id)
-                refreshQueueList()
-            }
-            container.addView(row)
+            container.addView(bindQueueRow(item, container) { refreshQueueList() })
         }
+    }
+
+    /** One queue row (dialog + inline active section share this):
+     *  title, status with progress/speed, bar, Pause/Resume/Remove. */
+    private fun bindQueueRow(
+        item: QueueItem,
+        parent: ViewGroup,
+        refresh: () -> Unit
+    ): View {
+        val queue = DownloadQueue(this)
+        val row = LayoutInflater.from(this)
+            .inflate(R.layout.item_queue, parent, false)
+        val titleView = row.findViewById<TextView>(R.id.queueTitle)
+        val statusView = row.findViewById<TextView>(R.id.queueStatus)
+        val progressBar = row.findViewById<android.widget.ProgressBar>(R.id.queueProgress)
+        val actionButton = row.findViewById<Button>(R.id.queueActionButton)
+        val removeButton = row.findViewById<Button>(R.id.queueRemoveButton)
+        titleView.text = item.title
+        statusView.text = queueStatusText(item)
+        if (item.status == QueueStatus.DOWNLOADING && item.totalBytes > 0) {
+            progressBar.visibility = View.VISIBLE
+            progressBar.progress =
+                (item.bytesDownloaded * 100 / item.totalBytes).toInt().coerceIn(0, 100)
+        } else if (item.status == QueueStatus.DOWNLOADING) {
+            progressBar.visibility = View.VISIBLE
+            progressBar.isIndeterminate = true
+        } else {
+            progressBar.visibility = View.GONE
+        }
+        when (item.status) {
+            QueueStatus.QUEUED, QueueStatus.DOWNLOADING -> {
+                actionButton.text = getString(R.string.queue_pause)
+                actionButton.setOnClickListener {
+                    // The drain worker sees PAUSED at the next
+                    // buffer and aborts, keeping the .part file.
+                    queue.update(item.id) {
+                        it.copy(status = QueueStatus.PAUSED, speedBytesPerSec = 0)
+                    }
+                    refresh()
+                }
+            }
+            QueueStatus.PAUSED, QueueStatus.FAILED -> {
+                actionButton.text = getString(R.string.queue_resume)
+                actionButton.setOnClickListener {
+                    queue.update(item.id) {
+                        it.copy(
+                            status = QueueStatus.QUEUED,
+                            error = null,
+                            speedBytesPerSec = 0
+                        )
+                    }
+                    DownloadWorker.enqueueDrainWork(
+                        this, AppSettings(this).wifiOnlyDownloads
+                    )
+                    refresh()
+                }
+            }
+            QueueStatus.DONE -> {
+                actionButton.visibility = View.GONE
+            }
+        }
+        removeButton.setOnClickListener {
+            // Removing the downloading item also cancels its
+            // engine run (the row disappears under it).
+            queue.remove(item.id)
+            refresh()
+        }
+        return row
     }
 
     private fun queueStatusText(item: QueueItem): String {
         return when (item.status) {
             QueueStatus.QUEUED -> getString(R.string.queue_queued)
             QueueStatus.DOWNLOADING -> {
-                val percent = if (item.totalBytes > 0) {
-                    (item.bytesDownloaded * 100 / item.totalBytes).toInt()
+                // (v1.15.29) Percent + downloaded/total + speed.
+                // Unknown total: downloaded + speed only, never a
+                // made-up percent.
+                if (item.totalBytes > 0) {
+                    val percent =
+                        (item.bytesDownloaded * 100 / item.totalBytes).toInt()
+                            .coerceIn(0, 100)
+                    getString(
+                        R.string.queue_downloading_detail,
+                        percent,
+                        formatBytes(item.bytesDownloaded),
+                        formatBytes(item.totalBytes),
+                        formatBytes(item.speedBytesPerSec)
+                    )
                 } else {
-                    0
+                    getString(
+                        R.string.queue_downloading_unknown_total,
+                        formatBytes(item.bytesDownloaded),
+                        formatBytes(item.speedBytesPerSec)
+                    )
                 }
-                getString(R.string.queue_downloading, percent)
             }
             QueueStatus.PAUSED -> getString(R.string.queue_paused)
             QueueStatus.DONE -> getString(R.string.queue_done)
@@ -513,6 +622,16 @@ class FilesActivity : AppCompatActivity() {
                 R.string.queue_failed, item.error ?: "?"
             )
         }
+    }
+
+    /** "62.0 MB" / "850 KB" for progress + speed lines. */
+    private fun formatBytes(bytes: Long): String {
+        if (bytes < 1024) return "$bytes B"
+        val kb = bytes / 1024.0
+        if (kb < 1024) return "%.0f KB".format(kb)
+        val mb = kb / 1024.0
+        if (mb < 1024) return "%.1f MB".format(mb)
+        return "%.2f GB".format(mb / 1024.0)
     }
 
     private class FilesAdapter(

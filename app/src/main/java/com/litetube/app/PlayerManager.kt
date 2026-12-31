@@ -8,6 +8,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.TransferListener
 import androidx.media3.datasource.okhttp.OkHttpDataSource
@@ -238,6 +239,58 @@ private class RecordingDataSource(
 }
 
 /**
+ * (v1.15.29) Scheme routing: http/https opens go to [httpFactory]
+ * (recording OkHttp, optionally behind the media cache); every
+ * other scheme — content:// from My Files, file:// — goes to
+ * [localFactory] (Media3 DefaultDataSource). Before this, the
+ * player's only data source was OkHttp, so a downloaded file's
+ * content:// URI died as HttpDataSourceException "Malformed URL"
+ * (code 1004) and My Files playback never worked. Local files
+ * also bypass the media cache: caching a file that is already on
+ * the device only wastes the 200MB cache. The delegate is chosen
+ * per open, so one player instance serves online and local media.
+ */
+@OptIn(UnstableApi::class)
+private class SchemeRoutingDataSource(
+    private val httpFactory: DataSource.Factory,
+    private val localFactory: DataSource.Factory
+) : DataSource {
+
+    private var delegate: DataSource? = null
+    private val transferListeners = mutableListOf<TransferListener>()
+
+    override fun addTransferListener(transferListener: TransferListener) {
+        transferListeners += transferListener
+        delegate?.addTransferListener(transferListener)
+    }
+
+    override fun open(dataSpec: DataSpec): Long {
+        val scheme = dataSpec.uri.scheme?.lowercase()
+        val chosen = if (scheme == "http" || scheme == "https") {
+            httpFactory.createDataSource()
+        } else {
+            localFactory.createDataSource()
+        }
+        transferListeners.forEach { chosen.addTransferListener(it) }
+        delegate = chosen
+        return chosen.open(dataSpec)
+    }
+
+    override fun read(buffer: ByteArray, offset: Int, length: Int): Int =
+        checkNotNull(delegate) { "read before open" }.read(buffer, offset, length)
+
+    override fun getUri(): Uri? = delegate?.uri
+
+    override fun getResponseHeaders(): Map<String, List<String>> =
+        delegate?.responseHeaders ?: emptyMap()
+
+    override fun close() {
+        delegate?.close()
+        delegate = null
+    }
+}
+
+/**
  * Thin Media3 wrapper. The only tuning that matters on 1–2 GB TV boxes is
  * the buffer: small enough to never OOM, large enough to survive slow
  * connections. 15s min / 30s max / 1s to start / 5s after a rebuffer is
@@ -248,6 +301,8 @@ private class RecordingDataSource(
  * headlessly and never renders video.
  */
 class PlayerManager(context: Context, private val okHttpClientForSubtitles: OkHttpClient) {
+
+    private val appContext: Context = context.applicationContext
 
     val player: ExoPlayer = createPlayer(context, okHttpClientForSubtitles)
 
@@ -261,7 +316,7 @@ class PlayerManager(context: Context, private val okHttpClientForSubtitles: OkHt
      *  capture and non-video guard. */
     @OptIn(UnstableApi::class)
     private val mediaSourceFactory = DefaultMediaSourceFactory(
-        recordingDataSourceFactory(okHttpClientForSubtitles)
+        recordingDataSourceFactory(appContext, okHttpClientForSubtitles)
     ).setLoadErrorHandlingPolicy(attestationLoadErrorPolicy())
 
     /** One shared player factory (v1.13.0, §1): the Activity player
@@ -346,8 +401,16 @@ class PlayerManager(context: Context, private val okHttpClientForSubtitles: OkHt
          *  open. (The MPD branch is dead today — the fork returns
          *  "" — this is insurance for a future revival.) */
         fun setGuardedDirectUris(uris: List<String>) {
+            // (v1.15.29) Only http/https media is guarded: a local
+            // content:// / file:// URI (My Files) is not a direct
+            // stream, and guarding it would run the online
+            // non-video check against a file on the device.
             guardedDirectUris = uris
-                .filter { !it.endsWith(".mpd", ignoreCase = true) }
+                .filter {
+                    (it.startsWith("http://", ignoreCase = true) ||
+                        it.startsWith("https://", ignoreCase = true)) &&
+                        !it.endsWith(".mpd", ignoreCase = true)
+                }
                 .toSet()
         }
 
@@ -441,7 +504,9 @@ class PlayerManager(context: Context, private val okHttpClientForSubtitles: OkHt
                 ).also { cacheInstance = it }
             }
 
-        fun recordingDataSourceFactory(okHttpClient: OkHttpClient): DataSource.Factory =
+        /** The recording OkHttp factory alone — http/https only. */
+        @OptIn(UnstableApi::class)
+        fun recordingHttpDataSourceFactory(okHttpClient: OkHttpClient): DataSource.Factory =
             DataSource.Factory {
                 RecordingDataSource(
                     OkHttpDataSource.Factory(okHttpClient)
@@ -450,6 +515,27 @@ class PlayerManager(context: Context, private val okHttpClientForSubtitles: OkHt
                             YoutubeHeaders.defaultRequestProperties
                         )
                         .createDataSource()
+                )
+            }
+
+        /** (v1.15.29) Local schemes (content://, file://) through
+         *  Media3's DefaultDataSource. */
+        @OptIn(UnstableApi::class)
+        fun localDataSourceFactory(context: Context): DataSource.Factory =
+            DefaultDataSource.Factory(context.applicationContext)
+
+        /** (v1.15.29) Scheme-aware factory: http/https through the
+         *  recording OkHttp source (guard + diagnostics unchanged),
+         *  local schemes through DefaultDataSource. */
+        @OptIn(UnstableApi::class)
+        fun recordingDataSourceFactory(
+            context: Context,
+            okHttpClient: OkHttpClient
+        ): DataSource.Factory =
+            DataSource.Factory {
+                SchemeRoutingDataSource(
+                    recordingHttpDataSourceFactory(okHttpClient),
+                    localDataSourceFactory(context)
                 )
             }
 
@@ -505,10 +591,19 @@ class PlayerManager(context: Context, private val okHttpClientForSubtitles: OkHt
             // merged sources.
             // (v1.15.18) 200MB media cache: repeat/seek-back/retry no longer
             // re-download. Singleton SimpleCache per process.
-            val dataSourceFactory = CacheDataSource.Factory()
+            // (v1.15.29) Cache wraps ONLY the http path: a local
+            // content:// / file:// open routes straight to
+            // DefaultDataSource, uncached and unguarded.
+            val cacheFactory = CacheDataSource.Factory()
                 .setCache(mediaCache(context))
-                .setUpstreamDataSourceFactory(recordingDataSourceFactory(okHttpClient))
+                .setUpstreamDataSourceFactory(recordingHttpDataSourceFactory(okHttpClient))
                 .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+            val dataSourceFactory = DataSource.Factory {
+                SchemeRoutingDataSource(
+                    cacheFactory,
+                    localDataSourceFactory(context)
+                )
+            }
             val loadControl = DefaultLoadControl.Builder()
                 .setBufferDurationsMs(
                     /* minBufferMs = */ 15_000,
@@ -703,7 +798,7 @@ class PlayerManager(context: Context, private val okHttpClientForSubtitles: OkHt
             // sample with the subtitle parser named by the
             // configuration's mime type, no container sniffing.
             val subtitleFactory = SingleSampleMediaSource.Factory(
-                recordingDataSourceFactory(okHttpClientForSubtitles)
+                recordingDataSourceFactory(appContext, okHttpClientForSubtitles)
             )
             // Media3 1.3.1: SingleSampleMediaSource.Factory
             // .createMediaSource takes the SubtitleConfiguration

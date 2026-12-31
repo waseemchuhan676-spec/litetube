@@ -82,6 +82,23 @@
 
     </LinearLayout>
 
+    <!-- Active downloads (v1.15.29): queue rows with live progress
+         + speed, above the finished files. Hidden when idle. -->
+    <ScrollView
+        android:id="@+id/filesActiveScroll"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="12dp"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:id="@+id/filesActiveDownloads"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical" />
+
+    </ScrollView>
+
     <TextView
         android:id="@+id/filesEmptyText"
         android:layout_width="match_parent"

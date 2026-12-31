@@ -26,7 +26,19 @@ data class QueueItem(
      *  "Download all", so the queue dialog can summarise a batch
      *  (downloaded / failed / remaining). Blank for single
      *  downloads and for rows written by older builds. */
-    val batchId: String = ""
+    val batchId: String = "",
+    /** (v1.15.29) Rename typed in the download sheet, blank for
+     *  the title. Separate from [fileName], which the worker
+     *  overwrites with the real extension — reusing it would
+     *  orphan .part files on retry/resume. */
+    val fileNameOverride: String = "",
+    /** (v1.15.29) Exact audio stream the user picked in the sheet
+     *  (itag), -1 for "best audio" (playlist rows). */
+    val audioItag: Int = -1,
+    /** (v1.15.29) Live download speed, bytes/sec, written by the
+     *  worker with its throttled progress updates. 0 when not
+     *  downloading. */
+    val speedBytesPerSec: Long = 0
 )
 
 /**
@@ -70,6 +82,11 @@ class DownloadQueue(context: Context) {
         if (items.any { it.id == item.id && it.status != QueueStatus.DONE }) return false
         val active = items.count { it.status != QueueStatus.DONE }
         if (active >= MAX_ITEMS) return false
+        // (v1.15.29) Re-downloading a finished video replaces its
+        // DONE row: two rows with one id made update/remove and
+        // the worker's isCancelled check read the old DONE row and
+        // cancel the new download at once.
+        items.removeAll { it.id == item.id && it.status == QueueStatus.DONE }
         items.add(item)
         save(items)
         return true
@@ -114,6 +131,9 @@ class DownloadQueue(context: Context) {
         put("bytesDownloaded", item.bytesDownloaded)
         put("totalBytes", item.totalBytes)
         put("batchId", item.batchId)
+        put("fileNameOverride", item.fileNameOverride)
+        put("audioItag", item.audioItag)
+        put("speedBytesPerSec", item.speedBytesPerSec)
         if (item.error != null) put("error", item.error)
     }
 
@@ -136,7 +156,10 @@ class DownloadQueue(context: Context) {
         bytesDownloaded = json.optLong("bytesDownloaded"),
         totalBytes = json.optLong("totalBytes"),
         error = if (json.has("error")) json.optString("error") else null,
-        batchId = json.optString("batchId", "")
+        batchId = json.optString("batchId", ""),
+        fileNameOverride = json.optString("fileNameOverride", ""),
+        audioItag = json.optInt("audioItag", -1),
+        speedBytesPerSec = json.optLong("speedBytesPerSec", 0)
     )
 
     companion object {

@@ -275,6 +275,11 @@ class MainActivity : AppCompatActivity() {
     private lateinit var chipIndianPop: TextView
     private lateinit var chipComedy: TextView
     private lateinit var downloadsBadge: TextView
+    /** (v1.15.29) Badge/completion poll while resumed: single
+     *  downloads run in the queue worker now, so the badge must
+     *  fall and the Done toast must fire without a screen change. */
+    private var downloadsPollJob: kotlinx.coroutines.Job? = null
+    private var lastQueueStatuses: Map<String, QueueStatus> = emptyMap()
     private lateinit var playerAutoplayToggle: androidx.appcompat.widget.SwitchCompat
     private lateinit var playerCcButton: TextView
     private lateinit var playerQualityLabel: TextView
@@ -609,6 +614,19 @@ class MainActivity : AppCompatActivity() {
                 (error.cause?.javaClass?.simpleName ?: "") +
                     (causeMsg?.let { ": $it" } ?: "")
             )
+            // (v1.15.29) A local file (My Files) has no online
+            // recovery: SABR, re-resolve and the 360p/merged
+            // downgrades all need stream URLs this file does not
+            // have. Show the overlay at once; Retry replays the
+            // same content:// URI through the local data source.
+            if (currentIsLocalFile) {
+                trail("local>overlay")
+                showPlayerError(
+                    getString(R.string.player_error_playback),
+                    playerErrorDetail(error)
+                )
+                return
+            }
             // (v1.14.0) SABR session errors FIRST, before the URL
             // fallbacks: a SABR source has no URL, so every lookup
             // below returns null and the once-per-video URL flags
@@ -1573,7 +1591,12 @@ class MainActivity : AppCompatActivity() {
      */
     private fun handleLocalFileIntent(intent: Intent) {
         val uriString = intent.getStringExtra(EXTRA_LOCAL_URI) ?: return
-        val title = intent.getStringExtra(EXTRA_LOCAL_TITLE) ?: ""
+        // (v1.15.29) The intent title is the file name — strip the
+        // extension so the player title does not end in ".mp4".
+        val rawTitle = intent.getStringExtra(EXTRA_LOCAL_TITLE) ?: ""
+        val title = rawTitle.replace(
+            Regex("\\.(mp4|webm|mkv|m4a|mp3|opus|ogg)$", RegexOption.IGNORE_CASE), ""
+        )
         // One player only (§1): stop the background service first.
         stopService(Intent(this, PlaybackService::class.java))
         currentStreams = StreamSet(
@@ -1590,6 +1613,23 @@ class MainActivity : AppCompatActivity() {
         videoTitle.text = title
         videoMeta.text = ""
         statusText.text = ""
+        // (v1.15.29) Local-file chrome: this path never called
+        // updatePlayerChrome, so the previous online video's
+        // channel row and like pill stayed on screen. A downloaded
+        // file has no channel/likes — hide the row, and hide the
+        // action items that make no sense for a file already on
+        // the device (Save, Share, Download). Popup and Play Audio
+        // stay. updatePlayerChrome restores everything online.
+        findViewById<View>(R.id.playerChannelRow).visibility = View.GONE
+        findViewById<View>(R.id.actionSave).visibility = View.GONE
+        findViewById<View>(R.id.actionShare).visibility = View.GONE
+        findViewById<View>(R.id.actionDownload).visibility = View.GONE
+        if (::playerCcButton.isInitialized) {
+            playerCcButton.visibility = View.GONE
+        }
+        if (::playerQualityLabel.isInitialized) {
+            playerQualityLabel.text = ""
+        }
         hideSuggestions()
         playerView.visibility = View.VISIBLE
         feedSection.visibility = View.GONE
@@ -3217,16 +3257,12 @@ class MainActivity : AppCompatActivity() {
             val subfolder = folderValues.getOrElse(folderSpinner.selectedItemPosition) { "" }
             if (option.subtitleStream != null) {
                 downloadSubtitleFile(streams, option.subtitleStream)
-            } else if (option.dashVideo != null && option.dashAudio != null) {
-                downloadDashStreams(
-                    streams, option.quality, option.dashVideo, option.dashAudio,
-                    fileNameOverride = rename, subfolderOverride = subfolder
-                )
             } else {
-                downloadStreams(
-                    streams, option.quality, audioStream = option.audioStream,
-                    fileNameOverride = rename, subfolderOverride = subfolder
-                )
+                // (v1.15.29) Single downloads go through the queue
+                // too, so My Files shows the active download with
+                // progress + speed (the old GalleryDownloader path
+                // was invisible while it ran). Subtitles stay direct.
+                enqueueSingleDownload(streams, option, rename, subfolder)
             }
             refreshDownloadsBadge()
         }
@@ -3968,6 +4004,66 @@ class MainActivity : AppCompatActivity() {
                 .setNegativeButton(android.R.string.cancel, null)
                 .show()
         }
+    }
+
+    /**
+     * (v1.15.29) Single sheet download via the queue: the worker
+     * resolves fresh streams for the queued quality (exact audio
+     * itag and the sheet rename/subfolder ride the row), and My
+     * Files shows the active row with progress + speed. Downloads
+     * are sequential now — one at a time, like the playlist queue.
+     */
+    private fun enqueueSingleDownload(
+        streams: StreamSet,
+        option: QualityOption,
+        rename: String,
+        subfolder: String
+    ) {
+        if (!hasLegacyStoragePermission()) {
+            requestLegacyStoragePermission()
+            val text = getString(R.string.status_error)
+            statusText.text = text
+            Toast.makeText(this, text, Toast.LENGTH_SHORT).show()
+            return
+        }
+        settings.lastUsedQuality = option.quality
+        val queue = DownloadQueue(this)
+        val id = WatchHistory.extractVideoId(streams.pageUrl)
+            .ifBlank { streams.pageUrl }
+        val existing = queue.load().firstOrNull {
+            it.id == id && it.status != QueueStatus.DONE
+        }
+        if (existing != null) {
+            Toast.makeText(this, R.string.queue_already, Toast.LENGTH_SHORT).show()
+            return
+        }
+        val item = QueueItem(
+            id = id,
+            pageUrl = streams.pageUrl,
+            title = streams.title,
+            quality = option.quality,
+            fileName = QualitySelector.safeFileName(streams.title),
+            subfolder = subfolder,
+            status = QueueStatus.QUEUED,
+            bytesDownloaded = 0,
+            totalBytes = option.estimatedSizeBytes.takeIf { it > 0 } ?: -1,
+            error = null,
+            fileNameOverride = rename.trim(),
+            audioItag = option.audioStream?.itag ?: -1
+        )
+        if (!queue.enqueue(item)) {
+            Toast.makeText(this, R.string.queue_full, Toast.LENGTH_SHORT).show()
+            return
+        }
+        DownloadWorker.enqueueDrainWork(this, settings.wifiOnlyDownloads)
+        val wifiWait = settings.wifiOnlyDownloads &&
+            settings.currentNetworkType() != NetworkType.WIFI
+        Toast.makeText(
+            this,
+            if (wifiWait) R.string.queue_wifi_wait else R.string.status_downloading,
+            Toast.LENGTH_SHORT
+        ).show()
+        refreshDownloadsBadge()
     }
 
     /** Enqueues a playlist batch (v1.13.7): every video gets the
@@ -6255,6 +6351,12 @@ class MainActivity : AppCompatActivity() {
 
     /** Refresh top-bar + channel row for the loaded video. */
     private fun updatePlayerChrome(streams: StreamSet) {
+        // (v1.15.29) Undo the local-file chrome hiding: an online
+        // video always shows its channel row and full action row.
+        findViewById<View>(R.id.playerChannelRow).visibility = View.VISIBLE
+        findViewById<View>(R.id.actionSave).visibility = View.VISIBLE
+        findViewById<View>(R.id.actionShare).visibility = View.VISIBLE
+        findViewById<View>(R.id.actionDownload).visibility = View.VISIBLE
         if (::playerQualityLabel.isInitialized) {
             playerQualityLabel.text = qualityLabel(currentQuality)
         }
@@ -6518,6 +6620,46 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         refreshDownloadsBadge()
+        // (v1.15.29) Poll the queue every 3 s while visible: badge
+        // count + a toast when a download finishes or fails.
+        downloadsPollJob?.cancel()
+        lastQueueStatuses = try {
+            DownloadQueue(this).load().associate { it.id to it.status }
+        } catch (e: Exception) {
+            emptyMap()
+        }
+        downloadsPollJob = lifecycleScope.launch {
+            while (true) {
+                delay(3000)
+                refreshDownloadsBadge()
+                val items = try {
+                    DownloadQueue(this@MainActivity).load()
+                } catch (e: Exception) {
+                    emptyList()
+                }
+                for (item in items) {
+                    val before = lastQueueStatuses[item.id]
+                    if (before != null && before != item.status) {
+                        if (item.status == QueueStatus.DONE) {
+                            Toast.makeText(
+                                this@MainActivity,
+                                getString(R.string.queue_done) + ": " + item.title,
+                                Toast.LENGTH_LONG
+                            ).show()
+                        } else if (item.status == QueueStatus.FAILED) {
+                            Toast.makeText(
+                                this@MainActivity,
+                                getString(
+                                    R.string.queue_failed, item.error ?: "?"
+                                ),
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
+                    }
+                }
+                lastQueueStatuses = items.associate { it.id to it.status }
+            }
+        }
         // Returning from the "Install unknown apps" settings screen?
         // Install the already-downloaded update at once, no re-download.
         (application as LiteTubeApp).updateManager.installPendingUpdate()
@@ -6570,6 +6712,8 @@ class MainActivity : AppCompatActivity() {
 
     override fun onPause() {
         super.onPause()
+        downloadsPollJob?.cancel()
+        downloadsPollJob = null
         // Never leave the mic open while the activity is not visible:
         // clear `listening` first so the cancel's late onError is ignored.
         listening = false

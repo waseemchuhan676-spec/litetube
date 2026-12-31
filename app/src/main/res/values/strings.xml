@@ -203,6 +203,13 @@
     <string name="queue_failed">Failed: %1$s</string>
     <string name="queue_done">Done</string>
     <string name="queue_added">Added to the download queue.</string>
+    <!-- Single download via queue (v1.15.29): progress + speed in My Files. -->
+    <string name="queue_downloading_detail">Downloading… %1$d%% • %2$s / %3$s • %4$s/s</string>
+    <string name="queue_downloading_unknown_total">Downloading… %1$s • %2$s/s</string>
+    <string name="queue_already">Already in the download queue.</string>
+    <string name="queue_full">Download queue is full.</string>
+    <string name="queue_wifi_wait">Queued — will start on WiFi.</string>
+    <string name="files_active_downloads">Downloading now</string>
     <string name="playlist_download_title">Download playlist?</string>
     <string name="playlist_download_message">%1$d videos will download one by one.</string>
     <string name="playlist_enqueued">Playlist added to the download queue.</string>
