@@ -1960,7 +1960,7 @@ class MainActivity : AppCompatActivity() {
         selectChip(chipAll)
         downloadsBadge = findViewById(R.id.downloadsBadge)
         findViewById<View>(R.id.downloadsButton).setOnClickListener {
-            startActivity(Intent(this, FilesActivity::class.java))
+            openScreen(FilesActivity::class.java, "My Files")
         }
         refreshDownloadsBadge()
 
@@ -2231,14 +2231,14 @@ class MainActivity : AppCompatActivity() {
             // My Files (v1.13.0, §2): the in-app library screen. The
             // old system-Downloads intent survives as the fallback
             // inside FilesActivity (and openDownloadsFolder below).
-            startActivity(Intent(this, FilesActivity::class.java))
+            openScreen(FilesActivity::class.java, "My Files")
         }
         findViewById<View>(R.id.bottomMe).setOnClickListener {
             selectBottomTab(TAB_ME)
             // (v1.15.27) Real Me screen. The old dialog set both a
             // message and items; Android showed only the message
             // (version + Close), so the tab looked dead.
-            startActivity(Intent(this, MeActivity::class.java))
+            openScreen(MeActivity::class.java, "Me")
         }
         selectBottomTab(TAB_HOME)
     }
@@ -2491,12 +2491,26 @@ class MainActivity : AppCompatActivity() {
      * v1.6.0 reference) and returns the others to the plain white pill
      * style. Null clears the selection (used by GAME, which has no chip).
      */
-    /** Active-download badge on the top download icon (v1.15.21). */
+    /**
+     * Active-download badge on the top download icon (v1.15.21).
+     * The queue file is read on IO (v1.15.34), never on the main
+     * thread; only the badge update comes back to the UI.
+     */
     private fun refreshDownloadsBadge() {
         if (!::downloadsBadge.isInitialized) return
-        val active = try {
-            DownloadQueue(this).load().count { it.status != QueueStatus.DONE }
-        } catch (e: Exception) { 0 }
+        lifecycleScope.launch {
+            val active = withContext(Dispatchers.IO) {
+                try {
+                    DownloadQueue(this@MainActivity).load()
+                        .count { it.status != QueueStatus.DONE }
+                } catch (e: Exception) { 0 }
+            }
+            updateDownloadsBadge(active)
+        }
+    }
+
+    private fun updateDownloadsBadge(active: Int) {
+        if (!::downloadsBadge.isInitialized) return
         downloadsBadge.text = if (active > 9) "9+" else active.toString()
         downloadsBadge.visibility = if (active > 0) View.VISIBLE else View.GONE
     }
@@ -2674,7 +2688,24 @@ class MainActivity : AppCompatActivity() {
 
     /** Opens the professional Settings screen (v1.5.0). */
     private fun openSettings() {
-        startActivity(Intent(this, SettingsActivity::class.java))
+        openScreen(SettingsActivity::class.java, "Settings")
+    }
+
+    /**
+     * Opens an in-app screen with a visible failure (v1.15.34): if
+     * the launch ever fails, the user sees why in a toast instead
+     * of a tap that silently does nothing.
+     */
+    private fun openScreen(cls: Class<*>, name: String) {
+        try {
+            startActivity(Intent(this, cls))
+        } catch (e: Exception) {
+            Toast.makeText(
+                this,
+                name + " could not open: " + (e.message ?: e.javaClass.simpleName),
+                Toast.LENGTH_LONG
+            ).show()
+        }
     }
 
     /**
@@ -6625,20 +6656,29 @@ class MainActivity : AppCompatActivity() {
         // (v1.15.29) Poll the queue every 3 s while visible: badge
         // count + a toast when a download finishes or fails.
         downloadsPollJob?.cancel()
-        lastQueueStatuses = try {
-            DownloadQueue(this).load().associate { it.id to it.status }
-        } catch (e: Exception) {
-            emptyMap()
-        }
         downloadsPollJob = lifecycleScope.launch {
+            // Queue reads run on IO (v1.15.34); the main thread only
+            // applies the badge/toast results.
+            lastQueueStatuses = withContext(Dispatchers.IO) {
+                try {
+                    DownloadQueue(this@MainActivity).load()
+                        .associate { it.id to it.status }
+                } catch (e: Exception) {
+                    emptyMap()
+                }
+            }
             while (true) {
                 delay(3000)
-                refreshDownloadsBadge()
-                val items = try {
-                    DownloadQueue(this@MainActivity).load()
-                } catch (e: Exception) {
-                    emptyList()
+                val items = withContext(Dispatchers.IO) {
+                    try {
+                        DownloadQueue(this@MainActivity).load()
+                    } catch (e: Exception) {
+                        emptyList()
+                    }
                 }
+                updateDownloadsBadge(
+                    items.count { it.status != QueueStatus.DONE }
+                )
                 for (item in items) {
                     val before = lastQueueStatuses[item.id]
                     if (before != null && before != item.status) {

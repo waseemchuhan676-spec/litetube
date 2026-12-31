@@ -168,12 +168,27 @@ class SplashActivity : AppCompatActivity() {
         }
     }
 
+    /**
+     * The single handover point (v1.15.34): every path — video end,
+     * 4.5 s cap, animated-splash timer, tap skip, key skip — comes
+     * through here exactly once. The video player is fully stopped
+     * and its surface released BEFORE home opens, so MainActivity
+     * gets a clean window with working touch focus. (v1.15.33
+     * skipped on ACTION_DOWN while the VideoView surface was still
+     * tearing down; on the user's phone home then showed but every
+     * tap only rippled and no command followed.)
+     */
     private fun handOver() {
         if (handedOver) return
         handedOver = true
         handoverJob?.cancel()
         try {
-            findViewById<VideoView>(R.id.splashVideo).stopPlayback()
+            val video = findViewById<VideoView>(R.id.splashVideo)
+            video.setOnCompletionListener(null)
+            video.setOnErrorListener(null)
+            video.stopPlayback()
+            video.suspend()
+            video.visibility = View.GONE
         } catch (e: Exception) {
             // Already gone; handover continues either way.
         }
@@ -182,15 +197,16 @@ class SplashActivity : AppCompatActivity() {
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        if (event.action == MotionEvent.ACTION_DOWN) handOver()
-        return super.onTouchEvent(event)
+        // Skip on finger-UP, not DOWN (v1.15.34): handing over while
+        // the finger is still down races the VideoView surface
+        // teardown against MainActivity's window focus.
+        if (event.action == MotionEvent.ACTION_UP) handOver()
+        return true
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (event.action == KeyEvent.ACTION_DOWN) {
-            handOver()
-            return true
-        }
-        return super.dispatchKeyEvent(event)
+        // Same rule for remote keys: act on key-UP, consume DOWN.
+        if (event.action == KeyEvent.ACTION_UP) handOver()
+        return true
     }
 }
