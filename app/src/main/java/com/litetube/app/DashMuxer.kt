@@ -93,10 +93,26 @@ object DashMuxer {
                     audioExtractor.getTrackFormat(audioTrack)
                 )
                 muxer.start()
+                // (v1.15.39) A/V sync: normalize both tracks to a
+                // COMMON zero. The source video-only and audio-only
+                // files do not start at the same timestamp (B-frame
+                // reorder puts the first video frame's presentation
+                // time a few frames in; AAC priming puts the first
+                // audio sample slightly negative). Writing each
+                // track's raw timestamps let players start the
+                // later track late — video first, voice after.
+                // Subtracting ONE shared offset (the earlier of the
+                // two tracks' earliest presentation times) from
+                // every sample of BOTH tracks starts both near zero
+                // while keeping their real relative offset intact.
+                val timeOffsetUs = commonOffsetUs(
+                    earliestVideoTimeUs(videoExtractor, videoTrack),
+                    earliestAudioTimeUs(audioExtractor, audioTrack)
+                )
                 copyTracksInterleaved(
                     videoExtractor, videoTrack, videoOut,
                     audioExtractor, audioTrack, audioOut,
-                    muxer
+                    muxer, timeOffsetUs
                 )
                 muxer.stop()
             } finally {
@@ -157,6 +173,82 @@ object DashMuxer {
         }
     }
 
+    /**
+     * (v1.15.39) The single offset subtracted from every sample of
+     * both tracks: the earlier of the two tracks' earliest
+     * presentation times. One shared value (never one per track —
+     * per-track normalization is exactly what breaks lip-sync),
+     * so the audio/video gap the source files carry is preserved
+     * and both tracks start at/near zero. Null (a track with no
+     * readable first sample) is ignored; both null means no shift.
+     */
+    internal fun commonOffsetUs(
+        videoEarliestUs: Long?,
+        audioEarliestUs: Long?
+    ): Long = listOfNotNull(videoEarliestUs, audioEarliestUs)
+        .minOrNull() ?: 0L
+
+    /** (v1.15.39) A raw source timestamp on the common timeline.
+     *  Negative AAC priming samples land at/near zero instead of
+     *  being dropped. The coerce is only a guard for a sample
+     *  earlier than the scanned window — dropping the sample
+     *  would hurt sync more than pinning it to zero. */
+    internal fun shiftedTimeUs(rawTimeUs: Long, offsetUs: Long): Long =
+        (rawTimeUs - offsetUs).coerceAtLeast(0L)
+
+    /**
+     * (v1.15.39) Earliest PRESENTATION time in the video track.
+     * Samples arrive in decode order, so the first sample (an
+     * I-frame) is not the earliest shown frame — the B-frames
+     * after it present earlier. Scan the opening samples'
+     * timestamps (reorder depth is a handful of frames; 120
+     * samples / 1s past the minimum is far beyond it), then seek
+     * back to the first sync sample so copying starts from the
+     * beginning. Null when the track has no sample.
+     */
+    private fun earliestVideoTimeUs(
+        extractor: MediaExtractor,
+        trackIndex: Int
+    ): Long? {
+        extractor.selectTrack(trackIndex)
+        if (extractor.sampleTrackIndex != trackIndex) return null
+        val firstTimeUs = extractor.sampleTime
+        var earliestUs = firstTimeUs
+        var scanned = 0
+        while (scanned < 120 && extractor.sampleTrackIndex == trackIndex) {
+            val timeUs = extractor.sampleTime
+            if (timeUs < earliestUs) earliestUs = timeUs
+            scanned++
+            if (scanned > 30 && timeUs > earliestUs + 1_000_000L) break
+            if (!extractor.advance()) break
+        }
+        // Back to the start: previous sync at/before the first
+        // frame is the first keyframe itself, in decode order.
+        extractor.seekTo(firstTimeUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+        if (extractor.sampleTrackIndex != trackIndex ||
+            extractor.sampleTime != firstTimeUs
+        ) {
+            extractor.seekTo(0L, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+        }
+        return earliestUs
+    }
+
+    /**
+     * (v1.15.39) Earliest audio presentation time = the first
+     * sample's timestamp (audio has no reorder; AAC priming makes
+     * it slightly negative, which is real timeline information).
+     * Only peeked, never advanced, so the copy still starts at
+     * that priming sample. Null when the track has no sample.
+     */
+    private fun earliestAudioTimeUs(
+        extractor: MediaExtractor,
+        trackIndex: Int
+    ): Long? {
+        extractor.selectTrack(trackIndex)
+        if (extractor.sampleTrackIndex != trackIndex) return null
+        return extractor.sampleTime
+    }
+
     /** First track whose MIME type starts with [mimePrefix]
      *  ("video/" or "audio/"), or null when there is none. */
     private fun selectTrack(extractor: MediaExtractor, mimePrefix: String): Int? {
@@ -173,7 +265,8 @@ object DashMuxer {
     private class TrackReader(
         private val extractor: MediaExtractor,
         private val trackIndex: Int,
-        val outTrack: Int
+        val outTrack: Int,
+        private val timeOffsetUs: Long
     ) {
         private val buffer: ByteBuffer
         val info = MediaCodec.BufferInfo()
@@ -184,7 +277,12 @@ object DashMuxer {
         private var lastWrittenTimeUs = -1L
 
         init {
-            extractor.selectTrack(trackIndex)
+            // Already selected by the earliest-time probe; selecting
+            // again is harmless but guard anyway.
+            try {
+                extractor.selectTrack(trackIndex)
+            } catch (_: Exception) {
+            }
             // Buffer sized from KEY_MAX_INPUT_SIZE with a 4 MB floor
             // (4K keyframes overflow the old hardcoded 1 MB) and a
             // 16 MB cap for low-RAM boxes.
@@ -200,9 +298,12 @@ object DashMuxer {
             loadNext()
         }
 
-        /** Reads the next usable sample into the buffer. Samples
-         *  with a negative timestamp are skipped — MediaMuxer
-         *  throws on those. */
+        /** Reads the next usable sample into the buffer.
+         *  (v1.15.39) Negative raw timestamps are NOT skipped any
+         *  more: AAC priming samples carry them, and dropping one
+         *  pushed the whole audio track late. The common offset
+         *  shifts them to at/near zero, where MediaMuxer accepts
+         *  them, so they are written like any other sample. */
         fun loadNext() {
             hasSample = false
             sampleTimeUs = Long.MAX_VALUE
@@ -211,7 +312,7 @@ object DashMuxer {
                 val size = extractor.readSampleData(buffer, 0)
                 if (size < 0) return
                 val timeUs = extractor.sampleTime
-                if (size > 0 && timeUs >= 0) {
+                if (size > 0) {
                     info.offset = 0
                     info.size = size
                     // Only the keyframe flag is meaningful for a
@@ -219,7 +320,7 @@ object DashMuxer {
                     // bits the extractor may report.
                     info.flags = extractor.sampleFlags and
                         MediaCodec.BUFFER_FLAG_KEY_FRAME
-                    sampleTimeUs = timeUs
+                    sampleTimeUs = shiftedTimeUs(timeUs, timeOffsetUs)
                     hasSample = true
                     return
                 }
@@ -235,7 +336,13 @@ object DashMuxer {
          *  times and made playback judder in other players. The
          *  clamp now applies only when MediaMuxer itself rejects
          *  the real timestamp — a genuine error, not every
-         *  B-frame. */
+         *  B-frame — and then only by the minimum step
+         *  (last+1us), so even that last-resort path moves one
+         *  frame by microseconds-to-a-frame, never the whole
+         *  track, and lip-sync survives. A rejection for any
+         *  other reason (timestamp already ahead) is rethrown:
+         *  the download fails honestly instead of writing a
+         *  silently out-of-sync file. (v1.15.39) */
         fun writeAndAdvance(muxer: MediaMuxer) {
             buffer.position(0)
             info.presentationTimeUs = sampleTimeUs
@@ -279,10 +386,11 @@ object DashMuxer {
         audioExtractor: MediaExtractor,
         audioTrack: Int,
         audioOut: Int,
-        muxer: MediaMuxer
+        muxer: MediaMuxer,
+        timeOffsetUs: Long
     ) {
-        val video = TrackReader(videoExtractor, videoTrack, videoOut)
-        val audio = TrackReader(audioExtractor, audioTrack, audioOut)
+        val video = TrackReader(videoExtractor, videoTrack, videoOut, timeOffsetUs)
+        val audio = TrackReader(audioExtractor, audioTrack, audioOut, timeOffsetUs)
         try {
             while (video.hasSample || audio.hasSample) {
                 val writeVideo = when {
