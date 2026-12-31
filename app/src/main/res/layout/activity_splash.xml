@@ -1,49 +1,78 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Splash / starting screen (v1.10.0, YouTube/VidMate style): full-screen
-     dark navy, the LittleTube logo + name centered, a small loading
-     spinner at the bottom. Shows for ~1.5s while the app starts, then
-     SplashActivity hands over to MainActivity. Nothing here is
-     focusable, so D-Pad users can never get stuck on it. -->
+<!-- Animated splash (v1.15.31, Pro TV Live style): gradient background,
+     pulsing red glow ring, big logo scaling in with overshoot, name and
+     tagline rising under it, red progress bar filling at the bottom.
+     The old flat-navy static splash (small logo + spinner) is gone;
+     v1.15.29 fade was so subtle it looked unchanged on the phone.
+     Nothing focusable; tap or any key skips to home. -->
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="@color/lt_navy">
+    android:background="@drawable/splash_bg">
 
     <LinearLayout
-        android:id="@+id/splashLogoBlock"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_gravity="center"
         android:gravity="center_horizontal"
         android:orientation="vertical">
 
-        <ImageView
-            android:id="@+id/splashLogo"
-            android:layout_width="120dp"
-            android:layout_height="84dp"
-            android:contentDescription="@string/app_name"
-            android:focusable="false"
-            android:src="@drawable/ic_littletube_logo" />
+        <FrameLayout
+            android:layout_width="220dp"
+            android:layout_height="220dp">
+
+            <View
+                android:id="@+id/splashGlow"
+                android:layout_width="220dp"
+                android:layout_height="220dp"
+                android:background="@drawable/splash_glow"
+                android:focusable="false" />
+
+            <ImageView
+                android:id="@+id/splashLogo"
+                android:layout_width="170dp"
+                android:layout_height="119dp"
+                android:layout_gravity="center"
+                android:contentDescription="@string/app_name"
+                android:focusable="false"
+                android:src="@drawable/ic_littletube_logo" />
+        </FrameLayout>
 
         <TextView
             android:id="@+id/splashName"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:focusable="false"
-            android:paddingTop="16dp"
+            android:paddingTop="20dp"
             android:text="@string/app_name"
             android:textColor="@color/lt_surface"
-            android:textSize="28sp"
+            android:textSize="36sp"
             android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/splashTagline"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:focusable="false"
+            android:paddingTop="6dp"
+            android:text="Watch - Download - Enjoy"
+            android:textColor="#FF8A8A"
+            android:textSize="15sp" />
     </LinearLayout>
 
-    <ProgressBar
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
+    <FrameLayout
+        android:layout_width="180dp"
+        android:layout_height="5dp"
         android:layout_gravity="bottom|center_horizontal"
-        android:layout_marginBottom="64dp"
-        android:focusable="false"
-        android:indeterminate="true"
-        android:indeterminateTint="@color/lt_surface" />
+        android:layout_marginBottom="72dp"
+        android:background="#33FFFFFF">
+
+        <View
+            android:id="@+id/splashProgress"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:background="@color/lt_red"
+            android:focusable="false" />
+    </FrameLayout>
 
 </FrameLayout>

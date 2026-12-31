@@ -36,21 +36,68 @@ class SplashActivity : AppCompatActivity() {
 
         val logo = findViewById<View>(R.id.splashLogo)
         val name = findViewById<View>(R.id.splashName)
+        val glow = findViewById<View>(R.id.splashGlow)
+        val tagline = findViewById<View>(R.id.splashTagline)
+        val progress = findViewById<View>(R.id.splashProgress)
 
+        // v1.15.31: clearly visible animation. v1.15.29 only faded the
+        // same small logo on the same flat navy, so on the phone it
+        // looked like the old static splash. Now: gradient background,
+        // pulsing red glow ring, big logo with overshoot, tagline, and
+        // a red progress bar filling over the splash duration.
         logo.alpha = 0f
-        logo.scaleX = 0.6f
-        logo.scaleY = 0.6f
+        logo.scaleX = 0.45f
+        logo.scaleY = 0.45f
         name.alpha = 0f
-        name.translationY = 24f
+        name.translationY = 36f
+        tagline.alpha = 0f
+        tagline.translationY = 24f
+        glow.alpha = 0f
+        glow.scaleX = 0.7f
+        glow.scaleY = 0.7f
+        progress.scaleX = 0f
+        progress.pivotX = 0f
 
         val logoIn = AnimatorSet().apply {
             playTogether(
                 ObjectAnimator.ofFloat(logo, View.ALPHA, 0f, 1f),
-                ObjectAnimator.ofFloat(logo, View.SCALE_X, 0.6f, 1f),
-                ObjectAnimator.ofFloat(logo, View.SCALE_Y, 0.6f, 1f)
+                ObjectAnimator.ofFloat(logo, View.SCALE_X, 0.45f, 1f),
+                ObjectAnimator.ofFloat(logo, View.SCALE_Y, 0.45f, 1f)
+            )
+            duration = 1000
+            interpolator = OvershootInterpolator(2.2f)
+        }
+        val glowIn = AnimatorSet().apply {
+            playTogether(
+                ObjectAnimator.ofFloat(glow, View.ALPHA, 0f, 1f),
+                ObjectAnimator.ofFloat(glow, View.SCALE_X, 0.7f, 1f),
+                ObjectAnimator.ofFloat(glow, View.SCALE_Y, 0.7f, 1f)
+            )
+            duration = 800
+            interpolator = DecelerateInterpolator()
+        }
+        // Gentle pulse after the ring lands, so the splash visibly lives.
+        val glowPulse = AnimatorSet().apply {
+            playTogether(
+                ObjectAnimator.ofFloat(glow, View.SCALE_X, 1f, 1.08f, 1f),
+                ObjectAnimator.ofFloat(glow, View.SCALE_Y, 1f, 1.08f, 1f),
+                ObjectAnimator.ofFloat(glow, View.ALPHA, 1f, 0.55f, 1f)
             )
             duration = 900
-            interpolator = OvershootInterpolator(1.6f)
+            startDelay = 850
+        }
+        val taglineIn = AnimatorSet().apply {
+            playTogether(
+                ObjectAnimator.ofFloat(tagline, View.ALPHA, 0f, 1f),
+                ObjectAnimator.ofFloat(tagline, View.TRANSLATION_Y, 24f, 0f)
+            )
+            duration = 600
+            startDelay = 650
+            interpolator = DecelerateInterpolator()
+        }
+        val progressFill = ObjectAnimator.ofFloat(progress, View.SCALE_X, 0f, 1f).apply {
+            duration = 1900
+            interpolator = DecelerateInterpolator()
         }
         val nameIn = AnimatorSet().apply {
             playTogether(
@@ -62,7 +109,7 @@ class SplashActivity : AppCompatActivity() {
             interpolator = DecelerateInterpolator()
         }
         AnimatorSet().apply {
-            playTogether(logoIn, nameIn)
+            playTogether(logoIn, nameIn, glowIn, glowPulse, taglineIn, progressFill)
             start()
         }
 
