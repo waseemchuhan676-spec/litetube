@@ -1353,7 +1353,8 @@ class MainActivity : AppCompatActivity() {
         // VidMate-style scroll hide (v1.8.0): scrolling the home feed
         // down hides the search row, the category chips and the social
         // shortcuts so the videos get the full screen; scrolling up
-        // brings them back. The bottom nav stays visible.
+        // brings them back. (v1.15.34) The bottom nav hides and
+        // returns with them.
         emptyWatermark = findViewById(R.id.emptyWatermark)
         topSearchRow = findViewById(R.id.topSearchRow)
         chipsScroll = findViewById(R.id.chipsScroll)
@@ -2464,7 +2465,8 @@ class MainActivity : AppCompatActivity() {
             videoMeta.visibility = View.VISIBLE
             showRelatedSectionIfAny()
             playerScrollContent.visibility = View.VISIBLE
-            bottomNav.visibility = View.VISIBLE
+            bottomNav.visibility =
+                if (bottomNavScrollHidden) View.GONE else View.VISIBLE
             playerFullscreenButton.setImageResource(R.drawable.ic_fullscreen)
             if (!isControllerLocked) {
                 requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
@@ -2776,6 +2778,10 @@ class MainActivity : AppCompatActivity() {
         // only the three header views relayout — the RecyclerView
         // just gets taller, its rows are not rebound.
         animateHeader(searchShow = !hidden, chromeShow = !hidden && !searchMode)
+        // (v1.15.34, user order) Bottom nav follows the header:
+        // scroll down = icons gone, feed full screen; scroll back
+        // up (or reach the top) = icons return.
+        animateBottomNav(hidden)
         // Search mode (v1.13.4): bringing the top back restores only
         // the search row — the chips and shortcuts stay hidden until
         // the user clears the search (showHome) or picks a category
@@ -2862,6 +2868,46 @@ class MainActivity : AppCompatActivity() {
         }
         headerAnimator = animator
         animator.start()
+    }
+
+    private var bottomNavScrollHidden = false
+
+    /**
+     * Slides the bottom pill nav down/up with the header collapse
+     * (v1.15.34). Translation only, ~220 ms like the header, so no
+     * jhatka; GONE at the end of hiding gives the feed the space
+     * (top-anchored rows do not move, more feed just shows below).
+     * Fullscreen/PiP own the nav's visibility then — scroll state
+     * never resurrects it there.
+     */
+    private fun animateBottomNav(hidden: Boolean) {
+        if (!::bottomNav.isInitialized) return
+        if (hidden == bottomNavScrollHidden) return
+        bottomNavScrollHidden = hidden
+        if (isFullscreen) return
+        bottomNav.animate().cancel()
+        if (hidden) {
+            val shift = (bottomNav.height + dpToPx(16)).toFloat()
+            bottomNav.animate()
+                .translationY(shift)
+                .alpha(0f)
+                .setDuration(220)
+                .setInterpolator(DecelerateInterpolator())
+                .withEndAction {
+                    if (bottomNavScrollHidden && !isFullscreen) {
+                        bottomNav.visibility = View.GONE
+                    }
+                }
+                .start()
+        } else {
+            bottomNav.visibility = View.VISIBLE
+            bottomNav.animate()
+                .translationY(0f)
+                .alpha(1f)
+                .setDuration(220)
+                .setInterpolator(DecelerateInterpolator())
+                .start()
+        }
     }
 
     /** Snap header overlay + feed padding to the current state
@@ -6558,7 +6604,8 @@ class MainActivity : AppCompatActivity() {
             hidePlayerError()
         } else {
             playerCloseButton.visibility = View.GONE // minimize chevron replaces close (v1.15.22)
-            bottomNav.visibility = View.VISIBLE
+            bottomNav.visibility =
+                if (bottomNavScrollHidden) View.GONE else View.VISIBLE
             if (!isFullscreen) {
                 videoTitle.visibility = View.VISIBLE
                 videoMeta.visibility = View.VISIBLE
