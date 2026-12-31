@@ -210,6 +210,12 @@
     <string name="queue_full">Download queue is full.</string>
     <string name="queue_wifi_wait">Queued — will start on WiFi.</string>
     <string name="files_active_downloads">Downloading now</string>
+    <string name="files_downloading_section">Downloading</string>
+    <string name="files_downloaded_section">Downloaded</string>
+    <string name="files_filter_all">All Files</string>
+    <string name="files_filter_videos">Videos</string>
+    <string name="files_filter_music">Music</string>
+    <string name="queue_cancel">Cancel</string>
     <!-- Download notification (v1.15.32): notification-bar progress. -->
     <string name="notif_channel_downloads">Downloads</string>
     <string name="notif_cancel">Cancel</string>

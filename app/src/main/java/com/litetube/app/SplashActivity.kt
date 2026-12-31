@@ -6,7 +6,10 @@ import android.content.Intent
 import android.os.Bundle
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.media.MediaPlayer
+import android.net.Uri
 import android.view.View
+import android.widget.VideoView
 import android.view.animation.DecelerateInterpolator
 import android.view.animation.OvershootInterpolator
 import androidx.appcompat.app.AppCompatActivity
@@ -117,12 +120,63 @@ class SplashActivity : AppCompatActivity() {
             delay(1900)
             handOver()
         }
+        playSplashVideo()
+    }
+
+    /**
+     * Approved logo animation video (v1.15.33): the user's approved
+     * 4 s logo video, compressed to 540x960 / ~97 KB and muted (a
+     * splash must not surprise with sound), bundled as
+     * res/raw/splash_logo.mp4. It plays over the animated splash;
+     * home opens when it ends. Tap / any key still skips at once.
+     * If the video cannot load or play on this device, it stays
+     * hidden and the animated logo underneath runs its normal
+     * ~1.9 s — the fallback is the previous splash, never a black
+     * screen and never a slower start.
+     */
+    private fun playSplashVideo() {
+        val video = findViewById<VideoView>(R.id.splashVideo)
+        try {
+            video.setVideoURI(
+                Uri.parse("android.resource://$packageName/${R.raw.splash_logo}")
+            )
+            video.setOnPreparedListener { player ->
+                player.setVolume(0f, 0f)
+                player.setVideoScalingMode(
+                    MediaPlayer.VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING
+                )
+                video.visibility = View.VISIBLE
+                // The video is the splash now: hold the handover
+                // until it ends (hard cap below so a stuck player
+                // can never trap the user here).
+                handoverJob?.cancel()
+                handoverJob = lifecycleScope.launch {
+                    delay(4500)
+                    handOver()
+                }
+                video.start()
+            }
+            video.setOnCompletionListener { handOver() }
+            video.setOnErrorListener { _, _, _ ->
+                // Fallback: hide the video, animated splash below
+                // finishes on its own timer.
+                video.visibility = View.GONE
+                true
+            }
+        } catch (e: Exception) {
+            video.visibility = View.GONE
+        }
     }
 
     private fun handOver() {
         if (handedOver) return
         handedOver = true
         handoverJob?.cancel()
+        try {
+            findViewById<VideoView>(R.id.splashVideo).stopPlayback()
+        } catch (e: Exception) {
+            // Already gone; handover continues either way.
+        }
         startActivity(Intent(this@SplashActivity, MainActivity::class.java))
         finish()
     }

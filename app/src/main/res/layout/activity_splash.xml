@@ -10,6 +10,16 @@
     android:layout_height="match_parent"
     android:background="@drawable/splash_bg">
 
+    <!-- Approved logo animation video (v1.15.33): plays full-screen
+         over the animated splash below; if it cannot play, it stays
+         gone and the animated logo underneath is the fallback. -->
+    <VideoView
+        android:id="@+id/splashVideo"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:focusable="false"
+        android:visibility="gone" />
+
     <LinearLayout
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"

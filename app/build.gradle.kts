@@ -20,8 +20,8 @@ android {
         applicationId = "com.litetube.app"
         minSdk = 24
         targetSdk = 34
-        versionCode = 64
-        versionName = "1.15.32"
+        versionCode = 65
+        versionName = "1.15.33"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
