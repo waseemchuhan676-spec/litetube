@@ -131,6 +131,7 @@ class SearchResultsAdapter(
         val title: TextView = view.findViewById(R.id.resultTitle)
         val meta: TextView = view.findViewById(R.id.resultMeta)
         val durationBadge: TextView = view.findViewById(R.id.resultDurationBadge)
+        val viewsBadge: TextView = view.findViewById(R.id.resultViewsBadge)
         val downloadButton: ImageButton = view.findViewById(R.id.rowDownloadButton)
         val menuButton: ImageButton = view.findViewById(R.id.rowMenuButton)
     }
@@ -229,11 +230,15 @@ class SearchResultsAdapter(
         resultHolder.durationBadge.text = duration
         resultHolder.durationBadge.visibility =
             if (duration.isEmpty()) View.GONE else View.VISIBLE
-        // (v1.15.21) Duration lives on the thumbnail badge only;
-        // meta shows channel • views • age when the data has them.
+        // (v1.15.34, user screenshot) Views live on the thumbnail's
+        // bottom-left badge ("18M views"), duration bottom-right;
+        // meta below shows channel • age only.
+        val views = formatViewCount(item.viewCount)
+        resultHolder.viewsBadge.text = views
+        resultHolder.viewsBadge.visibility =
+            if (views.isEmpty()) View.GONE else View.VISIBLE
         resultHolder.meta.text = listOf(
             item.uploader,
-            formatViewCount(item.viewCount),
             formatUploadAge(item.uploadAge)
         ).filter { it.isNotBlank() }.joinToString(" • ")
         resultHolder.itemView.setOnClickListener { onItemClick(item) }
@@ -344,11 +349,14 @@ class SearchResultsAdapter(
             return "${m.groupValues[1]}$unit ago"
         }
 
-        /** "703K views" / "1.2M views"; empty when unknown. */
+        private fun trimZero(text: String): String =
+            if (text.endsWith(".0")) text.dropLast(2) else text
+
+        /** "703K views" / "18M views"; empty when unknown. */
         fun formatViewCount(count: Long): String = when {
             count < 0 -> ""
-            count >= 1_000_000_000 -> "%.1fB views".format(count / 1e9)
-            count >= 1_000_000 -> "%.1fM views".format(count / 1e6)
+            count >= 1_000_000_000 -> trimZero("%.1f".format(count / 1e9)) + "B views"
+            count >= 1_000_000 -> trimZero("%.1f".format(count / 1e6)) + "M views"
             count >= 1_000 -> "%dK views".format(count / 1_000)
             else -> "$count views"
         }
