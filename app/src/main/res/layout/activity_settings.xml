@@ -48,6 +48,7 @@
                     <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:focusable="false" android:text="@string/settings_auto_update" android:textColor="@color/lt_text_primary" android:textSize="15sp" android:textStyle="bold" />
                     <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:focusable="false" android:paddingTop="2dp" android:text="@string/settings_auto_update_desc" android:textColor="@color/lt_text_secondary" android:textSize="13sp" />
                 </LinearLayout>
+                <androidx.appcompat.widget.SwitchCompat android:id="@+id/autoUpdateSwitch" android:layout_width="wrap_content" android:layout_height="wrap_content" android:focusable="true" android:nextFocusDown="@+id/checkNowButton" android:nextFocusUp="@+id/settingsBack" app:thumbTint="@color/lt_surface" app:trackTint="@color/lt_red" />
             </LinearLayout>
             <Button
                 android:id="@+id/checkNowButton"
@@ -95,18 +96,23 @@
         </LinearLayout>
         <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="10dp" android:background="@drawable/lt_card" android:elevation="2dp" android:orientation="vertical" android:padding="16dp">
             <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="0dp" android:focusable="false" android:text="@string/settings_default_quality" android:textColor="@color/lt_text_primary" android:textSize="14sp" android:textStyle="bold" />
+            <Spinner android:id="@+id/defaultQualitySpinner" android:layout_width="match_parent" android:layout_height="52dp" android:layout_marginTop="6dp" android:background="@drawable/lt_pill_outline" android:focusable="true" android:nextFocusDown="@+id/changeFolderButton" android:nextFocusUp="@+id/checkNowButton" android:paddingStart="16dp" android:paddingEnd="16dp" />
             <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="16dp" android:focusable="false" android:text="@string/settings_download_folder" android:textColor="@color/lt_text_primary" android:textSize="14sp" android:textStyle="bold" />
             <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="6dp" android:gravity="center_vertical" android:orientation="horizontal">
                 <TextView android:id="@+id/folderPathText" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:focusable="false" android:textColor="@color/lt_text_secondary" android:textSize="14sp" />
+                <Button android:id="@+id/changeFolderButton" android:layout_width="wrap_content" android:layout_height="44dp" android:layout_marginStart="8dp" android:background="@drawable/lt_pill_outline" android:focusable="true" android:minHeight="44dp" android:nextFocusDown="@+id/wifiOnlySwitch" android:nextFocusUp="@+id/defaultQualitySpinner" android:paddingStart="18dp" android:paddingEnd="18dp" android:text="@string/settings_change_folder" android:textColor="@color/lt_red" android:textSize="14sp" android:textStyle="bold" />
             </LinearLayout>
             <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="16dp" android:gravity="center_vertical" android:orientation="horizontal">
                 <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:orientation="vertical">
                     <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:focusable="false" android:text="@string/settings_wifi_only" android:textColor="@color/lt_text_primary" android:textSize="15sp" android:textStyle="bold" />
                     <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:focusable="false" android:paddingTop="2dp" android:text="@string/settings_wifi_only_desc" android:textColor="@color/lt_text_secondary" android:textSize="13sp" />
                 </LinearLayout>
+                <androidx.appcompat.widget.SwitchCompat android:id="@+id/wifiOnlySwitch" android:layout_width="wrap_content" android:layout_height="wrap_content" android:focusable="true" android:nextFocusDown="@+id/mobileLimitSpinner" android:nextFocusUp="@+id/changeFolderButton" app:thumbTint="@color/lt_surface" app:trackTint="@color/lt_red" />
             </LinearLayout>
             <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="14dp" android:focusable="false" android:text="@string/settings_mobile_limit" android:textColor="@color/lt_text_primary" android:textSize="14sp" android:textStyle="bold" />
+            <Spinner android:id="@+id/mobileLimitSpinner" android:layout_width="match_parent" android:layout_height="52dp" android:layout_marginTop="6dp" android:background="@drawable/lt_pill_outline" android:focusable="true" android:nextFocusDown="@+id/wifiLimitSpinner" android:nextFocusUp="@+id/wifiOnlySwitch" android:paddingStart="16dp" android:paddingEnd="16dp" />
             <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="14dp" android:focusable="false" android:text="@string/settings_wifi_limit" android:textColor="@color/lt_text_primary" android:textSize="14sp" android:textStyle="bold" />
+            <Spinner android:id="@+id/wifiLimitSpinner" android:layout_width="match_parent" android:layout_height="52dp" android:layout_marginTop="6dp" android:background="@drawable/lt_pill_outline" android:focusable="true" android:nextFocusDown="@+id/websiteButton" android:nextFocusUp="@+id/mobileLimitSpinner" android:paddingStart="16dp" android:paddingEnd="16dp" />
         </LinearLayout>
         <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="22dp" android:gravity="center_vertical" android:orientation="horizontal">
             <ImageView android:layout_width="36dp" android:layout_height="36dp" android:background="@drawable/lt_icon_circle_red" android:contentDescription="@null" android:padding="9dp" android:src="@drawable/ic_globe" />
