@@ -2217,14 +2217,17 @@ class MainActivity : AppCompatActivity() {
         )
         findViewById<View>(R.id.bottomHome).setOnClickListener {
             selectBottomTab(TAB_HOME)
+            showTapStatus("Tap: HOME listener chala")
             showHome()
         }
         findViewById<View>(R.id.bottomShorts).setOnClickListener {
             selectBottomTab(TAB_SHORTS)
+            showTapStatus("Tap: SHORTS listener chala")
             loadCategory(QUERY_SHORTS, chipShorts)
         }
         findViewById<View>(R.id.bottomGame).setOnClickListener {
             selectBottomTab(TAB_GAME)
+            showTapStatus("Tap: GAME listener chala")
             loadCategory(QUERY_GAMING, chipGaming)
         }
         findViewById<View>(R.id.bottomFiles).setOnClickListener {
@@ -2698,10 +2701,51 @@ class MainActivity : AppCompatActivity() {
      * the launch ever fails, the user sees why in a toast instead
      * of a tap that silently does nothing.
      */
+    // (v1.15.35) Tap diagnostics: the user reports taps only click
+    // and no command follows, on every screen. The tab colour
+    // changing proved the listener runs, so each step now shows on
+    // screen: listener chala -> khol raha hai -> wapas home aaya.
+    // One screenshot then shows exactly where the tap stops.
+    private var tapStatusView: TextView? = null
+    private var lastTapStep: String = ""
+
+    fun showTapStatus(step: String) {
+        lastTapStep = step
+        val root = findViewById<ViewGroup>(android.R.id.content)
+        val view = tapStatusView ?: TextView(this).also { tv ->
+            tv.setBackgroundColor(0xCC000000.toInt())
+            tv.setTextColor(0xFFFFFFFF.toInt())
+            tv.textSize = 13f
+            tv.setPadding(24, 12, 24, 12)
+            tv.isClickable = false
+            tv.isFocusable = false
+            val params = android.widget.FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+            params.gravity = android.view.Gravity.TOP or
+                android.view.Gravity.CENTER_HORIZONTAL
+            params.topMargin = dpToPx(90)
+            root.addView(tv, params)
+            tapStatusView = tv
+        }
+        view.text = step
+        view.visibility = View.VISIBLE
+        view.bringToFront()
+        view.removeCallbacks(null)
+        view.postDelayed({ view.visibility = View.GONE }, 6000)
+    }
+
     private fun openScreen(cls: Class<*>, name: String) {
+        showTapStatus("Tap: $name listener chala, khol raha hai...")
         try {
             startActivity(Intent(this, cls))
+            showTapStatus("Tap: $name kholne bhej diya")
         } catch (e: Exception) {
+            showTapStatus(
+                "Tap: $name nahi khula: " +
+                    (e.message ?: e.javaClass.simpleName)
+            )
             Toast.makeText(
                 this,
                 name + " could not open: " + (e.message ?: e.javaClass.simpleName),
@@ -3091,7 +3135,10 @@ class MainActivity : AppCompatActivity() {
         imm?.hideSoftInputFromWindow(searchInput.windowToken, 0)
     }
 
+    private var selectedBottomTab = TAB_HOME
+
     private fun selectBottomTab(index: Int) {
+        selectedBottomTab = index
         val selectedColor = ContextCompat.getColor(this, R.color.lt_red)
         // Idle tabs are dark on the white pill bar (v1.13.4); white
         // belonged to the old dark navy bar and was invisible here.
@@ -6699,6 +6746,15 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        // (v1.15.35) Back on home after My Files / Me: the pill must
+        // show HOME again, not the screen we came back from — a
+        // stale red MY FILES made screenshots unreadable.
+        if (selectedBottomTab == TAB_FILES || selectedBottomTab == TAB_ME) {
+            selectBottomTab(TAB_HOME)
+            if (lastTapStep.isNotEmpty()) {
+                showTapStatus("Wapas home aaya. Aakhri step: $lastTapStep")
+            }
+        }
         refreshDownloadsBadge()
         // (v1.15.29) Poll the queue every 3 s while visible: badge
         // count + a toast when a download finishes or fails.

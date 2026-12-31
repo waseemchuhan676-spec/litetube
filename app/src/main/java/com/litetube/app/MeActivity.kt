@@ -27,6 +27,7 @@ class MeActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        android.widget.Toast.makeText(this, "Me khul gaya", android.widget.Toast.LENGTH_SHORT).show()
         setContentView(R.layout.activity_me)
 
         findViewById<ImageButton>(R.id.meBack).setOnClickListener { finish() }

@@ -49,6 +49,7 @@ class SettingsActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        android.widget.Toast.makeText(this, "Settings khul gaya", android.widget.Toast.LENGTH_SHORT).show()
         setContentView(R.layout.activity_settings)
         settings = AppSettings(this)
 

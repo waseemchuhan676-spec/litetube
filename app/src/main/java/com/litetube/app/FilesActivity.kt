@@ -132,6 +132,8 @@ class FilesActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // (v1.15.35) Diagnostics: proves this screen really opened.
+        Toast.makeText(this, "My Files khul gaya", Toast.LENGTH_SHORT).show()
         setContentView(R.layout.activity_files)
 
         tabDownloads = findViewById(R.id.filesTabDownloads)
@@ -283,7 +285,11 @@ class FilesActivity : AppCompatActivity() {
      */
     private fun refreshActiveDownloads() {
         if (!::activeContainer.isInitialized) return
-        val items = DownloadQueue(this).load()
+        val items = try {
+            DownloadQueue(this).load()
+        } catch (e: Exception) {
+            emptyList()
+        }
             .filter { it.status != QueueStatus.DONE }
         val activeIds = items.map { it.id }.toSet()
         if (currentTab != Tab.DOWNLOADS || items.isEmpty()) {
@@ -432,13 +438,38 @@ class FilesActivity : AppCompatActivity() {
                 }
             }
         }
-        val cursor = contentResolver.query(
-            collection,
-            projection,
-            selection,
-            args,
-            "${MediaStore.Files.FileColumns.DATE_ADDED} DESC"
-        ) ?: return result
+        // (v1.15.35) The v1.15.33 duration/width/height projection
+        // can throw on some devices' Files provider (invalid
+        // column / permission), and an uncaught throw here killed
+        // this screen the moment it opened. Fall back to the base
+        // projection, then to an empty list with the reason shown.
+        val cursor = try {
+            contentResolver.query(
+                collection,
+                projection,
+                selection,
+                args,
+                "${MediaStore.Files.FileColumns.DATE_ADDED} DESC"
+            )
+        } catch (e: Exception) {
+            try {
+                contentResolver.query(
+                    collection,
+                    baseProjection,
+                    selection,
+                    args,
+                    "${MediaStore.Files.FileColumns.DATE_ADDED} DESC"
+                )
+            } catch (e2: Exception) {
+                Toast.makeText(
+                    this,
+                    "My Files list nahi mili: " +
+                        (e2.message ?: e2.javaClass.simpleName),
+                    Toast.LENGTH_LONG
+                ).show()
+                null
+            }
+        } ?: return result
         cursor.use {
             val idIndex = it.getColumnIndexOrThrow(MediaStore.Files.FileColumns._ID)
             val nameIndex = it.getColumnIndexOrThrow(MediaStore.Files.FileColumns.DISPLAY_NAME)
