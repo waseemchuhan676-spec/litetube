@@ -55,6 +55,27 @@ object QualitySelector {
     private fun heightOf(stream: VideoStream): Int =
         stream.resolution.takeWhile { it.isDigit() }.toIntOrNull() ?: 0
 
+    /** (v1.15.36) True when the stream is H.264, or its codec is
+     *  unknown (older extractor rows carry no codec — those keep
+     *  the old container-only behaviour instead of vanishing).
+     *  An MP4 download row must be H.264: an AV1 stream in an MP4
+     *  container used to pass the extension check and win on
+     *  bitrate, then lag in players without AV1 hardware decode. */
+    fun isAvcOrUnknown(stream: VideoStream): Boolean {
+        val codec = stream.codec?.lowercase()?.trim().orEmpty()
+        return codec.isEmpty() || codec.startsWith("avc1") ||
+            codec.startsWith("avc")
+    }
+
+    /** (v1.15.36) True when the stream is VP9, or codec unknown.
+     *  The WebM row is labelled VP9, so AV1 must never fill it —
+     *  the label would lie and AV1 lags on most phones. */
+    fun isVp9OrUnknown(stream: VideoStream): Boolean {
+        val codec = stream.codec?.lowercase()?.trim().orEmpty()
+        return codec.isEmpty() || codec.startsWith("vp9") ||
+            codec.startsWith("vp09")
+    }
+
     fun selectVideo(streams: List<VideoStream>, wanted: DownloadQuality): SelectedVideo? {
         val progressive = streams.filter { !it.isVideoOnly }
         if (progressive.isEmpty()) return null
@@ -62,7 +83,15 @@ object QualitySelector {
             // Best available: the tallest progressive stream, no cap.
             // (Progressive streams top out at 720p for most videos, 1080p
             // for some — BEST and P1080 are usually the same file.)
-            val chosen = progressive.maxByOrNull { heightOf(it) } ?: return null
+            // (v1.15.36) At the same height H.264 wins over VP9/AV1:
+            // a downloaded file must play smoothly in other players
+            // too, and AV1 is the codec most phones decode in
+            // software (the reported HV Player lag).
+            val chosen = progressive.sortedWith(
+                compareByDescending<VideoStream> { heightOf(it) }
+                    .thenByDescending { codecRank(it) }
+                    .thenByDescending { it.bitrate }
+            ).firstOrNull() ?: return null
             return SelectedVideo(chosen, chosen.resolution)
         }
         val wantedHeight = when (wanted) {
@@ -85,7 +114,12 @@ object QualitySelector {
             DownloadQuality.DASH_WEBM_2160 -> return null
         }
         val fitting = progressive.filter { heightOf(it) <= wantedHeight }
-        val chosen = fitting.maxByOrNull { heightOf(it) }
+        // (v1.15.36) Same-height codec preference as BEST above.
+        val chosen = fitting.sortedWith(
+            compareByDescending<VideoStream> { heightOf(it) }
+                .thenByDescending { codecRank(it) }
+                .thenByDescending { it.bitrate }
+        ).firstOrNull()
             ?: progressive.minByOrNull { heightOf(it) }
             ?: return null
         return SelectedVideo(chosen, chosen.resolution)
@@ -127,7 +161,9 @@ object QualitySelector {
         val video = videoStreams
             .filter {
                 it.isVideoOnly && heightOf(it) == wantedHeight &&
-                    videoExtension(it) == "mp4" && !it.url.isNullOrBlank()
+                    videoExtension(it) == "mp4" && !it.url.isNullOrBlank() &&
+                    // (v1.15.36) MP4 row = H.264 only, never AV1.
+                    isAvcOrUnknown(it)
             }
             .maxByOrNull { it.bitrate } ?: return null
         val audio = audioStreams
@@ -162,7 +198,9 @@ object QualitySelector {
         val video = videoStreams
             .filter {
                 it.isVideoOnly && heightOf(it) == wantedHeight &&
-                    videoExtension(it) == "webm" && !it.url.isNullOrBlank()
+                    videoExtension(it) == "webm" && !it.url.isNullOrBlank() &&
+                    // (v1.15.36) WebM row = VP9 only, never AV1.
+                    isVp9OrUnknown(it)
             }
             .maxByOrNull { it.bitrate } ?: return null
         val audio = audioStreams
@@ -194,7 +232,10 @@ object QualitySelector {
             .filter {
                 it.isVideoOnly && it.deliveryMethod == DeliveryMethod.SABR &&
                     heightOf(it) == wantedHeight &&
-                    videoExtension(it).lowercase() == videoExt
+                    videoExtension(it).lowercase() == videoExt &&
+                    // (v1.15.36) Same codec rule as the direct pair:
+                    // MP4 = H.264, WebM = VP9, AV1 never fills a row.
+                    if (webm) isVp9OrUnknown(it) else isAvcOrUnknown(it)
             }
             .maxByOrNull { it.bitrate } ?: return null
         val audio = audioStreams

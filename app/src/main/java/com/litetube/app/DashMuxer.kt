@@ -93,8 +93,11 @@ object DashMuxer {
                     audioExtractor.getTrackFormat(audioTrack)
                 )
                 muxer.start()
-                copyTrack(videoExtractor, videoTrack, muxer, videoOut)
-                copyTrack(audioExtractor, audioTrack, muxer, audioOut)
+                copyTracksInterleaved(
+                    videoExtractor, videoTrack, videoOut,
+                    audioExtractor, audioTrack, audioOut,
+                    muxer
+                )
                 muxer.stop()
             } finally {
                 try {
@@ -165,58 +168,137 @@ object DashMuxer {
         return null
     }
 
-    /** Copies one track's samples, in order, into the muxer.
-     *  (Phase 2 hardening) The buffer is sized from the track's
-     *  KEY_MAX_INPUT_SIZE with a 4 MB floor (4K keyframes overflow
-     *  the old hardcoded 1 MB) and a 16 MB cap for low-RAM boxes.
-     *  Samples with a negative timestamp are skipped, and
-     *  non-monotonic timestamps are clamped to last+1us —
-     *  MediaMuxer throws on either, which used to fail the whole
-     *  download for one bad sample. */
-    private fun copyTrack(
-        extractor: MediaExtractor,
-        trackIndex: Int,
-        muxer: MediaMuxer,
-        outTrack: Int
+    /** One track being copied: holds its next (peeked) sample so
+     *  the two tracks can be written in timestamp order. */
+    private class TrackReader(
+        private val extractor: MediaExtractor,
+        private val trackIndex: Int,
+        val outTrack: Int
     ) {
-        extractor.selectTrack(trackIndex)
-        val declaredMax = try {
-            extractor.getTrackFormat(trackIndex)
-                .getInteger(MediaFormat.KEY_MAX_INPUT_SIZE)
-        } catch (_: Exception) {
-            0
-        }
-        val bufferSize = declaredMax.coerceIn(4 * 1024 * 1024, 16 * 1024 * 1024)
-        val buffer = ByteBuffer.allocate(bufferSize)
+        private val buffer: ByteBuffer
         val info = MediaCodec.BufferInfo()
-        var lastPresentationTimeUs = -1L
-        while (true) {
-            buffer.clear()
-            val size = extractor.readSampleData(buffer, 0)
-            if (size < 0) break
-            val sampleTimeUs = extractor.sampleTime
-            if (size > 0 && sampleTimeUs >= 0) {
-                // MediaMuxer requires strictly increasing
-                // timestamps per track.
-                val presentationTimeUs =
-                    if (sampleTimeUs > lastPresentationTimeUs) {
-                        sampleTimeUs
-                    } else {
-                        lastPresentationTimeUs + 1
-                    }
-                lastPresentationTimeUs = presentationTimeUs
-                info.offset = 0
-                info.size = size
-                info.presentationTimeUs = presentationTimeUs
-                // Only the keyframe flag is meaningful for a copied
-                // sample; drop END_OF_STREAM / codec-config bits the
-                // extractor may report.
-                info.flags = extractor.sampleFlags and
-                    MediaCodec.BUFFER_FLAG_KEY_FRAME
+        var hasSample = false
+            private set
+        var sampleTimeUs = Long.MAX_VALUE
+            private set
+        private var lastWrittenTimeUs = -1L
+
+        init {
+            extractor.selectTrack(trackIndex)
+            // Buffer sized from KEY_MAX_INPUT_SIZE with a 4 MB floor
+            // (4K keyframes overflow the old hardcoded 1 MB) and a
+            // 16 MB cap for low-RAM boxes.
+            val declaredMax = try {
+                extractor.getTrackFormat(trackIndex)
+                    .getInteger(MediaFormat.KEY_MAX_INPUT_SIZE)
+            } catch (_: Exception) {
+                0
+            }
+            buffer = ByteBuffer.allocate(
+                declaredMax.coerceIn(4 * 1024 * 1024, 16 * 1024 * 1024)
+            )
+            loadNext()
+        }
+
+        /** Reads the next usable sample into the buffer. Samples
+         *  with a negative timestamp are skipped — MediaMuxer
+         *  throws on those. */
+        fun loadNext() {
+            hasSample = false
+            sampleTimeUs = Long.MAX_VALUE
+            while (true) {
+                buffer.clear()
+                val size = extractor.readSampleData(buffer, 0)
+                if (size < 0) return
+                val timeUs = extractor.sampleTime
+                if (size > 0 && timeUs >= 0) {
+                    info.offset = 0
+                    info.size = size
+                    // Only the keyframe flag is meaningful for a
+                    // copied sample; drop END_OF_STREAM / codec-config
+                    // bits the extractor may report.
+                    info.flags = extractor.sampleFlags and
+                        MediaCodec.BUFFER_FLAG_KEY_FRAME
+                    sampleTimeUs = timeUs
+                    hasSample = true
+                    return
+                }
+                extractor.advance()
+            }
+        }
+
+        /** Writes the peeked sample, then loads the next one.
+         *  (v1.15.36) The sample keeps its REAL presentation time:
+         *  H.264 B-frames arrive in decode order, so video
+         *  timestamps legitimately step backwards, and clamping
+         *  every one to last+1us (the old behaviour) shifted frame
+         *  times and made playback judder in other players. The
+         *  clamp now applies only when MediaMuxer itself rejects
+         *  the real timestamp — a genuine error, not every
+         *  B-frame. */
+        fun writeAndAdvance(muxer: MediaMuxer) {
+            buffer.position(0)
+            info.presentationTimeUs = sampleTimeUs
+            try {
                 muxer.writeSampleData(outTrack, buffer, info)
+                lastWrittenTimeUs = sampleTimeUs
+            } catch (e: IllegalArgumentException) {
+                if (sampleTimeUs > lastWrittenTimeUs) throw e
+                val clamped = lastWrittenTimeUs + 1
+                buffer.position(0)
+                info.presentationTimeUs = clamped
+                muxer.writeSampleData(outTrack, buffer, info)
+                lastWrittenTimeUs = clamped
             }
             extractor.advance()
+            loadNext()
         }
-        extractor.unselectTrack(trackIndex)
+
+        fun close() {
+            try {
+                extractor.unselectTrack(trackIndex)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    /** (v1.15.36) Copies both tracks INTERLEAVED by timestamp.
+     *  The old code wrote the whole video track first and the
+     *  whole audio track after it, so in the finished file every
+     *  audio sample sat at the end; a player had to seek across
+     *  the file for each second of audio, which on a large
+     *  1080p file is exactly the reported ruk-ruk playback in
+     *  HV Player / stock players. Writing samples in time order
+     *  (earlier next-sample first, video wins ties) keeps audio
+     *  and video side by side the way a normal MP4 is laid out.
+     *  Per-track decode order is untouched. */
+    private fun copyTracksInterleaved(
+        videoExtractor: MediaExtractor,
+        videoTrack: Int,
+        videoOut: Int,
+        audioExtractor: MediaExtractor,
+        audioTrack: Int,
+        audioOut: Int,
+        muxer: MediaMuxer
+    ) {
+        val video = TrackReader(videoExtractor, videoTrack, videoOut)
+        val audio = TrackReader(audioExtractor, audioTrack, audioOut)
+        try {
+            while (video.hasSample || audio.hasSample) {
+                val writeVideo = when {
+                    !audio.hasSample -> true
+                    !video.hasSample -> false
+                    else -> video.sampleTimeUs <= audio.sampleTimeUs
+                }
+                if (writeVideo) {
+                    video.writeAndAdvance(muxer)
+                } else {
+                    audio.writeAndAdvance(muxer)
+                }
+            }
+        } finally {
+            video.close()
+            audio.close()
+        }
     }
 }

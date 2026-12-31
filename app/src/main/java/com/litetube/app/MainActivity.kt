@@ -3254,8 +3254,13 @@ class MainActivity : AppCompatActivity() {
         // Sections Music / Video / Subtitles with radio select;
         // the big DOWNLOAD button starts the selected option.
         val effectiveDefault = settings.lastUsedQuality ?: settings.defaultQuality
-        val defaultSelected = QualitySelector.selectVideo(streams.videoStreams, effectiveDefault)
-        var selected: QualityOption? = null
+        // (v1.15.36) Pre-select the Settings default row BEFORE any
+        // row is rendered. The old in-loop fallback selected the
+        // first VIDEO row it met — the tallest DASH row (2160p /
+        // 1440p VP9) — so a plain DOWNLOAD tap fetched the biggest,
+        // laggiest file and the Settings default never applied.
+        var selected: QualityOption? =
+            defaultSheetOption(options, streams, effectiveDefault)
         val radioViews = mutableListOf<Pair<QualityOption, ImageView>>()
         val labelViews = mutableListOf<Pair<QualityOption, TextView>>()
         val sublabelViews = mutableListOf<Pair<QualityOption, TextView>>()
@@ -3330,17 +3335,6 @@ class MainActivity : AppCompatActivity() {
                     row.findViewById<ImageView>(R.id.qualityRowCheck).visibility = View.GONE
                     label.text = option.label
                     label.textSize = 15f
-                    if (option === selected || selected == null && option.enabled &&
-                        option.section == "VIDEO" &&
-                        option.quality != DownloadQuality.AUDIO &&
-                        option.subtitleStream == null &&
-                        defaultSelected?.stream?.url == option.streamUrl
-                    ) {
-                        selected = option
-                    }
-                    if (selected == null && option.enabled && option.section == "VIDEO") {
-                        selected = option
-                    }
                     sublabel.text = option.sublabel
                     sublabel.visibility =
                         if (option.sublabel.isEmpty()) View.GONE else View.VISIBLE
@@ -3488,6 +3482,56 @@ class MainActivity : AppCompatActivity() {
         return "${height}P$fpsText$hd ($container)"
     }
 
+    /** (v1.15.36) The row the sheet pre-selects: the Settings
+     *  default (or last-used progressive quality), never the
+     *  tallest row. BEST / P720 and friends resolve to the actual
+     *  progressive stream QualitySelector picks — usually the
+     *  720p H.264 MP4 — and that exact row is selected. When no
+     *  progressive row exists (SABR-only video), the tallest MP4
+     *  row at or below the default's height cap wins (BEST caps
+     *  at 720p here: "best available" must not silently mean a
+     *  2160p VP9 file that lags in other players; higher rows
+     *  stay one tap away for the user to choose). */
+    private fun defaultSheetOption(
+        options: List<QualityOption>,
+        streams: StreamSet,
+        effectiveDefault: DownloadQuality
+    ): QualityOption? {
+        val videoOptions = options.filter {
+            it.enabled && it.section == "VIDEO" &&
+                it.quality != DownloadQuality.AUDIO &&
+                it.subtitleStream == null
+        }
+        if (videoOptions.isEmpty()) return null
+        val progressiveUrl = QualitySelector.selectVideo(
+            streams.videoStreams, effectiveDefault
+        )?.stream?.url
+        if (progressiveUrl != null) {
+            videoOptions.firstOrNull { it.streamUrl == progressiveUrl }
+                ?.let { return it }
+        }
+        videoOptions.firstOrNull { it.quality == effectiveDefault }
+            ?.let { return it }
+        val cap = when (effectiveDefault) {
+            DownloadQuality.P1080 -> 1080
+            DownloadQuality.P480 -> 480
+            DownloadQuality.P360 -> 360
+            DownloadQuality.P144 -> 144
+            // BEST and P720 both land on the smooth 720p row.
+            else -> 720
+        }
+        fun heightOfOption(option: QualityOption): Int =
+            Regex("""(\d+)P""").find(option.label)
+                ?.groupValues?.get(1)?.toIntOrNull() ?: 0
+        val atOrBelowCap = videoOptions.filter { heightOfOption(it) in 1..cap }
+        // MP4 (H.264) before WebM VP9 at the same height.
+        return atOrBelowCap.sortedWith(
+            compareByDescending<QualityOption> { heightOfOption(it) }
+                .thenByDescending { !it.quality.name.startsWith("DASH_WEBM_") }
+        ).firstOrNull()
+            ?: videoOptions.minByOrNull { heightOfOption(it) }
+    }
+
     private fun qualitySheetOptions(streams: StreamSet): List<QualityOption> {
         val options = mutableListOf<QualityOption>()
         val seenUrls = mutableSetOf<String>()
@@ -3496,9 +3540,27 @@ class MainActivity : AppCompatActivity() {
         // video-only + SABR streams; streams.videoStreams alone
         // hid every direct 1080p/1440p/2160p DASH pair.
         val downloadable = streams.downloadableVideoStreams()
+        // (v1.15.36) Heights a progressive H.264 stream already
+        // covers (720p and below on most videos): the progressive
+        // row below is the one offered, not a muxed DASH row of
+        // the same height. The progressive file is smaller and
+        // plays smoothly in every player; it is also the Settings
+        // default the sheet pre-selects. DASH rows at these
+        // heights only appear when no progressive stream exists
+        // (SABR-only videos).
+        val progressiveHeights = streams.videoStreams
+            .filter {
+                !it.isVideoOnly && QualitySelector.isAvcOrUnknown(it)
+            }
+            .mapNotNull {
+                Regex("""(\d+)p""").find(it.resolution)
+                    ?.groupValues?.get(1)?.toIntOrNull()
+            }
+            .toSet()
         // DASH (v1.13.2 MP4; v1.13.10 WebM): real 2160p / 1440p /
         // 1080p — video-only + audio, muxed into one file.
         for (height in listOf(2160, 1440, 1080, 720, 480, 360, 240, 144)) {
+            if (height <= 720 && height in progressiveHeights) continue
             val dash = QualitySelector.selectDash(
                 downloadable, streams.audioStreams, height
             )
@@ -3539,7 +3601,7 @@ class MainActivity : AppCompatActivity() {
                 options.add(
                     QualityOption(
                         quality = dashQualityForHeight(height, webm = true),
-                        label = sheetVideoLabel(webm.actualLabel, "WebM"),
+                        label = sheetVideoLabel(webm.actualLabel, "WebM VP9"),
                         sublabel = formatEstimatedSize(size),
                         sublabelPrefix = "",
                         estimatedSizeBytes = size,
@@ -3579,7 +3641,7 @@ class MainActivity : AppCompatActivity() {
                         ),
                         label = sheetVideoLabel(
                             sabr.actualLabel,
-                            if (sabrWebm != null) "WebM" else "MP4"
+                            if (sabrWebm != null) "WebM VP9" else "MP4"
                         ),
                         sublabel = formatEstimatedSize(size),
                         sublabelPrefix = "",
